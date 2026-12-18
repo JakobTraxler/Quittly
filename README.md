@@ -1,29 +1,93 @@
 # Quittly
 
-Einfache Buchhaltung für Kleinunternehmer in Österreich (Fotografie, DJ, Handwerk …):
-Einnahmen & Ausgaben, Rechnungen & Angebote, Aufträge, Fahrtenbuch mit Karte, Equipment,
-E1a-/EÜR-Export und Bankimport – für Windows und macOS.
+**Einfache Buchhaltung für Kleinunternehmer in Österreich** – gemacht für Fotograf:innen, DJs, Handwerk und alle,
+die nebenbei selbstständig sind. Einnahmen & Ausgaben, Rechnungen & Angebote, Aufträge, Fahrtenbuch mit Karte,
+Equipment und der Export für die Steuererklärung (E1a / EÜR) – lokal auf deinem Rechner, für Windows und macOS.
 
-## Download
+![Übersicht](docs/screenshots/uebersicht.png)
+
+## ⬇️ Download
 
 Die neueste Version gibt es unter **[Releases](../../releases/latest)**:
 
 | System | Datei |
 |---|---|
-| Windows | `Quittly-Setup.exe` |
+| Windows 10/11 | `Quittly-Setup.exe` |
 | Mac mit Apple-Chip (M1–M4) | `Quittly-Mac-AppleSilicon.dmg` |
 | Mac mit Intel-Chip | `Quittly-Mac-Intel.dmg` |
 
-Quittly sucht beim Start selbst nach Updates (abschaltbar unter Einstellungen → Versionen).
+Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit einem Klick
+(Einstellungen → Versionen).
 
-**Hinweise beim ersten Start:** Windows zeigt eventuell „Unbekannter Herausgeber“ → *Weitere Informationen → Trotzdem ausführen*.
-Am Mac die App beim ersten Mal per Rechtsklick → *Öffnen* starten.
+> **Erster Start:** Windows zeigt eventuell „Unbekannter Herausgeber“ → *Weitere Informationen → Trotzdem ausführen*.
+> Am Mac die App beim ersten Mal per Rechtsklick → *Öffnen* starten.
 
-## Daten
+## ✨ Was Quittly kann
 
-Alle Daten (Rechnungen, Belege, Sicherungen) liegen lokal auf deinem Rechner – nichts davon ist in diesem Repository.
+**Buchhaltung**
+- Einnahmen & Ausgaben mit Kategorien nach dem österreichischen E1a-Formular, Belege (PDF/Foto) direkt anhängen –
+  auch einfach per Drag & Drop auf die Buchung
+- Kontoauszug importieren (CSV/Excel), automatische Kategorie-Regeln, Zahlungen mit Rechnungen abgleichen –
+  auch Sammel- und Teilzahlungen
+- Abschreibung (AfA), geringwertige Wirtschaftsgüter, Privatanteile, wiederkehrende Buchungen
+- Export: Einnahmen-Ausgaben-Rechnung, E1a-Kennzahlen, ZIP für die Steuerberatung
 
-## Selbst bauen
+**Rechnungen & Angebote**
+- Eigene Vorlagen mit Logo und Farben, fortlaufende Nummern, Kleinunternehmer-Hinweis
+- QR-Code zum Bezahlen (EPC/SEPA), Mahnungen, Storno/Korrektur, E-Mail-Versand
+- Angebot → Anzahlung → Schlussrechnung mit einem Klick
+
+**Aufträge**
+- Alles zu einem Shooting oder Gig an einem Ort: Ablaufplan, Wünsche, Location & Technik (mit Fotos), Packliste,
+  verknüpfte Ordner, Rechnungen, Buchungen und Fahrten – mit Vorschau
+- Auftragsmappe als PDF fürs Handy, Galerie-Link mit Passwort
+- Rechnungen aus dem Auftrag werden mit Fahrten, Mietmaterial und Verlängerung vorbefüllt
+
+**Fahrtenbuch & Karte**
+- Adresse A → B eingeben, Route und Kilometer werden automatisch berechnet (OpenStreetMap, kein Konto nötig)
+- Kilometergeld, Fahrten als Rechnungsposition übernehmen
+
+**Komfort**
+- Überall suchen (Strg+K), frei belegbare Tastenkürzel, helles & dunkles Design, eigene Farben und Symbole
+- Automatische Sicherungen, alles in einem Ordner (z. B. OneDrive)
+
+## 📸 Screenshots
+
+| | |
+|---|---|
+| ![Buchungen](docs/screenshots/buchungen.png) | ![Buchungen dunkel](docs/screenshots/buchungen-dunkel.png) |
+| **Buchungen** – Kategorie per Klick, Belege, Bankabgleich | **Dunkles Design** |
+| ![Rechnungen](docs/screenshots/rechnungen.png) | ![Auftrag](docs/screenshots/auftrag.png) |
+| **Rechnungen & Angebote** – Status direkt in der Liste | **Auftrag** – Termin, Ort, Zeiten, Auswertung |
+| ![Location](docs/screenshots/auftrag-location-dunkel.png) | ![Sammelzahlung](docs/screenshots/sammelzahlung.png) |
+| **Location & Technik** – Verleih und Fotos der Location | **Sammelzahlung** – eine Zahlung, mehrere Rechnungen |
+| ![Fahrtenbuch](docs/screenshots/fahrtenbuch.png) | ![Suche](docs/screenshots/suche.png) |
+| **Fahrtenbuch** | **Überall suchen** (Strg+K) |
+
+*(Screenshots mit Beispieldaten)*
+
+## 🚀 Erste Schritte
+
+1. **Installieren** und Quittly starten.
+2. **Datenordner wählen** – am besten in OneDrive/iCloud, dann hast du automatisch eine Kopie in der Cloud.
+3. **Einstellungen → Firma:** Name, Adresse, IBAN und Logo eintragen (erscheinen auf Rechnungen).
+4. **Einstellungen → Buchhaltung:** Kategorien und Regeln prüfen – die Standard-Kategorien passen zum E1a-Formular.
+5. **Kontoauszug importieren** (Importieren … unten links) oder Buchungen von Hand anlegen.
+6. **Erste Rechnung:** Rechnungen & Angebote → *+ Neue Rechnung*.
+7. Am Jahresende: **Exportieren & Abschluss → E1a / Einnahmen-Ausgaben-Rechnung**.
+
+Schon bei sevdesk? Quittly kann den sevdesk-Export (Buchungsstapel + Belege) übernehmen.
+
+## 🔒 Deine Daten
+
+Alle Daten (Buchungen, Rechnungen, Belege, Sicherungen) liegen **nur lokal** in deinem Datenordner.
+Quittly hat kein Konto und keinen Server. Ins Internet geht es nur für die Karte im Fahrtenbuch
+(OpenStreetMap) und die Update-Suche (GitHub).
+
+> Quittly ersetzt keine Steuerberatung. Bitte prüfe die Zahlen vor der Abgabe.
+
+## 🛠 Selbst bauen
 
 - Windows: `build.bat` · Mac: `bash build_mac.sh`
-- Neue Version veröffentlichen: Versionsnummer in `app/core.py` erhöhen und auf `main` hochladen → GitHub baut automatisch und legt ein Release an.
+- Neue Version veröffentlichen: Versionsnummer in `app/core.py` erhöhen und auf `main` hochladen →
+  GitHub baut automatisch und legt ein Release an.
