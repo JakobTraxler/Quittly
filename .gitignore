@@ -1,0 +1,9 @@
+# private Dateien (Logo, Icon, Wiederherstellung) – nie ins Repository
+app/assets/private/
+__pycache__/
+*.pyc
+.venv/
+.venv-mac/
+build/
+dist/
+*.spec

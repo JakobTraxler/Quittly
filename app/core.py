@@ -1,0 +1,1508 @@
+"""Kern: Konfiguration, Datenbank, Hilfsfunktionen."""
+import json
+import os
+import shutil
+import sqlite3
+import sys
+from datetime import date, datetime
+from pathlib import Path
+
+APP_NAME = "Quittly"
+APP_TITLE = "Quittly"
+OLD_APP_NAMES = ("Belegwerk", "FotoBuchhaltung")
+VERSION = "0.15.2"
+
+
+# ---------------------------------------------------------------- Hilfen
+def eur(v, zeichen=True):
+    v = v or 0.0
+    s = f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return s + (" €" if zeichen else "")
+
+
+def iso_to_de(s):
+    if not s:
+        return ""
+    try:
+        return datetime.strptime(s[:10], "%Y-%m-%d").strftime("%d.%m.%Y")
+    except ValueError:
+        return s
+
+
+def heute_iso():
+    return date.today().isoformat()
+
+
+def documents_dir():
+    home = Path.home()
+    for name in ("Documents", "Dokumente"):
+        p = home / name
+        if p.exists():
+            return p
+    return home
+
+
+# ---------------------------------------------------------------- Konfiguration
+class Config:
+    """Kleine JSON-Datei mit Datenordner und Backup-Ordner (liegt in %APPDATA%)."""
+
+    def __init__(self):
+        if os.environ.get("APPDATA"):
+            base = Path(os.environ["APPDATA"])
+        elif sys.platform == "darwin":
+            base = Path.home() / "Library" / "Application Support"
+        else:
+            base = Path.home() / ".config"
+        self.dir = base / APP_NAME
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.path = self.dir / "config.json"
+        for old_name in OLD_APP_NAMES:                        # Umzug von früheren Programmnamen
+            old = base / old_name / "config.json"
+            if not self.path.exists() and old.exists():
+                self.path.write_text(old.read_text(encoding="utf-8"), encoding="utf-8")
+        self.data = {}
+        if self.path.exists():
+            try:
+                self.data = json.loads(self.path.read_text(encoding="utf-8"))
+            except Exception:
+                self.data = {}
+        self.data.setdefault("data_dir", str(documents_dir() / "Quittly"))
+        self.data.setdefault("backup_dir", str(documents_dir() / "Quittly-Backup"))
+        self.save()
+
+    def get(self, k, d=None):
+        return self.data.get(k, d)
+
+    def set(self, k, v):
+        self.data[k] = v
+        self.save()
+
+    def save(self):
+        self.path.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+# ---------------------------------------------------------------- Datenbank
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS years (year INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS contacts (
+    id INTEGER PRIMARY KEY, typ TEXT NOT NULL DEFAULT 'Kunde',
+    firma TEXT DEFAULT '', name TEXT DEFAULT '', strasse TEXT DEFAULT '',
+    plz TEXT DEFAULT '', ort TEXT DEFAULT '', land TEXT DEFAULT 'Österreich',
+    email TEXT DEFAULT '', telefon TEXT DEFAULT '', uid TEXT DEFAULT '',
+    iban TEXT DEFAULT '', bic TEXT DEFAULT '', bank TEXT DEFAULT '',
+    gisa TEXT DEFAULT '', notiz TEXT DEFAULT '', kundennummer TEXT DEFAULT '',
+    steuernummer TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS categories (
+    id INTEGER PRIMARY KEY, art TEXT NOT NULL, name TEXT NOT NULL,
+    kz TEXT DEFAULT '', sort INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS bookings (
+    id INTEGER PRIMARY KEY, art TEXT NOT NULL, datum TEXT NOT NULL,
+    betrag REAL NOT NULL DEFAULT 0, beschreibung TEXT DEFAULT '',
+    kategorie_id INTEGER, contact_id INTEGER, zahlungsart TEXT DEFAULT 'Bank',
+    privatanteil REAL DEFAULT 0, notiz TEXT DEFAULT '', invoice_id INTEGER,
+    bank_ref TEXT, created TEXT);
+CREATE TABLE IF NOT EXISTS attachments (
+    id INTEGER PRIMARY KEY, booking_id INTEGER NOT NULL,
+    pfad TEXT NOT NULL, original_name TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY, typ TEXT NOT NULL, nummer TEXT DEFAULT '',
+    datum TEXT, faellig TEXT, contact_id INTEGER, empfaenger TEXT DEFAULT '',
+    betreff TEXT DEFAULT '', einleitung TEXT DEFAULT '', schluss TEXT DEFAULT '',
+    status TEXT DEFAULT 'Entwurf', bezahlt_am TEXT, pdf_pfad TEXT DEFAULT '',
+    aus_angebot INTEGER, lieferdatum TEXT, anrede TEXT DEFAULT '',
+    kundennummer TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS products (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, details TEXT DEFAULT '',
+    einheit TEXT DEFAULT 'Pauschal', preis REAL DEFAULT 0, sort INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS equipment (
+    id INTEGER PRIMARY KEY, booking_id INTEGER, name TEXT NOT NULL, kaufdatum TEXT, preis REAL DEFAULT 0,
+    nutzungsdauer INTEGER DEFAULT 5, seriennummer TEXT DEFAULT '', notiz TEXT DEFAULT '',
+    ausgeschieden_am TEXT, verkaufspreis REAL);
+CREATE TABLE IF NOT EXISTS templates (
+    id INTEGER PRIMARY KEY, typ TEXT NOT NULL, name TEXT NOT NULL, daten TEXT NOT NULL DEFAULT '{}',
+    standard INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS rules (
+    id INTEGER PRIMARY KEY, muster TEXT NOT NULL, art TEXT DEFAULT '*', kategorie_id INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS trips (
+    id INTEGER PRIMARY KEY, datum TEXT NOT NULL, start TEXT DEFAULT '', ziel TEXT DEFAULT '',
+    zweck TEXT DEFAULT '', contact_id INTEGER, km REAL DEFAULT 0, hin_zurueck INTEGER DEFAULT 1,
+    satz REAL DEFAULT 0.5, notiz TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS payments (
+    id INTEGER PRIMARY KEY, booking_id INTEGER NOT NULL, document_id INTEGER NOT NULL, betrag REAL NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_pay_booking ON payments(booking_id);
+CREATE INDEX IF NOT EXISTS idx_pay_doc ON payments(document_id);
+CREATE TRIGGER IF NOT EXISTS trg_pay_book_del AFTER DELETE ON bookings
+    BEGIN DELETE FROM payments WHERE booking_id=old.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_pay_doc_del AFTER DELETE ON documents
+    BEGIN DELETE FROM payments WHERE document_id=old.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_pay_book_ins AFTER INSERT ON bookings WHEN new.invoice_id IS NOT NULL
+    BEGIN INSERT INTO payments(booking_id, document_id, betrag) VALUES(new.id, new.invoice_id, new.betrag); END;
+CREATE TRIGGER IF NOT EXISTS trg_pay_book_upd AFTER UPDATE OF invoice_id ON bookings
+    WHEN new.invoice_id IS NOT NULL AND NOT EXISTS
+         (SELECT 1 FROM payments WHERE booking_id=new.id AND document_id=new.invoice_id)
+    BEGIN DELETE FROM payments WHERE booking_id=new.id;
+          INSERT INTO payments(booking_id, document_id, betrag) VALUES(new.id, new.invoice_id, new.betrag); END;
+CREATE TRIGGER IF NOT EXISTS trg_pay_book_null AFTER UPDATE OF invoice_id ON bookings WHEN new.invoice_id IS NULL
+    BEGIN DELETE FROM payments WHERE booking_id=new.id; END;
+CREATE TABLE IF NOT EXISTS recurring (
+    id INTEGER PRIMARY KEY, art TEXT NOT NULL DEFAULT 'buchung', bezeichnung TEXT DEFAULT '',
+    intervall TEXT DEFAULT 'monatlich', naechstes TEXT, aktiv INTEGER DEFAULT 1, daten TEXT DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY, titel TEXT DEFAULT '', contact_id INTEGER, art TEXT DEFAULT '', datum TEXT,
+    zeit TEXT DEFAULT '', ort TEXT DEFAULT '', ansprechpartner TEXT DEFAULT '', telefon TEXT DEFAULT '',
+    status TEXT DEFAULT 'Anfrage', liefertermin TEXT, anzahlung INTEGER DEFAULT 0, bilder INTEGER DEFAULT 0,
+    galerie TEXT DEFAULT '', notiz TEXT DEFAULT '', packliste TEXT DEFAULT '', erstellt TEXT);
+CREATE TABLE IF NOT EXISTS folders (
+    id INTEGER PRIMARY KEY, job_id INTEGER, document_id INTEGER, name TEXT DEFAULT '', pfad TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY, document_id INTEGER NOT NULL, stufe INTEGER DEFAULT 1, datum TEXT,
+    frist TEXT, gebuehr REAL DEFAULT 0, pdf_pfad TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS document_items (
+    id INTEGER PRIMARY KEY, document_id INTEGER NOT NULL, pos INTEGER,
+    beschreibung TEXT DEFAULT '', details TEXT DEFAULT '', menge REAL DEFAULT 1, einheit TEXT DEFAULT 'Stk',
+    preis REAL DEFAULT 0);
+"""
+
+# Kennzahlen laut E1a – vor der Steuererklärung mit der aktuellen Ausfüllhilfe abgleichen!
+DEFAULT_CATEGORIES = [
+    ("E", "Erlöse (Leistungen)", "9040"),
+    ("E", "Sonstige Einnahmen", ""),
+    ("E", "Nicht zugeordnet", ""),
+    ("E", "Privat / nicht betrieblich", "–"),
+    ("E", "Storno / Gutschrift von Lieferanten (mindert Ausgaben)", ""),
+    ("A", "Material & Waren", "9100"),
+    ("A", "Fremdleistungen", "9110"),
+    ("A", "Abschreibung (AfA)", "9130"),
+    ("A", "Geringwertige Wirtschaftsgüter (bis 1.000 €)", "9130"),
+    ("A", "Instandhaltung & Reparatur", "9230"),
+    ("A", "Reise- & Fahrtkosten (Kilometergeld)", "9160"),
+    ("A", "Miete & Leasing", "9180"),
+    ("A", "Lizenzen & Software", "9190"),
+    ("A", "Abos & Mitgliedschaften", "9230"),
+    ("A", "Arbeitsmittel (Geräte, Werkzeug, Zubehör)", "9130"),
+    ("A", "Werbung (Website, Inserate, Visitenkarten)", "9200"),
+    ("A", "Sozialversicherung (SVS)", "9225"),
+    ("A", "Übrige Ausgaben (Telefon, Bankgebühren, Büro)", "9230"),
+    ("A", "Nicht zugeordnet", ""),
+    ("A", "Privat / nicht betrieblich (z. B. Einkommensteuer)", "–"),
+    ("A", "Storno / Rückzahlung an Kunden (mindert Einnahmen)", "9040"),
+]
+
+DEFAULT_SETTINGS = {
+    "rechnung_vorbefuellen": "1",
+    "km_satz_kunde": "0.50",
+    "miet_aufschlag": "0",
+    "kleinunternehmer_text": "Der Rechnungsbetrag enthält gem. §6 Abs. 1 Z 27 UStG 1994 keine Umsatzsteuer",
+    "zahlungsziel_tage": "7",
+    "angebot_gueltig_tage": "30",
+    "rechnung_nummer_start": "1000",
+    "angebot_nummer_start": "1000",
+    "anrede": "Sehr geehrte Damen und Herren,",
+    "zahlungsbedingungen": "Zahlungsbedingungen: Zahlung innerhalb von {tage} Tagen ab Rechnungseingang ohne Abzüge.",
+    "zahlungshinweis": "Bitte überweisen Sie den Rechnungsbetrag unter Angabe der Rechnungsnummer auf das unten angegebene Konto.\nDer Rechnungsbetrag ist bis zum {faellig} fällig.",
+    "gruss": "Mit freundlichen Grüßen",
+    "mail_betreff_rechnung": "Rechnung {nummer} – {firma}",
+    "mail_betreff_angebot": "Angebot {nummer} – {firma}",
+    "mail_betreff_mahnung": "Zahlungserinnerung zu Rechnung {nummer} – {firma}",
+    "mail_text": "Sehr geehrte Damen und Herren,\n\nim Anhang finden Sie {dokument} {nummer}.\n\nBei Fragen melden Sie sich gerne jederzeit.\n\nMit freundlichen Grüßen\n{name}\n{firma}",
+    "mail_anrede_person": "Guten Tag {kunde},",
+    "mail_anrede_firma": "Sehr geehrte Damen und Herren,",
+    "mail_text_rechnung": "{anrede}\n\nvielen Dank für Ihren Auftrag! Anbei sende ich Ihnen die Rechnung {nummer} über {betrag}. "
+                          "Bitte überweisen Sie den Betrag bis {faellig}.\n\nBei Fragen melden Sie sich gerne jederzeit."
+                          "\n\nMit freundlichen Grüßen\n{name}\n{firma}",
+    "mail_text_angebot": "{anrede}\n\nvielen Dank für Ihre Anfrage! Anbei finden Sie mein Angebot {nummer} über {betrag}"
+                         " – gültig bis {faellig}.\n\nIch freue mich auf Ihre Rückmeldung.\n\nMit freundlichen Grüßen"
+                         "\n{name}\n{firma}",
+    "mail_text_mahnung": "{anrede}\n\nanbei sende ich Ihnen eine Zahlungserinnerung zu meiner Rechnung {nummer} über "
+                         "{betrag}. Falls Sie inzwischen bezahlt haben, betrachten Sie diese Nachricht bitte als "
+                         "gegenstandslos.\n\nMit freundlichen Grüßen\n{name}\n{firma}",
+    "mail_bearbeiten_rechnung": "0",
+    "mail_bearbeiten_angebot": "1",
+    "mail_bearbeiten_mahnung": "0",
+    "app_name": "Quittly",
+    "firmenname": "",
+    "app_icon": "",
+    "km_satz": "0.50",
+    "fahrt_start": "",
+    "mahnung_titel_1": "Zahlungserinnerung",
+    "mahnung_titel_2": "1. Mahnung",
+    "mahnung_titel_3": "2. Mahnung",
+    "mahnung_text_1": "sicherlich haben Sie unsere Rechnung {nummer} vom {datum} in Ihrem Postfach übersehen. Ich bitte Sie höflich, den offenen Betrag bis zum {frist} zu begleichen.",
+    "mahnung_text_2": "leider konnte ich zu meiner Rechnung {nummer} vom {datum} trotz Zahlungserinnerung noch keinen Zahlungseingang feststellen. Bitte überweisen Sie den offenen Betrag bis spätestens {frist}.",
+    "mahnung_text_3": "trotz Mahnung ist meine Rechnung {nummer} vom {datum} weiterhin offen. Bitte begleichen Sie den Betrag umgehend, spätestens bis {frist}. Andernfalls muss ich weitere Schritte einleiten.",
+    "mahnung_schluss": "Sofern Sie die Zahlung zwischenzeitlich veranlasst haben, betrachten Sie dieses Schreiben bitte als gegenstandslos.",
+    "bank_anfangssaldo": "0",
+    "logo_pfad": "",
+    "rechnung_einleitung": "vielen Dank für Ihren Auftrag und das damit verbundene Vertrauen!\nHiermit stelle ich Ihnen die folgenden Leistungen in Rechnung:",
+    "rechnung_schluss": "",
+    "angebot_einleitung": "vielen Dank für Ihre Anfrage!\nGerne biete ich Ihnen die folgenden Leistungen an:",
+    "angebot_schluss": "Dieses Angebot ist gültig bis zum {gueltig}. Ich freue mich auf Ihre Rückmeldung!",
+}
+
+# Spalten, die in späteren Versionen dazugekommen sind (werden bei alten Datenbanken ergänzt)
+MIGRATIONS = [
+    ("contacts", "kundennummer", "TEXT DEFAULT ''"), ("contacts", "steuernummer", "TEXT DEFAULT ''"),
+    ("documents", "lieferdatum", "TEXT"), ("documents", "anrede", "TEXT DEFAULT ''"),
+    ("documents", "kundennummer", "TEXT DEFAULT ''"), ("documents", "importiert", "INTEGER DEFAULT 0"),
+    ("document_items", "details", "TEXT DEFAULT ''"), ("documents", "vorlage_id", "INTEGER"),
+    ("documents", "korrektur_von", "INTEGER"),
+    ("documents", "job_id", "INTEGER"), ("bookings", "job_id", "INTEGER"), ("trips", "job_id", "INTEGER"),
+    ("jobs", "extra", "TEXT DEFAULT ''"), ("documents", "rechnungsart", "TEXT DEFAULT ''"),
+    ("contacts", "rechtsform", "TEXT DEFAULT ''"), ("contacts", "kontaktart", "TEXT DEFAULT ''"),
+    ("contacts", "anrede", "TEXT DEFAULT ''"), ("equipment", "gruppe", "TEXT DEFAULT ''"),
+    ("trips", "rechnung_id", "INTEGER"),
+]
+
+# Standard-Status für Aufträge – in Quittly frei anpassbar (Name, Farbe, Reihenfolge, „abgeschlossen“)
+DEFAULT_JOB_STATUS = [
+    {"name": "Anfrage", "farbe": "#e0e7ff", "phase": "offen"},
+    {"name": "Angebot gesendet", "farbe": "#dbeafe", "phase": "offen"},
+    {"name": "Gebucht", "farbe": "#fef3c7", "phase": "offen"},
+    {"name": "In Arbeit", "farbe": "#fed7aa", "phase": "offen"},
+    {"name": "Geliefert", "farbe": "#d1fae5", "phase": "geliefert"},
+    {"name": "Abgeschlossen", "farbe": "#a7f3d0", "phase": "fertig"},
+    {"name": "Abgesagt", "farbe": "#f3f4f6", "phase": "fertig"},
+]
+JOB_PHASEN = [("offen", "läuft (Liefertermin wird überwacht)"), ("geliefert", "geliefert (nur noch abrechnen)"),
+              ("fertig", "abgeschlossen (nicht mehr bei den aktiven)")]
+JOB_ARTEN = ["Hochzeit", "Business / Portrait", "Event", "Produkt", "Familie / Baby", "Immobilie", "Sonstiges"]
+BILD_ENDUNGEN = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".webp", ".cr2", ".cr3", ".nef", ".arw",
+                 ".raf", ".orf", ".rw2", ".dng", ".mp4", ".mov"}
+
+PREISARTEN = ["Pauschal", "Stk", "Std", "Tag", "km", "Bilder", "Set", "Paket"]
+
+# ------------------------------------------------------------------ Branchen-Vorschläge für die anpassbaren Listen
+BRANCHEN = ["Fotograf", "DJ", "Videograf", "Sonstiges"]
+BRANCHEN_LISTEN = {
+    "Fotograf": {
+        "auftragsart": JOB_ARTEN,
+        "einheiten": PREISARTEN,
+        "packvorlagen": {
+            "Hochzeit": ["Kamera-Body 1", "Kamera-Body 2 (Backup)", "Weitwinkel-Zoom", "Standard-Zoom", "Tele-Zoom",
+                         "Festbrennweite 50/85 mm", "Aufsteckblitz + Ersatz", "Akkus geladen", "Speicherkarten formatiert",
+                         "Stativ", "Reflektor", "Regenschutz", "Shotlist ausgedruckt"],
+            "Portrait / Business": ["Kamera", "Portrait-Objektiv", "Blitz + Softbox", "Lichtstativ", "Hintergrund",
+                                    "Akkus geladen", "Speicherkarten formatiert", "Laptop für Tethering"],
+        },
+    },
+    "DJ": {
+        "auftragsart": ["Hochzeit", "Geburtstag", "Firmenfeier", "Weihnachtsfeier", "Club / Bar", "Ball",
+                        "Sonstiges"],
+        "einheiten": ["Pauschal", "Std", "Verlängerungsstd", "Stk", "Tag", "km", "Set"],
+        "packvorlagen": {
+            "Hochzeit komplett": ["Controller / Mixer", "Laptop + Netzteil", "Backup-USB-Stick", "Kopfhörer",
+                                  "Lautsprecher (2×)", "Subwoofer", "Boxenstative", "Funkmikrofon + Batterien",
+                                  "Lichteffekte", "Nebelmaschine + Fluid", "XLR- und Stromkabel",
+                                  "Mehrfachsteckdosen / Kabeltrommel", "Gaffa / Kabelbrücke", "Ablaufplan ausgedruckt"],
+            "Kleines Setup": ["Controller", "Laptop + Netzteil", "Backup-USB-Stick", "Kopfhörer",
+                              "Aktivlautsprecher (2×)", "Mikrofon", "Kabel", "Mehrfachsteckdose"],
+        },
+    },
+    "Videograf": {
+        "auftragsart": ["Hochzeit", "Imagefilm", "Event", "Social Media", "Musikvideo", "Sonstiges"],
+        "einheiten": ["Pauschal", "Std", "Tag", "Stk", "Minute Film", "km"],
+        "packvorlagen": {
+            "Dreh komplett": ["Kamera A", "Kamera B", "Gimbal", "Objektive", "Funkstrecken / Lavaliers",
+                              "Audio-Recorder", "Stativ", "Slider", "Drohne + Akkus", "LED-Licht", "Akkus geladen",
+                              "Speicherkarten formatiert", "ND-Filter"],
+        },
+    },
+    "Sonstiges": {
+        "auftragsart": ["Auftrag", "Projekt", "Event", "Beratung", "Sonstiges"],
+        "einheiten": PREISARTEN,
+        "packvorlagen": {"Standard": ["Unterlagen", "Laptop", "Ladegeräte"]},
+    },
+}
+LISTEN = {"auftragsart": "Auftragsart", "einheiten": "Einheiten / Preisarten", "equipmentgruppen": "Equipment-Gruppen"}
+BRANCHEN_LISTEN["Fotograf"]["equipmentgruppen"] = ["Kamera", "Objektive", "Beleuchtung", "Zubehör", "IT & Software",
+                                                  "Sonstiges"]
+BRANCHEN_LISTEN["DJ"]["equipmentgruppen"] = ["Audio", "Licht & Effekte", "Controller & Laptop", "Kabel & Zubehör",
+                                            "Transport", "Sonstiges"]
+BRANCHEN_LISTEN["Videograf"]["equipmentgruppen"] = ["Kamera", "Objektive", "Audio", "Licht", "Stabilisierung & Drohne",
+                                                   "IT & Software", "Sonstiges"]
+BRANCHEN_LISTEN["Sonstiges"]["equipmentgruppen"] = ["Geräte", "IT & Software", "Zubehör", "Sonstiges"]
+RECHTSFORMEN = ["Einzelunternehmen", "e.U.", "OG", "KG", "GmbH", "FlexCo", "GmbH & Co KG", "AG", "Verein", "Sonstige"]
+ICON_AUSWAHL = ["uebersicht", "auftraege", "rechnung", "kontakte", "produkte", "buchungen", "fahrten", "auto",
+                "equipment", "werkzeug", "laptop", "lautsprecher", "musik", "video", "pinsel", "box", "koffer",
+                "kalender", "dokumente", "ordner", "bank", "stern", "herz", "einstellungen"]
+
+FRAGEBOGEN = {
+    "DJ": ["Wie viele Gäste erwartet ihr ungefähr?", "Musikrichtungen, die gut ankommen:",
+           "Must-play-Songs (unbedingt spielen):", "Do-not-play (bitte nicht spielen):",
+           "Song für den Eröffnungstanz / Einzug:", "Besondere Programmpunkte (Torte, Spiele, Reden …) mit Uhrzeit:",
+           "Gibt es eine Sperrstunde oder Lautstärkebegrenzung?", "Ansprechpartner am Tag (Name, Telefon):"],
+    "Fotograf": ["Wie viele Gäste erwartet ihr ungefähr?", "Welche Momente sind euch besonders wichtig?",
+                 "Familien- / Gruppenfotos – welche Konstellationen?", "Gibt es Personen, die unbedingt aufs Foto müssen?",
+                 "Ablauf des Tages mit Uhrzeiten:", "Location(s) für das Paarshooting:",
+                 "Ansprechpartner am Tag (Name, Telefon):"],
+}
+FRAGEBOGEN["Videograf"] = FRAGEBOGEN["Fotograf"]
+FRAGEBOGEN["Sonstiges"] = FRAGEBOGEN["Fotograf"]
+
+JOB_EXTRA_DEFAULT = {"aufbau": "", "beginn": "", "ende": "", "abbau": "", "verl_std": 0.0, "verl_satz": 0.0,
+                     "ablauf": [], "must": "", "dont": "", "eroeffnung": "", "wuensche": "",
+                     "loc_kontakt": "", "loc_strom": "", "loc_ladezone": "", "loc_laerm": "", "loc_sperrstunde": "",
+                     "loc_notiz": "", "verleih": []}
+
+RECHNUNG_STATUS = ["Entwurf", "Offen", "Bezahlt", "Überfällig", "Storniert"]
+ANGEBOT_STATUS = ["Entwurf", "Gesendet", "Angenommen", "Abgelehnt"]
+STATUS_FARBEN = {
+    "Entwurf": "#e5e7eb", "Offen": "#fef3c7", "Bezahlt": "#d1fae5",
+    "Überfällig": "#fee2e2", "Storniert": "#f3f4f6", "Gesendet": "#dbeafe",
+    "Angenommen": "#d1fae5", "Abgelehnt": "#fee2e2",
+}
+
+
+class Database:
+    def __init__(self, data_dir):
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        for sub in ("Belege", "Rechnungen", "Angebote"):
+            (self.data_dir / sub).mkdir(exist_ok=True)
+        self.path = self.data_dir / "daten.db"
+        self.open()
+
+    # -- Verbindung
+    def open(self):
+        self.con = sqlite3.connect(self.path)
+        self.con.row_factory = sqlite3.Row
+        self.con.execute("PRAGMA foreign_keys = ON")
+        self.con.executescript(SCHEMA)
+        self._migrate()
+        self._seed()
+
+    def _migrate(self):
+        for table, col, typ in MIGRATIONS:
+            cols = [r[1] for r in self.con.execute(f"PRAGMA table_info({table})")]
+            if col not in cols:
+                self.con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        # Indizes für schnelle Listen (nach den Spalten-Migrationen, da z. B. job_id erst so dazukommt)
+        for sql in ("CREATE INDEX IF NOT EXISTS idx_book_invoice ON bookings(invoice_id)",
+                    "CREATE INDEX IF NOT EXISTS idx_book_datum ON bookings(datum)",
+                    "CREATE INDEX IF NOT EXISTS idx_book_job ON bookings(job_id)",
+                    "CREATE INDEX IF NOT EXISTS idx_items_doc ON document_items(document_id)",
+                    "CREATE INDEX IF NOT EXISTS idx_att_booking ON attachments(booking_id)",
+                    "CREATE INDEX IF NOT EXISTS idx_doc_job ON documents(job_id)",
+                    "CREATE INDEX IF NOT EXISTS idx_trip_job ON trips(job_id)"):
+            try:
+                self.con.execute(sql)
+            except sqlite3.OperationalError:
+                pass
+        self.con.commit()
+
+    def close(self):
+        try:
+            self.con.close()
+        except Exception:
+            pass
+
+    def _seed(self):
+        c = self.con
+        if not c.execute("SELECT 1 FROM categories LIMIT 1").fetchone():
+            for i, (art, name, kz) in enumerate(DEFAULT_CATEGORIES):
+                c.execute("INSERT INTO categories(art,name,kz,sort) VALUES(?,?,?,?)", (art, name, kz, i))
+        if not c.execute("SELECT 1 FROM contacts WHERE typ='Eigene'").fetchone():
+            c.execute("INSERT INTO contacts(typ, name, land) VALUES('Eigene', '', 'Österreich')")
+        # E1a: Kennzahl 9150 gilt nur für Gebäude-Instandhaltung – Reparaturen an Geräten gehören zu 9230
+        if not c.execute("SELECT 1 FROM settings WHERE key='kz_fix_9150'").fetchone():
+            c.execute("UPDATE categories SET kz='9230' WHERE kz='9150' AND name LIKE 'Instandhaltung%'")
+            c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('kz_fix_9150','1')")
+        for art, name, kz in DEFAULT_CATEGORIES:          # neue Standard-Kategorien bei alten Datenbanken
+            if name.startswith(("Privat", "Storno")) and not c.execute(
+                    "SELECT 1 FROM categories WHERE art=? AND name=?", (art, name)).fetchone():
+                c.execute("INSERT INTO categories(art,name,kz,sort) VALUES(?,?,?,?)", (art, name, kz, 5))
+        # alte Einstellung „mail_text“ (ein Text für alles) – wenn selbst geändert, für alle Typen übernehmen
+        if not c.execute("SELECT 1 FROM settings WHERE key='mail_text_rechnung'").fetchone():
+            old = c.execute("SELECT value FROM settings WHERE key='mail_text'").fetchone()
+            if old and old[0] and old[0].replace("\\n", "\n") != DEFAULT_SETTINGS["mail_text"]:
+                for k in ("mail_text_rechnung", "mail_text_angebot", "mail_text_mahnung"):
+                    c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, old[0]))
+        # Zahlungs-Zuordnungen (eine Zahlung → mehrere Rechnungen): bestehende Verknüpfungen übernehmen
+        if not c.execute("SELECT 1 FROM settings WHERE key='payments_migrated'").fetchone():
+            c.execute("INSERT INTO payments(booking_id, document_id, betrag) SELECT b.id, b.invoice_id, b.betrag "
+                      "FROM bookings b WHERE b.invoice_id IS NOT NULL AND NOT EXISTS "
+                      "(SELECT 1 FROM payments p WHERE p.booking_id=b.id)")
+            c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('payments_migrated','1')")
+        for k, v in DEFAULT_SETTINGS.items():
+            c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
+        c.execute("INSERT OR IGNORE INTO years(year) VALUES(?)", (date.today().year,))
+        c.commit()
+        self._seed_templates()
+        self._seed_rules()
+        self._migrate_branding()
+        self._private_restore()
+
+    def _private_restore(self):
+        """Nur mit privater Wiederherstellungsdatei (nicht im Repository): leere eigene Felder (Bankdaten, Icon …) einmalig wieder befüllen."""
+        f = Path(__file__).parent / "assets" / "private" / "wiederherstellen.json"
+        if not f.exists():
+            return
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        own = self.own_contact()
+        if (own["name"] or "").strip() not in ("", data.get("nur_fuer", "")):
+            return              # fremde Installation → nichts anfassen
+        cur = {k: own[k] or "" for k in own.keys()}
+        for k, v in data.get("kontakt", {}).items():
+            if k in cur and not cur[k].strip():
+                cur[k] = v
+        self.save_contact(cur, own["id"])
+        priv = f.parent
+        for key, src, name in (("app_icon", data.get("app_icon"), "app_icon.png"),
+                               ("logo_pfad", data.get("logo"), "logo.png")):
+            if src and (priv / src).exists() and not self.resolve(self.setting(key)):
+                shutil.copy2(priv / src, self.data_dir / name)
+                self.set_setting(key, name)
+        if data.get("firmenname") and not self.setting("firmenname"):
+            self.set_setting("firmenname", data["firmenname"])
+        try:
+            f.rename(f.with_suffix(".erledigt"))      # nur einmal ausführen
+        except OSError:
+            pass
+
+    def _seed_rules(self):
+        if self.one("SELECT 1 FROM rules LIMIT 1") or self.one("SELECT 1 FROM settings WHERE key='regeln_angelegt'"):
+            return
+        defaults = [("ADOBE", "A", "Abos"), ("ANTHROPIC", "A", "Abos"), ("OPENAI", "A", "Abos"),
+                    ("Sozialversicherungsanstalt", "A", "Sozialversicherung"), ("SVS", "A", "Sozialversicherung"),
+                    ("Wirtschaftskammer", "A", "Übrige"), ("sevDesk", "A", "Lizenzen"),
+                    ("FA Österreich", "A", "Privat"), ("Finanzamt", "A", "Privat")]
+        for muster, art, kat in defaults:
+            k = self.one("SELECT id FROM categories WHERE art=? AND name LIKE ? ORDER BY sort LIMIT 1", (art, kat + "%"))
+            if k:
+                self.run("INSERT INTO rules(muster, art, kategorie_id) VALUES(?,?,?)", (muster, art, k["id"]))
+        self.set_setting("regeln_angelegt", "1")
+        self.apply_rules()          # bestehende, noch nicht zugeordnete Buchungen gleich mitnehmen
+
+    def _migrate_branding(self):
+        if self.setting("app_name") == "Belegwerk":          # Zwischenname aus Version 0.4
+            self.set_setting("app_name", "Quittly")
+        """Ältere Installationen: Logo/Icon aus dem Programm in den eigenen Datenordner übernehmen."""
+        if self.setting("branding_migriert") == "1":
+            return
+        own = self.own_contact()
+        priv = Path(__file__).parent / "assets" / "private"
+        if own and own["name"] and priv.exists():
+            for src, key in (("logo.png", "logo_pfad"), ("icon.png", "app_icon")):
+                if (priv / src).exists() and not self.setting(key):
+                    name = ("" if key == "logo_pfad" else "app_") + src
+                    shutil.copy2(priv / src, self.data_dir / name)
+                    self.set_setting(key, name)
+            if not self.setting("firmenname"):
+                self.set_setting("firmenname", own["firma"] or own["name"])
+        self.set_setting("branding_migriert", "1")
+
+    # -- Basis
+    def resolve(self, p):
+        """Dateipfad aus den Einstellungen auflösen – relativ zum Datenordner oder (nach Umzug) per Dateiname."""
+        if not p:
+            return None
+        P = Path(p)
+        if not P.is_absolute():
+            P = self.data_dir / P
+        if P.exists():
+            return P
+        alt = self.data_dir / Path(p).name
+        return alt if alt.exists() else None
+
+    def q(self, sql, args=()):
+        return self.con.execute(sql, args).fetchall()
+
+    def one(self, sql, args=()):
+        return self.con.execute(sql, args).fetchone()
+
+    def run(self, sql, args=()):
+        cur = self.con.execute(sql, args)
+        self.con.commit()
+        return cur.lastrowid
+
+    # -- Einstellungen
+    def setting(self, key, default=""):
+        r = self.one("SELECT value FROM settings WHERE key=?", (key,))
+        return r["value"] if r else default
+
+    def set_setting(self, key, value):
+        self.run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                 (key, str(value)))
+
+    # -- Jahre
+    def years(self):
+        ys = {r["year"] for r in self.q("SELECT year FROM years")}
+        ys |= {int(r["y"]) for r in self.q("SELECT DISTINCT substr(datum,1,4) y FROM bookings") if r["y"]}
+        ys |= {int(r["y"]) for r in self.q("SELECT DISTINCT substr(datum,1,4) y FROM documents WHERE datum IS NOT NULL") if r["y"]}
+        return sorted(ys, reverse=True)
+
+    def add_year(self, y):
+        self.run("INSERT OR IGNORE INTO years(year) VALUES(?)", (int(y),))
+
+    # -- Kontakte
+    def contacts(self, typ=None):
+        if typ:
+            return self.q("SELECT * FROM contacts WHERE typ=? ORDER BY firma, name", (typ,))
+        return self.q("SELECT * FROM contacts ORDER BY typ='Eigene' DESC, firma, name")
+
+    def own_contact(self):
+        return self.one("SELECT * FROM contacts WHERE typ='Eigene'")
+
+    def save_contact(self, data, cid=None):
+        cols = ["typ", "firma", "name", "strasse", "plz", "ort", "land", "email", "telefon",
+                "uid", "iban", "bic", "bank", "gisa", "notiz", "kundennummer", "steuernummer", "rechtsform",
+                "kontaktart", "anrede"]
+        if data.get("typ") == "Kunde" and not data.get("kundennummer"):
+            data = dict(data, kundennummer=self.next_customer_number())
+        if cid and any(c not in data for c in ("rechtsform", "kontaktart", "anrede")):
+            old = self.one("SELECT * FROM contacts WHERE id=?", (cid,))
+            if old:
+                data = dict({c: old[c] or "" for c in ("rechtsform", "kontaktart", "anrede")}, **data)
+        vals = [data.get(c, "") or "" for c in cols]
+        if cid:
+            self.run(f"UPDATE contacts SET {', '.join(c + '=?' for c in cols)} WHERE id=?", vals + [cid])
+            return cid
+        return self.run(f"INSERT INTO contacts({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})", vals)
+
+    @staticmethod
+    def contact_label(r):
+        if r is None:
+            return ""
+        if r["firma"] and r["name"]:
+            return f"{r['firma']} ({r['name']})"
+        return r["firma"] or r["name"] or "(ohne Namen)"
+
+    @staticmethod
+    def firm_name(r):
+        """Firmenname inkl. Rechtsform (z. B. „Muster GmbH“), wenn sie nicht schon im Namen steht."""
+        if r is None:
+            return ""
+        firma = (r["firma"] or "").strip()
+        try:
+            rf = (r["rechtsform"] or "").strip()
+        except (IndexError, KeyError):
+            rf = ""
+        if firma and rf and rf not in ("Einzelunternehmen", "Sonstige") and rf.lower() not in firma.lower():
+            return f"{firma} {rf}"
+        return firma
+
+    @staticmethod
+    def address_block(r):
+        if r is None:
+            return ""
+        lines = [Database.firm_name(r), r["name"], r["strasse"], f"{r['plz']} {r['ort']}".strip()]
+        if r["land"] and r["land"] != "Österreich":
+            lines.append(r["land"])
+        return "\n".join(l for l in lines if l and l.strip())
+
+    # -- Kategorien
+    def categories(self, art):
+        return self.q("SELECT * FROM categories WHERE art=? ORDER BY sort, id", (art,))
+
+    def unassigned_category(self, art):
+        r = self.one("SELECT id FROM categories WHERE art=? AND name='Nicht zugeordnet'", (art,))
+        if r:
+            return r["id"]
+        return self.run("INSERT INTO categories(art,name,kz,sort) VALUES(?,?,?,999)", (art, "Nicht zugeordnet", ""))
+
+    # -- Buchungen
+    def bookings(self, art=None, year=None, zahlungsart=None, search=""):
+        sql = ("SELECT b.*, c.name AS kat_name, c.kz AS kat_kz, "
+               "(SELECT COUNT(*) FROM attachments a WHERE a.booking_id=b.id) AS n_belege "
+               "FROM bookings b LEFT JOIN categories c ON c.id=b.kategorie_id WHERE 1=1")
+        args = []
+        if art:
+            sql += " AND b.art=?"
+            args.append(art)
+        if year:
+            sql += " AND substr(b.datum,1,4)=?"
+            args.append(str(year))
+        if zahlungsart:
+            sql += " AND b.zahlungsart=?"
+            args.append(zahlungsart)
+        if search:
+            sql += " AND (b.beschreibung LIKE ? OR b.notiz LIKE ?)"
+            args += [f"%{search}%"] * 2
+        sql += " ORDER BY b.datum DESC, b.id DESC"
+        return self.q(sql, args)
+
+    def save_booking(self, d, bid=None):
+        cols = ["art", "datum", "betrag", "beschreibung", "kategorie_id", "contact_id",
+                "zahlungsart", "privatanteil", "notiz", "invoice_id", "bank_ref"]
+        if d.get("contact_id") and self.MARK_NO_CONTACT in (d.get("notiz") or ""):   # neu zugeordnet → Hinweis weg
+            d = dict(d)
+            d["notiz"] = "\n".join(ln for ln in (d["notiz"] or "").split("\n")
+                                   if self.MARK_NO_CONTACT not in ln).strip()
+        vals = [d.get(c) for c in cols]
+        if bid:
+            self.run(f"UPDATE bookings SET {', '.join(c + '=?' for c in cols)} WHERE id=?", vals + [bid])
+        else:
+            bid = self.run(f"INSERT INTO bookings({', '.join(cols)}, created) VALUES({', '.join('?' * len(cols))}, ?)",
+                           vals + [datetime.now().isoformat(timespec="seconds")])
+        self.sync_equipment(bid)
+        al = self.q("SELECT id, document_id FROM payments WHERE booking_id=?", (bid,))
+        if len(al) == 1:                    # eine Rechnung: zugeordneter Betrag = Buchungsbetrag
+            self.run("UPDATE payments SET betrag=? WHERE id=?", (d.get("betrag") or 0, al[0]["id"]))
+            self.refresh_payment_status(al[0]["document_id"])
+        return bid
+
+    def set_category(self, bid, kat_id):
+        self.run("UPDATE bookings SET kategorie_id=? WHERE id=?", (kat_id, bid))
+        self.sync_equipment(bid)
+
+    # -- Zahlungen ↔ Rechnungen (eine Zahlung kann mehrere Rechnungen bezahlen, auch teilweise)
+    def allocations(self, bid):
+        return self.q("SELECT p.*, d.nummer, d.typ FROM payments p LEFT JOIN documents d ON d.id=p.document_id "
+                      "WHERE p.booking_id=? ORDER BY p.id", (bid,))
+
+    def doc_payments(self, did):
+        return self.q("SELECT p.*, b.datum, b.beschreibung, b.betrag AS buchung_betrag FROM payments p "
+                      "JOIN bookings b ON b.id=p.booking_id WHERE p.document_id=? ORDER BY b.datum", (did,))
+
+    def doc_paid(self, did):
+        return self.one("SELECT COALESCE(SUM(betrag),0) s FROM payments WHERE document_id=?", (did,))["s"] or 0.0
+
+    def doc_open_amount(self, did):
+        """Noch offener Betrag einer Rechnung (Gesamt − zugeordnete Zahlungen)."""
+        return round(abs(self.document_total(did)) - self.doc_paid(did), 2)
+
+    def refresh_payment_status(self, did):
+        d = self.one("SELECT * FROM documents WHERE id=?", (did,))
+        if not d or d["typ"] != "Rechnung" or d["status"] in ("Storniert", "Entwurf"):
+            return
+        total, paid = abs(self.document_total(did)), self.doc_paid(did)
+        if total > 0.005 and paid >= total - 0.01:
+            last = self.one("SELECT MAX(b.datum) m FROM payments p JOIN bookings b ON b.id=p.booking_id "
+                            "WHERE p.document_id=?", (did,))["m"]
+            self.run("UPDATE documents SET status='Bezahlt', bezahlt_am=? WHERE id=?", (last or heute_iso(), did))
+        elif d["status"] == "Bezahlt":
+            self.run("UPDATE documents SET status='Offen', bezahlt_am=NULL WHERE id=?", (did,))
+
+    def set_allocations(self, bid, allocs):
+        """Buchung bid auf Rechnungen verteilen: allocs = [(document_id, betrag), …]. Leere Liste = keine Rechnung."""
+        allocs = [(int(d), round(float(a), 2)) for d, a in allocs if a and abs(a) > 0.004]
+        before = {r["document_id"] for r in self.q("SELECT document_id FROM payments WHERE booking_id=?", (bid,))}
+        self.run("UPDATE bookings SET invoice_id=? WHERE id=?", (allocs[0][0] if allocs else None, bid))
+        self.run("DELETE FROM payments WHERE booking_id=?", (bid,))
+        for did, a in allocs:
+            self.run("INSERT INTO payments(booking_id, document_id, betrag) VALUES(?,?,?)", (bid, did, a))
+        b = self.one("SELECT * FROM bookings WHERE id=?", (bid,))
+        for did in before | {d for d, _ in allocs}:
+            self.refresh_payment_status(did)
+            doc = self.one("SELECT job_id FROM documents WHERE id=?", (did,))
+            if doc and doc["job_id"] and b and not b["job_id"]:
+                self.run("UPDATE bookings SET job_id=? WHERE id=?", (doc["job_id"], bid))
+
+    # -- Kontakte löschen / zusammenführen
+    CONTACT_TABLES = (("bookings", "Buchung(en)"), ("documents", "Rechnung(en)/Angebot(e)"),
+                      ("jobs", "Auftrag/Aufträge"), ("trips", "Fahrt(en)"))
+    MARK_NO_CONTACT = "⚠ Kontakt fehlt"
+
+    def contact_usage(self, cid):
+        return {t: self.one(f"SELECT COUNT(*) n FROM {t} WHERE contact_id=?", (cid,))["n"]
+                for t, _ in self.CONTACT_TABLES}
+
+    def merge_contact(self, old, new, fill_fields=True):
+        """Alles von Kontakt old auf new übertragen (Duplikat zusammenführen) und old löschen."""
+        o = self.one("SELECT * FROM contacts WHERE id=?", (old,))
+        n = self.one("SELECT * FROM contacts WHERE id=?", (new,))
+        if not o or not n or old == new:
+            return
+        for t, _ in self.CONTACT_TABLES:
+            self.run(f"UPDATE {t} SET contact_id=? WHERE contact_id=?", (new, old))
+        if fill_fields:                     # leere Felder des Ziels mit Angaben des Duplikats füllen
+            cols = [r[1] for r in self.con.execute("PRAGMA table_info(contacts)")
+                    if r[1] not in ("id", "typ", "kundennummer")]
+            upd = {c: o[c] for c in cols if (o[c] not in (None, "")) and (n[c] in (None, ""))}
+            if upd:
+                self.run(f"UPDATE contacts SET {', '.join(c + '=?' for c in upd)} WHERE id=?",
+                         list(upd.values()) + [new])
+        self.run("DELETE FROM contacts WHERE id=?", (old,))
+
+    def detach_contact(self, cid):
+        """Kontakt löschen, Verknüpfungen leeren. Buchungen bekommen einen Hinweis, damit man sie neu zuordnet."""
+        c = self.one("SELECT * FROM contacts WHERE id=?", (cid,))
+        label = self.contact_label(c) if c else ""
+        for b in self.q("SELECT id, notiz FROM bookings WHERE contact_id=?", (cid,)):
+            note = (b["notiz"] or "").strip()
+            mark = f"{self.MARK_NO_CONTACT} (war: {label}) – bitte neu zuordnen"
+            self.run("UPDATE bookings SET contact_id=NULL, notiz=? WHERE id=?",
+                     ((note + "\n" if note else "") + mark, b["id"]))
+        for t in ("documents", "jobs", "trips"):
+            self.run(f"UPDATE {t} SET contact_id=NULL WHERE contact_id=?", (cid,))
+        self.run("DELETE FROM contacts WHERE id=?", (cid,))
+
+    def bookings_missing_contact(self):
+        return self.one("SELECT COUNT(*) n FROM bookings WHERE contact_id IS NULL AND notiz LIKE ?",
+                        (f"%{self.MARK_NO_CONTACT}%",))["n"]
+
+    def release_doc_payments(self, did):
+        """Rechnung ist nicht (mehr) bezahlt: Bankumsätze bleiben (nur Zuordnung lösen), Bar-/Automatik-Einnahmen
+        nur für diese Rechnung werden gelöscht. Teilt sich eine Zahlung mehrere Rechnungen, bleibt der Rest."""
+        bids = {r["booking_id"] for r in self.q("SELECT booking_id FROM payments WHERE document_id=?", (did,))}
+        bids |= {r["id"] for r in self.q("SELECT id FROM bookings WHERE invoice_id=?", (did,))}
+        for bid in bids:
+            b = self.one("SELECT * FROM bookings WHERE id=?", (bid,))
+            if not b:
+                continue
+            rest = [(r["document_id"], r["betrag"]) for r in self.allocations(bid) if r["document_id"] != did]
+            if b["bank_ref"] or rest:
+                self.set_allocations(bid, rest)
+            else:
+                self.delete_booking(bid)
+
+    def open_invoices(self):
+        """Fertige Rechnungen mit offenem Restbetrag."""
+        out = []
+        for d in self.q("SELECT * FROM documents WHERE typ='Rechnung' AND nummer<>'' "
+                        "AND status NOT IN ('Storniert','Entwurf') ORDER BY datum DESC"):
+            if self.doc_open_amount(d["id"]) > 0.005:
+                out.append(d)
+        return out
+
+    def delete_booking(self, bid):
+        docs = [r["document_id"] for r in self.q("SELECT document_id FROM payments WHERE booking_id=?", (bid,))]
+        self.run("DELETE FROM equipment WHERE booking_id=?", (bid,))
+        self.run("DELETE FROM attachments WHERE booking_id=?", (bid,))
+        self.run("DELETE FROM bookings WHERE id=?", (bid,))
+        for did in docs:
+            self.refresh_payment_status(did)
+
+    def attachments(self, bid):
+        return self.q("SELECT * FROM attachments WHERE booking_id=? ORDER BY id", (bid,))
+
+    def add_attachment_file(self, bid, src_path):
+        """Kopiert eine Datei in Belege/<Jahr>/ und verknüpft sie mit der Buchung."""
+        import shutil
+        b = self.one("SELECT * FROM bookings WHERE id=?", (bid,))
+        year = (b["datum"] or heute_iso())[:4]
+        src = Path(src_path)
+        target_dir = self.data_dir / "Belege" / year
+        target_dir.mkdir(parents=True, exist_ok=True)
+        safe = "".join(ch if ch.isalnum() or ch in " ._-" else "_" for ch in src.stem)[:60]
+        name = f"{b['datum']}_{'E' if b['art'] == 'E' else 'A'}{bid:04d}_{safe}{src.suffix.lower()}"
+        target = target_dir / name
+        i = 2
+        while target.exists():
+            target = target_dir / f"{Path(name).stem}_{i}{src.suffix.lower()}"
+            i += 1
+        shutil.copy2(src, target)
+        rel = target.relative_to(self.data_dir).as_posix()
+        self.run("INSERT INTO attachments(booking_id,pfad,original_name) VALUES(?,?,?)", (bid, rel, src.name))
+        return target
+
+    def link_attachment(self, bid, rel_path, name):
+        self.run("INSERT INTO attachments(booking_id,pfad,original_name) VALUES(?,?,?)", (bid, rel_path, name))
+
+    def remove_attachment(self, aid):
+        # Datei bleibt aus Sicherheitsgründen auf der Platte, nur die Verknüpfung wird entfernt
+        self.run("DELETE FROM attachments WHERE id=?", (aid,))
+
+    # -- Auswertungen
+    @staticmethod
+    def steuerlich(r):
+        """Betrag nach Abzug des Privatanteils (nur Ausgaben)."""
+        if r["art"] == "A":
+            return r["betrag"] * (1 - (r["privatanteil"] or 0) / 100.0)
+        return r["betrag"]
+
+    # -- Equipment / AfA
+    GWG_GRENZE = 1000.0
+
+    def equipment(self):
+        return self.q("SELECT e.*, (SELECT COUNT(*) FROM attachments a WHERE a.booking_id=e.booking_id) n_belege "
+                      "FROM equipment e ORDER BY COALESCE(kaufdatum,'') DESC, id DESC")
+
+    def is_equipment_category(self, kat_id):
+        r = self.one("SELECT name FROM categories WHERE id=?", (kat_id,)) if kat_id else None
+        return bool(r and r["name"].lower().startswith(("equipment", "arbeitsmittel")))
+
+    def sync_equipment(self, bid):
+        """Hält den Equipment-Eintrag passend zur Kategorie der Buchung."""
+        b = self.one("SELECT * FROM bookings WHERE id=?", (bid,))
+        e = self.one("SELECT * FROM equipment WHERE booking_id=?", (bid,))
+        if b and b["art"] == "A" and self.is_equipment_category(b["kategorie_id"]):
+            name = (b["notiz"] or "").split("\n")[0].strip() or b["beschreibung"] or "Equipment"
+            if e:
+                self.run("UPDATE equipment SET preis=?, kaufdatum=? WHERE id=?", (self.steuerlich(b), b["datum"], e["id"]))
+            else:
+                self.run("INSERT INTO equipment(booking_id,name,kaufdatum,preis,nutzungsdauer) VALUES(?,?,?,?,5)",
+                         (bid, name[:120], b["datum"], self.steuerlich(b)))
+        elif e:
+            self.run("DELETE FROM equipment WHERE id=?", (e["id"],))
+
+    def afa_plan(self, e):
+        """{Jahr: Betrag} – Halbjahresregel: Kauf in 2. Jahreshälfte → halbe AfA im 1. Jahr."""
+        preis = e["preis"] or 0
+        if preis <= self.GWG_GRENZE or not e["kaufdatum"]:
+            return {int((e["kaufdatum"] or "0000")[:4]): preis} if e["kaufdatum"] else {}
+        nd = max(int(e["nutzungsdauer"] or 5), 1)
+        jahr, monat = int(e["kaufdatum"][:4]), int(e["kaufdatum"][5:7])
+        rate = preis / nd
+        plan, rest, y = {}, preis, jahr
+        first = rate / 2 if monat >= 7 else rate
+        while rest > 0.005:
+            amount = min(first if y == jahr else rate, rest)
+            if e["ausgeschieden_am"] and y > int(e["ausgeschieden_am"][:4]):
+                break
+            plan[y] = round(amount, 2)
+            rest -= amount
+            y += 1
+        if e["ausgeschieden_am"]:
+            ay = int(e["ausgeschieden_am"][:4])
+            plan[ay] = round(plan.get(ay, 0) + max(rest, 0), 2)     # Restbuchwert beim Ausscheiden
+        return plan
+
+    def restwert(self, e, year=None):
+        year = year or date.today().year
+        return max((e["preis"] or 0) - sum(v for y, v in self.afa_plan(e).items() if y <= year), 0.0)
+
+    def summary(self, year=None, cutoff=None):
+        """cutoff = „MM-TT“: nur Buchungen/Fahrten bis zu diesem Tag im Jahr (für den Vorjahresvergleich)."""
+        rows = self.bookings(year=None)
+        if cutoff:
+            rows = [r for r in rows if r["datum"][5:10] <= cutoff]
+        afa_items = {e["booking_id"]: e for e in self.equipment() if e["booking_id"] and (e["preis"] or 0) > self.GWG_GRENZE}
+        afa_kat = self.one("SELECT name, kz FROM categories WHERE art='A' AND name LIKE 'Abschreibung%' LIMIT 1")
+        afa_key = ("A", afa_kat["name"] if afa_kat else "Abschreibung (AfA)", afa_kat["kz"] if afa_kat else "9130")
+        ein = aus = 0.0
+        months = [[0.0, 0.0] for _ in range(12)]
+        per_year, per_cat = {}, {}
+
+        def add(y, m, art, key, v):
+            nonlocal ein, aus
+            idx = 0 if art == "E" else 1
+            per_year.setdefault(y, [0.0, 0.0])[idx] += v
+            if year and y != year:
+                return
+            if art == "E":
+                ein += v
+            else:
+                aus += v
+            months[m][idx] += v
+            per_cat[key] = per_cat.get(key, 0.0) + v
+
+        for r in rows:
+            if r["id"] in afa_items:
+                continue        # Anschaffung > 1.000 € wirkt nur über die AfA
+            if (r["kat_name"] or "").startswith("Privat"):
+                continue        # zählt nicht zum Gewinn
+            if (r["kat_name"] or "").startswith("Storno"):
+                # Rückzahlung an Kunden mindert die Einnahmen, Gutschrift vom Lieferanten mindert die Ausgaben
+                other = "E" if r["art"] == "A" else "A"
+                add(int(r["datum"][:4]), int(r["datum"][5:7]) - 1, other,
+                    (other, r["kat_name"], r["kat_kz"] or ""), -self.steuerlich(r))
+                continue
+            add(int(r["datum"][:4]), int(r["datum"][5:7]) - 1, r["art"],
+                (r["art"], r["kat_name"] or "Ohne Kategorie", r["kat_kz"] or ""), self.steuerlich(r))
+        for e in afa_items.values():
+            for y, v in self.afa_plan(e).items():
+                add(y, 11, "A", afa_key, v)
+        km_kat = self.one("SELECT name, kz FROM categories WHERE art='A' AND name LIKE 'Reise%' LIMIT 1")
+        km_key = ("A", km_kat["name"] if km_kat else "Reise- & Fahrtkosten (Kilometergeld)", km_kat["kz"] if km_kat else "9160")
+        for t in self.trips():
+            if cutoff and t["datum"][5:10] > cutoff:
+                continue
+            add(int(t["datum"][:4]), int(t["datum"][5:7]) - 1, "A", km_key, self.trip_amount(t))
+        offen = 0.0
+        for d in self.q("SELECT id FROM documents WHERE typ='Rechnung' AND status IN ('Offen','Überfällig')"):
+            offen += self.document_total(d["id"])
+        n = len([r for r in rows if not year or r["datum"].startswith(str(year))])
+        offen_kat = len([r for r in rows if (not year or r["datum"].startswith(str(year)))
+                         and (r["kat_name"] or "Nicht zugeordnet") == "Nicht zugeordnet"])
+        return {"einnahmen": ein, "ausgaben": aus, "gewinn": ein - aus, "months": months,
+                "per_year": per_year, "per_cat": per_cat, "offen": offen, "anzahl": n, "unzugeordnet": offen_kat}
+
+    # -- wiederkehrende Buchungen / Rechnungen
+    INTERVALLE = {"monatlich": 1, "vierteljährlich": 3, "halbjährlich": 6, "jährlich": 12}
+
+    def recurring(self):
+        return self.q("SELECT * FROM recurring ORDER BY aktiv DESC, naechstes, id")
+
+    def save_recurring(self, d, rid=None):
+        cols = ["art", "bezeichnung", "intervall", "naechstes", "aktiv", "daten"]
+        vals = [d.get(c) for c in cols]
+        if rid:
+            self.run(f"UPDATE recurring SET {', '.join(c + '=?' for c in cols)} WHERE id=?", vals + [rid])
+            return rid
+        return self.run(f"INSERT INTO recurring({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})", vals)
+
+    @staticmethod
+    def add_months(iso, n):
+        from calendar import monthrange
+        y, m, d = map(int, iso.split("-"))
+        m += n
+        y += (m - 1) // 12
+        m = (m - 1) % 12 + 1
+        return f"{y:04d}-{m:02d}-{min(d, monthrange(y, m)[1]):02d}"
+
+    def process_recurring(self, today=None):
+        """Fällige Einträge anlegen: Buchungen direkt, Rechnungen als Entwurf. Gibt Texte zurück."""
+        today = today or heute_iso()
+        done = []
+        for r in self.q("SELECT * FROM recurring WHERE aktiv=1 AND naechstes IS NOT NULL AND naechstes<=?", (today,)):
+            try:
+                data = json.loads(r["daten"] or "{}")
+            except ValueError:
+                data = {}
+            nxt, guard = r["naechstes"], 0
+            while nxt <= today and guard < 24:
+                guard += 1
+                if r["art"] == "rechnung":
+                    src = self.one("SELECT * FROM documents WHERE id=?", (data.get("vorlage_doc"),))
+                    if src:
+                        nd = {k: src[k] for k in ("typ", "contact_id", "empfaenger", "betreff", "einleitung",
+                                                  "schluss", "anrede", "kundennummer", "vorlage_id")}
+                        nd.update(typ="Rechnung", datum=nxt, faellig=None, lieferdatum=nxt)
+                        items = [dict(beschreibung=i["beschreibung"], details=i["details"], menge=i["menge"],
+                                      einheit=i["einheit"], preis=i["preis"]) for i in self.document_items(src["id"])]
+                        self.save_document(nd, items)
+                        done.append(f"Rechnungsentwurf „{r['bezeichnung']}“ ({iso_to_de(nxt)})")
+                else:
+                    ref = f"wiederkehrend:{r['id']}:{nxt}"
+                    if not self.one("SELECT 1 FROM bookings WHERE bank_ref=?", (ref,)):
+                        self.save_booking(dict(art=data.get("art", "A"), datum=nxt, betrag=float(data.get("betrag") or 0),
+                                               beschreibung=data.get("beschreibung") or r["bezeichnung"],
+                                               kategorie_id=data.get("kategorie_id"), contact_id=data.get("contact_id"),
+                                               zahlungsart=data.get("zahlungsart") or "Bar", privatanteil=0,
+                                               notiz="wiederkehrend", invoice_id=None, bank_ref=ref))
+                        done.append(f"Buchung „{r['bezeichnung']}“ ({iso_to_de(nxt)})")
+                nxt = self.add_months(nxt, self.INTERVALLE.get(r["intervall"], 1))
+            self.run("UPDATE recurring SET naechstes=? WHERE id=?", (nxt, r["id"]))
+        return done
+
+    def period_summary(self, von, bis):
+        """Einnahmen-Ausgaben-Rechnung für einen frei gewählten Zeitraum (von/bis als ISO-Datum, inklusive).
+        Abschreibungen werden anteilig nach Tagen des jeweiligen Jahres eingerechnet."""
+        from datetime import date as _d
+        d0, d1 = _d.fromisoformat(von), _d.fromisoformat(bis)
+        rows = [r for r in self.bookings() if von <= r["datum"] <= bis]
+        afa_items = {e["booking_id"]: e for e in self.equipment() if e["booking_id"] and (e["preis"] or 0) > self.GWG_GRENZE}
+        afa_kat = self.one("SELECT name, kz FROM categories WHERE art='A' AND name LIKE 'Abschreibung%' LIMIT 1")
+        afa_key = ("A", afa_kat["name"] if afa_kat else "Abschreibung (AfA)", afa_kat["kz"] if afa_kat else "9130")
+        per_cat, ein, aus = {}, 0.0, 0.0
+
+        def add(art, key, v):
+            nonlocal ein, aus
+            if art == "E":
+                ein += v
+            else:
+                aus += v
+            per_cat[key] = per_cat.get(key, 0.0) + v
+        for r in rows:
+            if r["id"] in afa_items or (r["kat_name"] or "").startswith("Privat"):
+                continue
+            if (r["kat_name"] or "").startswith("Storno"):
+                other = "E" if r["art"] == "A" else "A"
+                add(other, (other, r["kat_name"], r["kat_kz"] or ""), -self.steuerlich(r))
+                continue
+            add(r["art"], (r["art"], r["kat_name"] or "Ohne Kategorie", r["kat_kz"] or ""), self.steuerlich(r))
+        for e in afa_items.values():
+            for y, v in self.afa_plan(e).items():
+                ys, ye = _d(y, 1, 1), _d(y, 12, 31)
+                lo, hi = max(ys, d0), min(ye, d1)
+                if lo <= hi:
+                    add("A", afa_key, v * ((hi - lo).days + 1) / ((ye - ys).days + 1))
+        km_kat = self.one("SELECT name, kz FROM categories WHERE art='A' AND name LIKE 'Reise%' LIMIT 1")
+        km_key = ("A", km_kat["name"] if km_kat else "Reise- & Fahrtkosten (Kilometergeld)", km_kat["kz"] if km_kat else "9160")
+        for t in self.trips():
+            if von <= t["datum"] <= bis:
+                add("A", km_key, self.trip_amount(t))
+        return {"einnahmen": ein, "ausgaben": aus, "gewinn": ein - aus, "per_cat": per_cat, "rows": rows,
+                "von": von, "bis": bis}
+
+    def e1a(self, von, bis):
+        """Summen je E1a-Kennzahl. Kategorien ohne Kennzahl landen bei 9090 (Einnahmen) bzw. 9230 (Ausgaben)."""
+        s = self.period_summary(von, bis)
+        kz = {}
+        ohne = []
+        for (art, name, k), v in s["per_cat"].items():
+            if not v or k == "–":
+                continue
+            code = k or ("9090" if art == "E" else "9230")
+            if name in ("Nicht zugeordnet", "Ohne Kategorie"):
+                ohne.append((art, v))
+            kz[code] = kz.get(code, 0.0) + v
+        return {"kz": kz, "summary": s, "unzugeordnet": ohne}
+
+    # -- Aufträge
+    def jobs(self, year=None, status=None, search=""):
+        sql = "SELECT j.* FROM jobs j LEFT JOIN contacts c ON c.id=j.contact_id WHERE 1=1"
+        args = []
+        if year:
+            sql += " AND substr(COALESCE(j.datum, j.erstellt),1,4)=?"
+            args.append(str(year))
+        if status:
+            sql += " AND j.status=?"
+            args.append(status)
+        if search:
+            sql += " AND (j.titel LIKE ? OR j.ort LIKE ? OR j.notiz LIKE ? OR c.name LIKE ? OR c.firma LIKE ?)"
+            args += [f"%{search}%"] * 5
+        sql += " ORDER BY COALESCE(j.datum,'9999') DESC, j.id DESC"
+        return self.q(sql, args)
+
+    def job_statuses(self):
+        try:
+            st = json.loads(self.setting("auftrag_status") or "[]")
+        except ValueError:
+            st = []
+        return [dict(x) for x in (st or DEFAULT_JOB_STATUS)]
+
+    def save_job_statuses(self, statuses, renames=None):
+        """renames = {alter Name: neuer Name} – bestehende Aufträge werden mit umbenannt."""
+        for old, new in (renames or {}).items():
+            if old != new:
+                self.run("UPDATE jobs SET status=? WHERE status=?", (new, old))
+        self.set_setting("auftrag_status", json.dumps(statuses, ensure_ascii=False))
+
+    def job_status_info(self, name):
+        for s in self.job_statuses():
+            if s["name"] == name:
+                return s
+        return {"name": name or "", "farbe": "#f3f4f6", "phase": "offen"}
+
+    def job_open(self, j):
+        """Aktiv = noch nicht abgeschlossen."""
+        return self.job_status_info(j["status"]).get("phase") != "fertig"
+
+    def job_late(self, j, today=None):
+        today = today or date.today().isoformat()
+        return bool(j["liefertermin"] and j["liefertermin"] < today
+                    and self.job_status_info(j["status"]).get("phase", "offen") == "offen")
+
+    def job(self, jid):
+        return self.one("SELECT * FROM jobs WHERE id=?", (jid,))
+
+    JOB_COLS = ["titel", "contact_id", "art", "datum", "zeit", "ort", "ansprechpartner", "telefon", "status",
+                "liefertermin", "anzahlung", "bilder", "galerie", "notiz", "packliste", "extra"]
+
+    def job_extra(self, j):
+        """Zusatzfelder eines Auftrags (Zeiten, Ablauf, Wünsche, Location, Verleih) als dict."""
+        out = json.loads(json.dumps(JOB_EXTRA_DEFAULT))
+        try:
+            out.update(json.loads((j["extra"] if j else "") or "{}"))
+        except (ValueError, TypeError, IndexError, KeyError):
+            pass
+        return out
+
+    # ------------------------------------------------ anpassbare Listen
+    def branche(self):
+        b = self.setting("branche", "Fotograf")
+        return b if b in BRANCHEN_LISTEN else "Fotograf"
+
+    def liste(self, key):
+        raw = self.setting(f"liste_{key}", "")
+        try:
+            val = json.loads(raw) if raw else None
+        except ValueError:
+            val = None
+        if val is None:
+            val = BRANCHEN_LISTEN[self.branche()][key]
+        return val
+
+    def save_liste(self, key, values, renames=None):
+        self.set_setting(f"liste_{key}", json.dumps(values, ensure_ascii=False))
+        for old, new in (renames or {}).items():
+            if key == "auftragsart":
+                self.run("UPDATE jobs SET art=? WHERE art=?", (new, old))
+            elif key == "einheiten":
+                self.run("UPDATE document_items SET einheit=? WHERE einheit=?", (new, old))
+                self.run("UPDATE products SET einheit=? WHERE einheit=?", (new, old))
+
+    def apply_branche(self, branche, replace=False):
+        """Listen auf die Vorschläge einer Branche setzen (replace) oder fehlende Einträge ergänzen."""
+        self.set_setting("branche", branche)
+        pre = BRANCHEN_LISTEN.get(branche, BRANCHEN_LISTEN["Sonstiges"])
+        for key in ("auftragsart", "einheiten", "equipmentgruppen"):
+            cur = [] if replace else self.liste(key)
+            self.save_liste(key, cur + [x for x in pre[key] if x not in cur])
+        cur = {} if replace else dict(self.liste("packvorlagen"))
+        for k, v in pre["packvorlagen"].items():
+            cur.setdefault(k, v)
+        self.save_liste("packvorlagen", cur)
+
+    def save_job(self, d, jid=None):
+        vals = [d.get(c) for c in self.JOB_COLS]
+        if jid:
+            self.run(f"UPDATE jobs SET {', '.join(c + '=?' for c in self.JOB_COLS)} WHERE id=?", vals + [jid])
+            return jid
+        return self.run(f"INSERT INTO jobs({', '.join(self.JOB_COLS)}, erstellt) "
+                        f"VALUES({', '.join('?' * len(self.JOB_COLS))}, ?)",
+                        vals + [datetime.now().isoformat(timespec="seconds")])
+
+    def delete_job(self, jid):
+        """Löscht nur den Auftrag – Rechnungen, Buchungen, Fahrten und Foto-Ordner bleiben unverändert."""
+        for t in ("documents", "bookings", "trips"):
+            self.run(f"UPDATE {t} SET job_id=NULL WHERE job_id=?", (jid,))
+        self.run("DELETE FROM folders WHERE job_id=?", (jid,))
+        self.run("DELETE FROM jobs WHERE id=?", (jid,))
+
+    def set_job(self, table, rid, jid):
+        assert table in ("documents", "bookings", "trips")
+        self.run(f"UPDATE {table} SET job_id=? WHERE id=?", (jid, rid))
+        if table == "documents":     # Zahlungseingänge der Rechnung gehören automatisch dazu
+            self.run("UPDATE bookings SET job_id=? WHERE invoice_id=? OR id IN "
+                     "(SELECT booking_id FROM payments WHERE document_id=?)", (jid, rid, rid))
+
+    def job_documents(self, jid):
+        return self.q("SELECT * FROM documents WHERE job_id=? ORDER BY typ, datum", (jid,))
+
+    def job_bookings(self, jid):
+        return self.q("SELECT b.*, c.name AS kat_name, "
+                      "(SELECT COUNT(*) FROM attachments a WHERE a.booking_id=b.id) AS n_belege "
+                      "FROM bookings b LEFT JOIN categories c ON c.id=b.kategorie_id "
+                      "WHERE b.job_id=? OR b.invoice_id IN (SELECT id FROM documents WHERE job_id=?) "
+                      "OR b.id IN (SELECT p.booking_id FROM payments p JOIN documents d ON d.id=p.document_id "
+                      "WHERE d.job_id=?) ORDER BY b.datum", (jid, jid, jid))
+
+    def job_trips(self, jid):
+        return self.q("SELECT * FROM trips WHERE job_id=? ORDER BY datum", (jid,))
+
+    # -- Positionen aus dem Auftrag (Fahrten, Mietmaterial, Verlängerung)
+    def trip_item(self, t):
+        km = self.trip_km(t)
+        satz = float(self.setting("km_satz_kunde", "0.50") or 0.5)
+        strecke = f"{t['start']} – {t['ziel']}".strip(" –") or "Fahrt"
+        return dict(beschreibung=f"Fahrtkosten {strecke}, {iso_to_de(t['datum'])}",
+                    details="hin & retour" if t["hin_zurueck"] else "", menge=round(km, 1), einheit="km", preis=satz,
+                    _trip=t["id"])
+
+    def job_prefill_items(self, jid):
+        """Zusätzliche Rechnungspositionen aus dem Auftrag – nur wenn in den Einstellungen aktiviert."""
+        if self.setting("rechnung_vorbefuellen", "1") != "1":
+            return []
+        out = []
+        for t in self.job_trips(jid):
+            if not t["rechnung_id"]:
+                out.append(self.trip_item(t))
+        ex = self.job_extra(self.job(jid))
+        auf = float(self.setting("miet_aufschlag", "0") or 0)
+        for v in ex.get("verleih") or []:
+            if v.get("gegenstand") and float(v.get("kosten") or 0) > 0:
+                out.append(dict(beschreibung=f"Miete {v['gegenstand']}",
+                                details=f"Verleih: {v['verleiher']}" if v.get("verleiher") else "", menge=1,
+                                einheit="Pauschal", preis=round(float(v["kosten"]) * (1 + auf / 100), 2)))
+        std, satz = float(ex.get("verl_std") or 0), float(ex.get("verl_satz") or 0)
+        if std and satz:
+            out.append(dict(beschreibung="Verlängerung", details=f"{eur(std, False).rstrip('0').rstrip(',')} Std. über "
+                            "die vereinbarte Zeit hinaus", menge=std, einheit="Std", preis=satz))
+        return out
+
+    def job_summary(self, jid):
+        ein = aus = 0.0
+        for b in self.job_bookings(jid):
+            if (b["kat_name"] or "").startswith("Privat"):
+                continue
+            if b["art"] == "E":
+                ein += b["betrag"]
+            else:
+                aus += self.steuerlich(b)
+        fahrt = sum(self.trip_km(t) * (t["satz"] or 0) for t in self.job_trips(jid))
+        offen = angebot = 0.0
+        for d in self.job_documents(jid):
+            tot = self.document_total(d["id"])
+            if d["typ"] == "Rechnung" and self.effective_status(d) in ("Offen", "Überfällig", "Entwurf"):
+                offen += tot
+            elif d["typ"] == "Angebot" and d["status"] != "Abgelehnt":
+                angebot += tot
+        return {"einnahmen": ein, "ausgaben": aus, "fahrten": fahrt, "gewinn": ein - aus - fahrt,
+                "offen": offen, "angebot": angebot}
+
+    def job_label(self, j):
+        if not j:
+            return ""
+        c = self.one("SELECT * FROM contacts WHERE id=?", (j["contact_id"],)) if j["contact_id"] else None
+        when = iso_to_de(j["datum"]) if j["datum"] else ""
+        return " · ".join(x for x in (j["titel"] or "(ohne Titel)", self.contact_label(c) if c else "", when) if x)
+
+    # -- Foto-Ordner
+    def folders(self, job_id=None, document_id=None):
+        if job_id:
+            return self.q("SELECT * FROM folders WHERE job_id=? ORDER BY id", (job_id,))
+        return self.q("SELECT * FROM folders WHERE document_id=? ORDER BY id", (document_id,))
+
+    def add_folder(self, pfad, name="", job_id=None, document_id=None):
+        return self.run("INSERT INTO folders(job_id,document_id,name,pfad) VALUES(?,?,?,?)",
+                        (job_id, document_id, name, str(pfad)))
+
+    def rename_folder(self, fid, name):
+        self.run("UPDATE folders SET name=? WHERE id=?", (name, fid))
+
+    def delete_folder(self, fid):
+        self.run("DELETE FROM folders WHERE id=?", (fid,))
+
+    def document_folders(self, did):
+        """Ordner direkt an der Rechnung + Ordner des verknüpften Auftrags."""
+        d = self.one("SELECT job_id FROM documents WHERE id=?", (did,))
+        out = list(self.folders(document_id=did))
+        if d and d["job_id"]:
+            out += list(self.folders(job_id=d["job_id"]))
+        return out
+
+    @staticmethod
+    def folder_stats(pfad, limit=50000):
+        """(vorhanden, Anzahl Fotos/Videos, Größe in Bytes)."""
+        p = Path(pfad)
+        if not p.exists():
+            return False, 0, 0
+        n = size = seen = 0
+        for root, _dirs, files in os.walk(p):
+            for f in files:
+                seen += 1
+                if seen > limit:
+                    return True, n, size
+                if os.path.splitext(f)[1].lower() in BILD_ENDUNGEN:
+                    n += 1
+                    try:
+                        size += os.path.getsize(os.path.join(root, f))
+                    except OSError:
+                        pass
+        return True, n, size
+
+    def find_contact(self, name="", firma="", plz="", strasse=""):
+        """Sucht einen passenden Kontakt (auch bei leicht anderer Schreibweise). Gibt Row oder None."""
+        import difflib
+
+        def norm(x):
+            x = (x or "").lower()
+            for a, b in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
+                x = x.replace(a, b)
+            return "".join(ch for ch in x if ch.isalnum())
+        want = [norm(v) for v in (firma, name) if v and v.strip()]
+        if not want:
+            return None
+        best, score = None, 0.0
+        for c in self.q("SELECT * FROM contacts WHERE typ<>'Eigene'"):
+            have = [norm(v) for v in (c["firma"], c["name"]) if v and v.strip()]
+            if not have:
+                continue
+            sc = max(difflib.SequenceMatcher(None, w, h).ratio() for w in want for h in have)
+            full_w, full_h = norm((firma or "") + (name or "")), norm((c["firma"] or "") + (c["name"] or ""))
+            sc = max(sc, difflib.SequenceMatcher(None, full_w, full_h).ratio())
+            if plz and c["plz"] and plz.strip() == c["plz"].strip():
+                sc += 0.08
+            if sc > score:
+                best, score = c, sc
+        return best if score >= 0.86 else None
+
+    def top_customers(self, year=None, n=5):
+        """Einnahmen pro Kunde (Bankeingänge; Kunde aus der Buchung oder der verknüpften Rechnung)."""
+        sql = ("SELECT COALESCE(NULLIF(b.contact_id,0), d.contact_id) cid, SUM(b.betrag) summe, COUNT(*) anzahl "
+               "FROM bookings b LEFT JOIN categories c ON c.id=b.kategorie_id "
+               "LEFT JOIN documents d ON d.id=b.invoice_id "
+               "WHERE b.art='E' AND COALESCE(c.name,'') NOT LIKE 'Privat%' AND COALESCE(c.name,'') NOT LIKE 'Storno%'")
+        args = []
+        if year:
+            sql += " AND substr(b.datum,1,4)=?"
+            args.append(str(year))
+        sql += " GROUP BY cid ORDER BY summe DESC"
+        out = []
+        for r in self.q(sql, args):
+            c = self.one("SELECT * FROM contacts WHERE id=?", (r["cid"],)) if r["cid"] else None
+            out.append((self.contact_label(c) if c else "Ohne Kunde", r["summe"] or 0.0, r["anzahl"]))
+        return out[:n]
+
+    def todo_counts(self, year=None):
+        """Offene Punkte für die Übersicht."""
+        y = str(year) if year else None
+        rows = self.bookings(year=year)
+        ohne_beleg = len([r for r in rows if r["art"] == "A" and not r["n_belege"]
+                          and not (r["kat_name"] or "").startswith(("Privat", "Storno"))])
+        unzug = len([r for r in rows if (r["kat_name"] or "Nicht zugeordnet") == "Nicht zugeordnet"])
+        docs = self.q("SELECT status, faellig FROM documents WHERE typ='Rechnung'" +
+                      (" AND substr(datum,1,4)=?" if y else ""), (y,) if y else ())
+        today = date.today().isoformat()
+        ueber = len([d for d in docs if d["status"] == "Überfällig"
+                     or (d["status"] == "Offen" and d["faellig"] and d["faellig"] < today)])
+        entwurf = len([d for d in docs if d["status"] == "Entwurf"])
+        return {"ohne_beleg": ohne_beleg, "unzugeordnet": unzug, "ueberfaellig": ueber, "entwurf": entwurf}
+
+    # -- Fahrtenbuch
+    def trips(self, year=None):
+        if year:
+            return self.q("SELECT * FROM trips WHERE substr(datum,1,4)=? ORDER BY datum DESC, id DESC", (str(year),))
+        return self.q("SELECT * FROM trips ORDER BY datum DESC, id DESC")
+
+    @staticmethod
+    def trip_km(t):
+        return (t["km"] or 0) * (2 if t["hin_zurueck"] else 1)
+
+    def trip_amount(self, t):
+        return round(self.trip_km(t) * (t["satz"] or 0), 2)
+
+    # -- Regeln
+    def rules(self):
+        return self.q("SELECT r.*, c.name kat_name, c.art kat_art FROM rules r LEFT JOIN categories c "
+                      "ON c.id=r.kategorie_id ORDER BY r.muster")
+
+    def rule_for(self, art, text):
+        t = (text or "").lower()
+        for r in self.rules():
+            if r["kat_art"] == art and r["muster"].strip() and r["muster"].lower() in t:
+                return r["kategorie_id"]
+        return None
+
+    def apply_rules(self, only_unassigned=True):
+        n = 0
+        for b in self.bookings():
+            if only_unassigned and (b["kat_name"] or "Nicht zugeordnet") != "Nicht zugeordnet":
+                continue
+            if b["invoice_id"]:
+                continue
+            k = self.rule_for(b["art"], f"{b['beschreibung']} {b['notiz']}")
+            if k and k != b["kategorie_id"]:
+                self.set_category(b["id"], k)
+                n += 1
+        return n
+
+    # -- Vorlagen
+    TEMPLATE_KEYS = ["anrede", "einleitung", "schluss", "kleinunternehmer_text", "zahlungsbedingungen",
+                     "zahlungshinweis", "gruss", "tage", "akzent", "logo_pfad", "logo_breite", "titel", "stil",
+                     "qr_code"]
+
+    def templates(self, typ=None):
+        if typ:
+            return self.q("SELECT * FROM templates WHERE typ=? ORDER BY standard DESC, name", (typ,))
+        return self.q("SELECT * FROM templates ORDER BY typ DESC, standard DESC, name")
+
+    def template(self, tid=None, typ="Rechnung"):
+        r = self.one("SELECT * FROM templates WHERE id=?", (tid,)) if tid else None
+        if not r:
+            r = self.one("SELECT * FROM templates WHERE typ=? ORDER BY standard DESC, id LIMIT 1", (typ,))
+        data = json.loads(r["daten"]) if r else {}
+        out = self.default_template(typ)
+        out.update({k: v for k, v in data.items() if v is not None})
+        out["id"] = r["id"] if r else None
+        out["name"] = r["name"] if r else "Standard"
+        return out
+
+    def default_template(self, typ):
+        re_ = typ == "Rechnung"
+        g = self.setting
+        return dict(anrede=g("anrede"), einleitung=g("rechnung_einleitung" if re_ else "angebot_einleitung"),
+                    schluss="" if re_ else g("angebot_schluss"), kleinunternehmer_text=g("kleinunternehmer_text"),
+                    zahlungsbedingungen=g("zahlungsbedingungen") if re_ else "",
+                    zahlungshinweis=g("zahlungshinweis") if re_ else "", gruss=g("gruss"),
+                    tage=int(g("zahlungsziel_tage" if re_ else "angebot_gueltig_tage", "7") or 7),
+                    akzent="#E74011", logo_pfad=g("logo_pfad"), logo_breite=17.6,
+                    titel="Rechnung" if re_ else "Angebot", stil="klassisch")
+
+    def save_template(self, typ, name, data, tid=None, standard=None):
+        js = json.dumps({k: data.get(k) for k in self.TEMPLATE_KEYS}, ensure_ascii=False)
+        if tid:
+            self.run("UPDATE templates SET name=?, daten=? WHERE id=?", (name, js, tid))
+        else:
+            tid = self.run("INSERT INTO templates(typ,name,daten,standard) VALUES(?,?,?,0)", (typ, name, js))
+        if standard:
+            self.run("UPDATE templates SET standard=(id=?) WHERE typ=?", (tid, typ))
+        return tid
+
+    DESIGN_VORLAGEN = [("Modern", "modern", None), ("Minimal", "minimal", "#111827"),
+                       ("Elegant", "elegant", "#8B6F47"), ("Kräftig", "kraeftig", "#0F766E"),
+                       ("Kompakt", "kompakt", "#1E3A8A")]
+
+    def _seed_templates(self):
+        for typ in ("Rechnung", "Angebot"):
+            if not self.one("SELECT 1 FROM templates WHERE typ=?", (typ,)):
+                self.save_template(typ, f"Standard {typ}", self.default_template(typ), standard=True)
+        if self.setting("design_vorlagen_v1") != "1":
+            for typ in ("Rechnung", "Angebot"):
+                base = self.template(None, typ)          # Texte der Standard-Vorlage übernehmen
+                for name, stil, farbe in self.DESIGN_VORLAGEN:
+                    if self.one("SELECT 1 FROM templates WHERE typ=? AND name=?", (typ, name)):
+                        continue
+                    data = dict(base, stil=stil, akzent=farbe or base.get("akzent") or "#E74011")
+                    self.save_template(typ, name, data)
+            self.set_setting("design_vorlagen_v1", "1")
+
+    # -- Rechnungen / Angebote
+    def documents(self, typ=None):
+        sql = "SELECT * FROM documents"
+        args = []
+        if typ:
+            sql += " WHERE typ=?"
+            args.append(typ)
+        sql += " ORDER BY COALESCE(datum,'9999') DESC, id DESC"
+        return self.q(sql, args)
+
+    def document_items(self, did):
+        return self.q("SELECT * FROM document_items WHERE document_id=? ORDER BY pos, id", (did,))
+
+    def document_total(self, did):
+        r = self.one("SELECT COALESCE(SUM(menge*preis),0) s FROM document_items WHERE document_id=?", (did,))
+        return r["s"]
+
+    def save_document(self, d, items, did=None):
+        cols = ["typ", "datum", "faellig", "contact_id", "empfaenger", "betreff", "einleitung", "schluss",
+                "lieferdatum", "anrede", "kundennummer", "vorlage_id"]
+        vals = [d.get(c) for c in cols]
+        if did:
+            self.run(f"UPDATE documents SET {', '.join(c + '=?' for c in cols)} WHERE id=?", vals + [did])
+        else:
+            did = self.run(f"INSERT INTO documents({', '.join(cols)}, status) VALUES({', '.join('?' * len(cols))}, 'Entwurf')", vals)
+        self.run("DELETE FROM document_items WHERE document_id=?", (did,))
+        for i, it in enumerate(items):
+            self.run("INSERT INTO document_items(document_id,pos,beschreibung,details,menge,einheit,preis) "
+                     "VALUES(?,?,?,?,?,?,?)",
+                     (did, i + 1, it["beschreibung"], it.get("details", ""), it["menge"], it["einheit"], it["preis"]))
+        return did
+
+    def next_number(self, typ, year):
+        """Format wie bisher in sevdesk: RE-<Jahr><laufende Nummer>, z. B. RE-20261000."""
+        prefix = "RE" if typ == "Rechnung" else "AN"
+        key = "rechnung_nummer_start" if typ == "Rechnung" else "angebot_nummer_start"
+        try:
+            start = int(self.setting(key, "1000"))
+        except ValueError:
+            start = 1000
+        n = start - 1
+        head = f"{prefix}-{year}"
+        for r in self.q("SELECT nummer FROM documents WHERE typ=? AND nummer LIKE ?", (typ, head + "%")):
+            try:
+                n = max(n, int(r["nummer"][len(head):]))
+            except ValueError:
+                pass
+        return f"{head}{n + 1}"
+
+    def customer_number_taken(self, nr, cid=None):
+        nr = (nr or "").strip()
+        if not nr:
+            return None
+        return self.one("SELECT * FROM contacts WHERE kundennummer=? AND id<>? AND typ<>'Eigene'", (nr, cid or -1))
+
+    def duplicate_customer_numbers(self):
+        return [r["kundennummer"] for r in self.q(
+            "SELECT kundennummer, count(*) n FROM contacts WHERE kundennummer<>'' AND typ<>'Eigene' "
+            "GROUP BY kundennummer HAVING n>1")]
+
+    def next_customer_number(self, typ="Kunde"):
+        n = 70000 if typ == "Lieferant" else 1000
+        for r in self.q("SELECT kundennummer FROM contacts WHERE kundennummer<>'' AND typ=?", (typ,)):
+            try:
+                n = max(n, int(r["kundennummer"]))
+            except ValueError:
+                pass
+        return str(n + 1)
+
+    def document_counts(self):
+        out = {}
+        for d in self.q("SELECT * FROM documents WHERE typ='Rechnung'"):
+            st = self.effective_status(d)
+            n, s = out.get(st, (0, 0.0))
+            out[st] = (n + 1, s + self.document_total(d["id"]))
+        return out
+
+    # -- Produkte
+    def products(self):
+        return self.q("SELECT * FROM products ORDER BY sort, name")
+
+    def save_product(self, d, pid=None):
+        vals = [d["name"], d.get("details", ""), d.get("einheit", "Pauschal"), d.get("preis", 0)]
+        if pid:
+            self.run("UPDATE products SET name=?, details=?, einheit=?, preis=? WHERE id=?", vals + [pid])
+            return pid
+        return self.run("INSERT INTO products(name,details,einheit,preis) VALUES(?,?,?,?)", vals)
+
+    def effective_status(self, d):
+        if d["typ"] == "Rechnung" and d["status"] == "Offen" and d["faellig"] and d["faellig"] < heute_iso():
+            return "Überfällig"
+        return d["status"]
