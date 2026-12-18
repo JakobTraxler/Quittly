@@ -71,6 +71,10 @@ jobs:
           - os: macos-15-intel    # Intel-Macs
             arch: Intel
     runs-on: ${{ matrix.os }}
+    # Apple-Silicon-Server sind bei GitHub manchmal ausgelastet – dann erscheint das Release trotzdem
+    # (die Intel-Version läuft auf M1–M4-Macs ebenfalls, über Rosetta).
+    continue-on-error: ${{ matrix.arch == 'AppleSilicon' }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -85,7 +89,7 @@ jobs:
 
   release:
     needs: [version, windows, mac]
-    if: needs.version.outputs.neu == 'true'
+    if: always() && needs.version.outputs.neu == 'true' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -108,7 +112,7 @@ jobs:
               if v == tag:
                   lines = [f"**{titel}** ({datum})", ""] + [f"- {p}" for p in punkte]
           lines += ["", "**Downloads:** Windows → `Quittly-Setup.exe` · Mac (M1–M4) → `Quittly-Mac-AppleSilicon.dmg` · "
-                    "Mac (Intel) → `Quittly-Mac-Intel.dmg`"]
+                    "Mac (Intel) → `Quittly-Mac-Intel.dmg` (läuft auch auf M1–M4-Macs, falls die Apple-Datei fehlt)"]
           open("notes.md", "w", encoding="utf-8").write("\n".join(lines))
           PY
       - uses: softprops/action-gh-release@v2
