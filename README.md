@@ -26,4 +26,4 @@ Alle Daten (Rechnungen, Belege, Sicherungen) liegen lokal auf deinem Rechner –
 ## Selbst bauen
 
 - Windows: `build.bat` · Mac: `bash build_mac.sh`
-- Neue Version veröffentlichen: Tag `vX.Y.Z` pushen → GitHub baut automatisch und legt ein Release an.
+- Neue Version veröffentlichen: Versionsnummer in `app/core.py` erhöhen und auf `main` hochladen → GitHub baut automatisch und legt ein Release an.
