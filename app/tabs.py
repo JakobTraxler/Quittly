@@ -1339,13 +1339,13 @@ class _EquipTree(QTreeWidget):
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
 
     def dragEnterEvent(self, ev):
-        if ev.mimeData().hasUrls() and ev.source() is None:
+        if ev.mimeData().hasUrls() and ev.source() is not self:
             ev.acceptProposedAction()
             return
         super().dragEnterEvent(ev)
 
     def dragMoveEvent(self, ev):
-        if ev.mimeData().hasUrls() and ev.source() is None:
+        if ev.mimeData().hasUrls() and ev.source() is not self:
             it = self.itemAt(ev.position().toPoint())
             if it is not None and it.data(0, EquipmentTab.EID):
                 self.setCurrentItem(it)
@@ -1356,7 +1356,7 @@ class _EquipTree(QTreeWidget):
         super().dragMoveEvent(ev)
 
     def dropEvent(self, ev):
-        if ev.mimeData().hasUrls() and ev.source() is None:
+        if ev.mimeData().hasUrls() and ev.source() is not self:
             it = self.itemAt(ev.position().toPoint())
             ev.acceptProposedAction()
             if it is not None and it.data(0, EquipmentTab.EID):
@@ -3006,6 +3006,11 @@ class SettingsTab(QWidget):
         pl.addLayout(hr)
         pl.addStretch()
         self.tabs.addTab(pg, "Tastenkürzel")
+
+        # --- Passwort-Tresor
+        from .vault import VaultPage
+        self.vault = VaultPage(self.main.db)
+        self.tabs.addTab(self.vault, "🔑 Passwörter")
         self.hk_load()
 
         # --- Versionen

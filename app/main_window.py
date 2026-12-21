@@ -357,6 +357,11 @@ class MainWindow(QMainWindow):
         sl.addWidget(self.tabs.nav, 1)
         row = QVBoxLayout()
         row.setSpacing(6)
+        mail = QPushButton("  Mail")
+        mail.setIcon(icon("mail", "#374151", 16))
+        mail.setToolTip("Mail-Seitenleiste ein/aus – dein Webmail (Outlook, GMX …) rechts neben Quittly")
+        mail.clicked.connect(self.toggle_mail)
+        row.addWidget(mail)
         imp = QPushButton("  Importieren …")
         imp.setIcon(icon("import", "#374151", 16))
         imp.setToolTip("Kontoumsätze, Rechnungs-PDFs, Excel oder sevdesk-Export übernehmen")
@@ -584,6 +589,10 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def toggle_mail(self):
+        from . import mailpanel
+        mailpanel.toggle(self)
+
     # ------------------------------------------------------------ Privatmodus 👓
     def toggle_private(self):
         from PySide6.QtCore import QSettings
@@ -618,7 +627,7 @@ class MainWindow(QMainWindow):
     # Kontoauszug / Belege irgendwo ins Fenster ziehen (wo kein anderes Ziel ist) → Import
     def dragEnterEvent(self, ev):
         from .dnd import IMPORT_ENDUNGEN, local_files
-        if ev.source() is None and any(f.lower().endswith(IMPORT_ENDUNGEN) for f in local_files(ev)):
+        if any(f.lower().endswith(IMPORT_ENDUNGEN) for f in local_files(ev)):
             ev.acceptProposedAction()
 
     def dragMoveEvent(self, ev):

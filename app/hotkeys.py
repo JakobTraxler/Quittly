@@ -17,6 +17,8 @@ HOTKEYS = [
     ("aktualisieren", "F5", "Aktualisieren", "Lädt die Listen neu (z. B. nach Änderungen in Ordnern).",
      "Allgemein"),
     ("importieren", "Ctrl+I", "Importieren …", "Öffnet den Import (Kontoauszug, Belege, sevdesk …).", "Allgemein"),
+    ("mail", "Ctrl+M", "Mail-Seitenleiste ein/aus", "Dein Webmail rechts neben Quittly.", "Allgemein"),
+    ("privat", "Ctrl+Shift+P", "Privatmodus 👓 ein/aus", "Wie ein Klick auf das Logo.", "Allgemein"),
     ("sichern", "Ctrl+S", "Sicherung erstellen",
      "Im Hauptfenster: Sicherungs-ZIP mit allen Daten und Belegen erstellen.", "Allgemein"),
     ("dialog_speichern", "Ctrl+S", "Fenster speichern",
@@ -93,6 +95,8 @@ class HotkeyManager:
             "aktualisieren": m.changed,
             "importieren": m.import_any,
             "sichern": m.save_now,
+            "mail": m.toggle_mail,
+            "privat": m.toggle_private,
         }
         for key, *_ in HOTKEYS:
             if key.startswith("g_"):

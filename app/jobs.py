@@ -242,7 +242,7 @@ class JobsTab(QWidget):
         from PySide6.QtCore import QEvent
         from . import dnd
         pl = dnd.payload(ev)
-        files = dnd.local_files(ev) if ev.source() is None else []
+        files = dnd.local_files(ev) if pl is None and ev.source() is not self.table else []
         if (pl is None or pl["kind"] == "job") and not files:
             ev.ignore()
             return True
