@@ -3,6 +3,71 @@ Neue Version: oben einen Eintrag ergänzen und core.VERSION anpassen."""
 import html
 
 VERSIONEN = [
+    ("0.16.0", "Dezember 2026", "Mehr Freiheit, Kalkulation, Zeiterfassung und Privatmodus", {
+        "Rechnungen & Angebote": [
+            'Angebote bleiben immer bearbeitbar – beim Speichern wird das PDF neu erstellt, die alte Fassung bleibt als „…_v1.pdf“',
+            'Fertige Rechnungen: „Trotzdem bearbeiten …“ (alte PDF-Fassung wird aufgehoben; „Korrigieren“ bleibt der saubere Weg)',
+            'Entwürfe als PDF exportieren oder mailen – mit Wasserzeichen „ENTWURF“, ohne Nummer',
+            'Als bezahlt markieren auch ohne Buchung (z. B. schon anders gebucht)',
+            'Angebot → Rechnung behält den Auftrag und zieht fertige Anzahlungen automatisch ab',
+            'Nichts wird doppelt verrechnet: Verlängerung, Miete und Fahrten, die schon auf einer Rechnung des Auftrags stehen, werden nicht nochmal übernommen',
+            'Zahlungsziel pro Kunde (beim Kontakt) – Fälligkeit stellt sich automatisch ein',
+            'Positionen per Ziehen mit der Maus umsortieren',
+            'Neue Spalte „Auftrag“ in der Rechnungsliste, Summenzeile (Rechnungen, davon offen, Angebote)',
+        ],
+        "Aufträge": [
+            'Ein gemeinsames „+ Rechnung ▾“: alles aus dem Auftrag, Anzahlung, Schlussrechnung, nur Verlängerung oder leer',
+            '„Noch offen“ im Auftrag stimmt jetzt (ohne Entwürfe, mit Teilzahlungen)',
+            'Status-Vorschläge mit einem Klick (z. B. „Angebot angenommen – Auftrag auf Gebucht setzen?“) – nie automatisch',
+            'Neuer Reiter „Kalkulation“: Zeit, Material, Fahrt, Miete und interne Posten; Übernahme ins Angebot/in die Rechnung als Pauschale, vereinfacht oder detailliert – interne Posten sieht der Kunde nie',
+            'Neuer Reiter „⏱ Zeiten“: Timer mit Start/Pause/Stopp, läuft weiter wenn das Fenster zu ist (unten rechts), Zeiten nachtragen und bearbeiten, offene Stunden auf die Rechnung, Vergleich mit der Kalkulation und tatsächlicher Stundenlohn',
+            'Warnung, wenn am selben Tag schon ein Auftrag ist; Ort-Vorschläge aus früheren Aufträgen; Ansprechpartner vom Kunden mit einem Klick',
+            'Eigene Felder je Branche (z. B. DJ: Gästeanzahl, Moderation; Handwerk: Baustelle, Material) – auch in der Auftragsmappe',
+        ],
+        "Buchungen & Bank": [
+            'Steuerjahr abweichend vom Zahlungsdatum (mit Hinweis zur 15-Tage-Regel am Jahreswechsel) und Leistungsdatum',
+            'Übersicht umschaltbar: nach Zahlungsdatum (Steuer) oder nach Leistungsdatum',
+            'Vorschläge mit einem Klick: Kategorie wie zuletzt beim Kontakt, passender Auftrag, Beschreibung ergänzen',
+            'Buchungen mit 0 € möglich; Belege einfach ins Buchungsfenster ziehen',
+            'Rechnung (Zeile oder eigene Rechnungs-PDF) auf eine Buchung ziehen = Zahlung zuordnen',
+        ],
+        "Fahrtenbuch & Karte": [
+            'Fahrt: „Aus Auftrag übernehmen“, letzte Ziele mit einem Klick, Rückfahrt anlegen, Ziel-Vervollständigung',
+            'Nur noch die Kilometer sind Pflicht (Zweck kann später ergänzt werden)',
+            'Beide km-Sätze nebeneinander in den Einstellungen: deiner (Steuer) und der für Kunden (Rechnung)',
+        ],
+        "Kontakte": [
+            'Warnung bei möglichen Duplikaten (gleicher Name, Firma oder E-Mail), Ort aus der Postleitzahl',
+        ],
+        "Filter & Listen": [
+            'Filter in Buchungen, Rechnungen, Aufträgen und Fahrtenbuch: Monat, Quartal, eigener Zeitraum, Kunde/Kontakt, Status, Kategorie – mit Summen',
+            '„nach Monaten“ gruppiert jede Liste mit Zwischensummen',
+            'Das Jahr oben links gilt jetzt in allen Listen',
+            'Doppelklick auf Verknüpftes öffnet es direkt (Kunde, Auftrag, Rechnung in Buchungen, Rechnungen, Fahrten und Aufträgen)',
+            'Drag & Drop: Buchungen, Fahrten und Rechnungen auf einen Auftrag ziehen (beim Ziehen über das Menü links springt Quittly hin), Dateien auf einen Auftrag = in dessen Ordner, Belege aufs Equipment, Kontoauszug ins Fenster = Import',
+        ],
+        "Neu: Privatmodus 👓": [
+            'Klick aufs Logo (oder Strg+Umschalt+P): private Einnahmen/Ausgaben, Fahrten und Aufträge werden mitgezeigt – alle Summen inkl. Kleinunternehmer-Grenze sind dann Privat + Unternehmen',
+            'Private Einträge kommen nie in Gewinn-/Verlustrechnung, E1a oder andere Steuer-Exporte; Rechnungen und Bankimport sind immer Unternehmen',
+        ],
+        "Neu: Produkte & Preise": [
+            'Bereich „Produkte & Preise“ mit Kalkulations-Vorlagen und Stundensatz-Rechner (was du mindestens verlangen solltest)',
+        ],
+        "Vorschau": [
+            'Vorschau für fast alle Dateien: PDF, Bilder, RAW (eingebettetes Vorschaubild von Canon, Nikon, Sony, Fuji …), Excel, CSV, Word, PowerPoint (Text), Textdateien und Videos',
+            'Zoom in jeder Vorschau: Strg + / Strg − / Strg 0, Strg + Mausrad oder Knöpfe – wird pro Bereich gemerkt; Bild mit der Maus verschieben',
+        ],
+        "Neu: Mail & Passwörter": [
+            'Mail-Seitenleiste (Knopf „Mail“ oder Strg+M): Webmail (Outlook, GMX, web.de, deine Domain …) rechts neben Quittly, mehrere Postfächer, angemeldet bleiben; Anhänge landen in einer Liste und lassen sich auf Buchungen/Aufträge ziehen (Gmail blockiert meist)',
+            'Passwort-Tresor (Einstellungen → 🔑 Passwörter): verschlüsselt mit Master-Passwort, sperrt sich selbst, kopierte Passwörter werden nach 30 Sekunden gelöscht',
+        ],
+        "Aussehen & Bedienung": [
+            'Branchen-Theme: mehr Branchen (Musiker/Band, Handwerk, Grafik & Design), Symbole im Menü passend zur Branche, Felder anderer Branchen zuschaltbar',
+            'Versionsverlauf zum Aufklappen, nach Themen sortiert',
+            'Update-Fehler verständlich erklärt (z. B. keine Verbindung zu GitHub); die automatische Suche meldet sich bei Verbindungsproblemen gar nicht',
+            'Neue Tastenkürzel: Strg+M (Mail), Strg+Umschalt+P (Privatmodus), Strg +/−/0 (Zoom)',
+        ],
+    }),
     ("0.15.2", "Dezember 2026", "Automatische Updates", [
         'Automatische Updates: Quittly sucht beim Start (einmal am Tag) nach einer neuen Version und installiert sie auf Wunsch mit einem Klick',
         'Einstellungen → Versionen: „Jetzt nach Updates suchen“, automatische Suche ein/aus, Versionen überspringen (und wieder anbieten)',

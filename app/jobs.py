@@ -179,7 +179,8 @@ class JobsTab(QWidget):
                 if t._grouped and dkey != last[0]:
                     last[0] = dkey
                     n = sum(1 for x in rows if (x["datum"] or x["erstellt"] or "")[:7] == dkey)
-                    add_group_row(t, f"{month_label(dkey + '-01') if dkey else 'Ohne Datum'}  ·  {n} Aufträge",
+                    add_group_row(t, f"{month_label(dkey + '-01') if dkey else 'Ohne Datum'}  ·  {n} "
+                                     f"{'Auftrag' if n == 1 else 'Aufträge'}",
                                   add_row)
                 s = db.job_summary(j["id"])
                 tot_gew += s["gewinn"]

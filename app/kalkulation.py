@@ -131,8 +131,9 @@ class CalcEditor(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         h = self.table.horizontalHeader()
         h.setSectionResizeMode(1, QHeaderView.Stretch)
-        for c, w in ((0, 110), (2, 70), (3, 80), (4, 110), (5, 100), (6, 56)):
+        for c, w in ((0, 135), (2, 80), (3, 128), (4, 115), (5, 110), (6, 56)):
             self.table.setColumnWidth(c, w)
+        self.table.verticalHeader().setDefaultSectionSize(38)
         self.table.itemChanged.connect(self._item_changed)
         lay.addWidget(self.table, 1)
         bar = QHBoxLayout()
@@ -214,9 +215,12 @@ class CalcEditor(QWidget):
         self.table.setItem(r, 1, QTableWidgetItem(text or ""))
         self.table.setItem(r, 2, QTableWidgetItem(eur(menge, False)))
         unit = QComboBox()
-        unit.setEditable(True)
-        unit.addItems(["Std", "Stk", "km", "Pauschal", "Tag"])
-        unit.setCurrentText(einheit or EINHEIT.get(art, "Pauschal"))
+        units = ["Std", "Stk", "km", "Pauschal", "Tag", "m", "m²", "Set"]
+        e = einheit or EINHEIT.get(art, "Pauschal")
+        if e not in units:
+            units.append(e)
+        unit.addItems(units)
+        unit.setCurrentText(e)
         self.table.setCellWidget(r, 3, unit)
         self.table.setItem(r, 4, QTableWidgetItem(eur(preis, False)))
         s = QTableWidgetItem("")

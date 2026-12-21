@@ -1062,7 +1062,8 @@ class BuchungenTab(QWidget):
         def month_sum(rows):
             e_ = sum(b["betrag"] for b in rows if b["art"] == "E")
             a_ = sum(b["betrag"] for b in rows if b["art"] == "A")
-            return f"+{eur(e_)}  /  −{eur(a_)}"
+            return "  /  ".join(x for x in ((f"+{eur(e_)}" if e_ else ""), (f"−{eur(a_)}" if a_ else "")) if x) \
+                or eur(0)
         with Filling(t):
             if t._grouped:
                 from .listfilter import add_group_row, month_label
@@ -1071,7 +1072,8 @@ class BuchungenTab(QWidget):
                     if b["datum"][:7] != last:
                         last = b["datum"][:7]
                         grp = [x for x in out if x["datum"][:7] == last]
-                        add_group_row(t, f"{month_label(b['datum'])}  ·  {len(grp)} Buchungen  ·  "
+                        add_group_row(t, f"{month_label(b['datum'])}  ·  {len(grp)} "
+                                         f"{'Buchung' if len(grp) == 1 else 'Buchungen'}  ·  "
                                          f"{month_sum(grp)}", add_row)
                     self._add_booking_row(t, b, names, jobs, nummern, alloc)
             else:
@@ -1885,7 +1887,7 @@ class DocumentsTab(QWidget):
                     gs = sum(db.document_total(x["id"]) for x in grp if x["typ"] == "Rechnung"
                              and x["status"] not in ("Storniert", "Entwurf"))
                     add_group_row(t, f"{month_label(d['datum']) if d['datum'] else 'Ohne Datum'}  ·  {len(grp)} "
-                                     f"Einträge  ·  Rechnungen {eur(gs)}", add_row)
+                                     f"{'Eintrag' if len(grp) == 1 else 'Einträge'}  ·  Rechnungen {eur(gs)}", add_row)
                 st = db.effective_status(d)
                 color = QColor(T.d(STATUS_FARBEN.get(st, "#ffffff")))
                 kunde = names.get(d["contact_id"]) or (d["empfaenger"] or "").split("\n")[0]
@@ -2399,7 +2401,8 @@ class TripsTab(QWidget):
                     last[0] = tr["datum"][:7]
                     grp = [x for x in rows if x["datum"][:7] == last[0]]
                     gkm = sum(db.trip_km(x) for x in grp)
-                    add_group_row(t, f"{month_label(tr['datum'])}  ·  {len(grp)} Fahrten  ·  "
+                    add_group_row(t, f"{month_label(tr['datum'])}  ·  {len(grp)} "
+                                     f"{'Fahrt' if len(grp) == 1 else 'Fahrten'}  ·  "
                                      f"{gkm:.0f} km  ·  {eur(sum(db.trip_amount(x) for x in grp))}", add_row)
                 km = db.trip_km(tr)
                 amount = db.trip_amount(tr)

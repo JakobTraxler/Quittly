@@ -110,7 +110,12 @@ jobs:
           lines = []
           for v, datum, titel, punkte in versionen:
               if v == tag:
-                  lines = [f"**{titel}** ({datum})", ""] + [f"- {p}" for p in punkte]
+                  lines = [f"**{titel}** ({datum})", ""]
+                  if isinstance(punkte, dict):          # nach Themen gruppiert (ab 0.16)
+                      for grp, items in punkte.items():
+                          lines += [f"### {grp}"] + [f"- {p}" for p in items] + [""]
+                  else:
+                      lines += [f"- {p}" for p in punkte]
           lines += ["", "**Downloads:** Windows → `Quittly-Setup.exe` · Mac (M1–M4) → `Quittly-Mac-AppleSilicon.dmg` · "
                     "Mac (Intel) → `Quittly-Mac-Intel.dmg` (läuft auch auf M1–M4-Macs, falls die Apple-Datei fehlt)"]
           open("notes.md", "w", encoding="utf-8").write("\n".join(lines))

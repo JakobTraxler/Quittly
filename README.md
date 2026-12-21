@@ -43,12 +43,26 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Auftragsmappe als PDF fürs Handy, Galerie-Link mit Passwort
 - Rechnungen aus dem Auftrag werden mit Fahrten, Mietmaterial und Verlängerung vorbefüllt
 
+**Kalkulation & Zeiterfassung** *(neu in 0.16)*
+- Stundensatz-Rechner: was du mindestens verlangen solltest
+- Kalkulation pro Auftrag mit Vorlagen – Zeit, Material, Fahrt, Miete und interne Posten, die der Kunde nie sieht;
+  Übernahme ins Angebot als Pauschale, vereinfacht oder detailliert
+- Timer pro Auftrag (Start/Pause/Stopp, läuft auch bei geschlossenem Fenster), offene Stunden auf die Rechnung,
+  Vergleich mit der Kalkulation und tatsächlicher Stundenlohn
+
 **Fahrtenbuch & Karte**
 - Adresse A → B eingeben, Route und Kilometer werden automatisch berechnet (OpenStreetMap, kein Konto nötig)
 - Kilometergeld, Fahrten als Rechnungsposition übernehmen
 
 **Komfort**
 - Überall suchen (Strg+K), frei belegbare Tastenkürzel, helles & dunkles Design, eigene Farben und Symbole
+- Filter nach Monat, Quartal, Kunde, Status und Kategorie – mit Summen und Gruppierung nach Monaten
+- Vorschläge mit einem Klick (Kategorie, Auftrag, Ansprechpartner, letzte Ziele …) – nichts wird ungefragt ausgefüllt
+- Drag & Drop: Belege auf Buchungen, Rechnungen auf Zahlungen, Buchungen/Fahrten auf Aufträge, Kontoauszug ins Fenster
+- Vorschau für PDF, Bilder, RAW-Dateien, Excel, Word, Videos – mit Zoom
+- 👓 Privatmodus (Klick aufs Logo): private Einnahmen/Ausgaben mitsehen – nie in der Steuer
+- ✉ Mail-Seitenleiste mit deinem Webmail und 🔑 verschlüsselter Passwort-Tresor
+- Branchen-Theme für Fotograf:innen, Videograf:innen, DJs, Musiker:innen, Handwerk und Grafik
 - Automatische Sicherungen, alles in einem Ordner (z. B. OneDrive)
 
 ## 📸 Screenshots
@@ -61,6 +75,10 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 | **Rechnungen & Angebote** – Status direkt in der Liste | **Auftrag** – Termin, Ort, Zeiten, Auswertung |
 | ![Location](docs/screenshots/auftrag-location-dunkel.png) | ![Sammelzahlung](docs/screenshots/sammelzahlung.png) |
 | **Location & Technik** – Verleih und Fotos der Location | **Sammelzahlung** – eine Zahlung, mehrere Rechnungen |
+| ![Kalkulation](docs/screenshots/kalkulation.png) | ![Zeiterfassung](docs/screenshots/zeiterfassung.png) |
+| **Kalkulation** – interne Posten, Aufschlag, Stundenlohn | **Zeiterfassung** – Timer pro Auftrag |
+| ![Filter](docs/screenshots/filter-monate.png) | ![Stundensatz](docs/screenshots/stundensatz.png) |
+| **Filter & Monatsgruppen** mit Zwischensummen | **Produkte & Preise** – Vorlagen und Stundensatz-Rechner |
 | ![Fahrtenbuch](docs/screenshots/fahrtenbuch.png) | ![Suche](docs/screenshots/suche.png) |
 | **Fahrtenbuch** | **Überall suchen** (Strg+K) |
 

@@ -296,6 +296,8 @@ class JobTimerTab(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.Stretch)
+        for c, wd in ((0, 100), (1, 70), (2, 70), (3, 80), (4, 220)):
+            self.table.setColumnWidth(c, wd)
         self.table.doubleClicked.connect(self.edit)
         lay.addWidget(self.table, 1)
         bar = QHBoxLayout()
