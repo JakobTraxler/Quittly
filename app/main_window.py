@@ -225,14 +225,15 @@ QCheckBox { spacing: 6px; }
 """
 
 NAV = [("uebersicht", "Übersicht", "#E74011"), ("auftraege", "Aufträge", "#db2777"),
-       ("rechnung", "Rechnungen & Angebote", "#E74011"), ("kontakte", "Kontakte", "#E74011"),
-       ("produkte", "Produkte & Preise", "#E74011"),
+       ("rechnung", "Angebote & Rechnungen", "#E74011"), ("kontakte", "Kontakte", "#E74011"),
        ("buchungen", "Buchungen", "#2563eb"), ("fahrten", "Fahrtenbuch", "#0891b2"),
        ("equipment", "Equipment", "#7c3aed"),
+       ("produkte", "Kalkulation & Produkte", "#E74011"),
        ("dokumente", "Dokumente", "#0f766e"),
        ("einstellungen", "Einstellungen", "#6b7280")]
-# Gruppen im Menü: Überschrift vor dem jeweiligen Bereich
-NAV_GRUPPEN = {"uebersicht": "ARBEIT", "buchungen": "BUCHHALTUNG", "dokumente": "ABLAGE", "einstellungen": ""}
+# Gruppen im Menü (nach Arbeitsablauf): Überschrift vor dem jeweiligen Bereich
+NAV_GRUPPEN = {"uebersicht": "ARBEIT", "buchungen": "GELD", "produkte": "PREISE", "dokumente": "ABLAGE",
+               "einstellungen": ""}
 
 
 class NavTabs(QWidget):
@@ -403,8 +404,11 @@ class MainWindow(QMainWindow):
         self.products = ProductsTab(self)
         self.contacts = ContactsTab(self)
         self.settings = SettingsTab(self)
-        pages = [self.overview, self.jobs, self.docs, self.contacts, self.products, self.buchungen, self.trips,
-                 self.equipment, self.files, self.settings]
+        by_key = {"uebersicht": self.overview, "auftraege": self.jobs, "rechnung": self.docs,
+                  "kontakte": self.contacts, "produkte": self.products, "buchungen": self.buchungen,
+                  "fahrten": self.trips, "equipment": self.equipment, "dokumente": self.files,
+                  "einstellungen": self.settings}
+        pages = [by_key[k] for k, _n, _c in NAV]
         for w, (key, name, color) in zip(pages, NAV):
             w.setContentsMargins(18, 14, 18, 6)
             if key in NAV_GRUPPEN:
@@ -746,6 +750,12 @@ class MainWindow(QMainWindow):
         QApplication.processEvents()
         self.final_backup()
         QApplication.restoreOverrideCursor()
+        # alle Uhren anhalten, bevor die Datenbank zugeht (sonst „closed database“ beim Beenden)
+        from PySide6.QtCore import QTimer
+        for w in [self] + QApplication.topLevelWidgets():
+            for t in w.findChildren(QTimer):
+                t.stop()
+        self.db.closing = True
         self.db.close()
         ev.accept()
 

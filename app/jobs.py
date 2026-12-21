@@ -59,15 +59,6 @@ class JobsTab(QWidget):
                              "Einnahmen/Ausgaben, Fahrten und die Foto-Ordner zusammen."))
         bar = QHBoxLayout()
         bar.addWidget(button("+ Neuer Auftrag", self.new, "primary"))
-        bar.addWidget(button("Öffnen", self.edit))
-        bar.addWidget(button("+ Angebot", lambda: self.create_doc("Angebot")))
-        rb = QToolButton()
-        rb.setText("+ Rechnung ▾")
-        rb.setPopupMode(QToolButton.InstantPopup)
-        rb.setMenu(invoice_menu(self, self.main.db, self._jid_or_hint, self.main.changed))
-        bar.addWidget(rb)
-        bar.addWidget(button("Löschen", self.delete, "danger"))
-        bar.addWidget(button("Status anpassen …", self.edit_statuses))
         bar.addStretch()
         self.filter = QComboBox()
         self.fill_filter()
@@ -342,13 +333,36 @@ class JobsTab(QWidget):
             self.ensure_visible(jid)
 
     def _row_menu(self, pos):
-        if not self.table.indexAt(pos).isValid():
+        idx = self.table.indexAt(pos)
+        if not idx.isValid() or not self.table.item(idx.row(), 0) or \
+                self.table.item(idx.row(), 0).data(Qt.UserRole) is None:
             return
+        if idx.row() not in {i.row() for i in self.table.selectedIndexes()}:
+            self.table.selectRow(idx.row())
+        ids = [i for i in selected_ids(self.table) if i]
+        db = self.main.db
         m = QMenu(self)
-        m.addAction("Öffnen", self.edit)
-        m.addAction("Umbenennen …", self.rename)
+        if len(ids) == 1:
+            jid = ids[0]
+            j = db.job(jid)
+            m.addAction("Öffnen", self.edit)
+            m.addAction("Umbenennen …", self.rename)
+            m.addSeparator()
+            m.addAction("+ Angebot", lambda: self.create_doc("Angebot"))
+            rm = invoice_menu(self, db, lambda: jid, self.main.changed)
+            rm.setTitle("+ Rechnung")
+            m.addMenu(rm)
+            m.addAction("📁 Ordner öffnen", lambda: self.open_job_folders(jid))
+            if j and j["contact_id"]:
+                m.addAction("Kunde öffnen", lambda: self.main.open_item("contact", j["contact_id"], self))
+            m.addSeparator()
+        sm = m.addMenu("Status setzen")
+        for st in db.job_statuses():
+            sm.addAction(st["name"], lambda n=st["name"]: ([self.set_status(i, n) for i in ids], self.main.changed()))
+        sm.addSeparator()
+        sm.addAction("Status anpassen …", self.edit_statuses)
         m.addSeparator()
-        m.addAction("Löschen …", self.delete)
+        m.addAction(f"Löschen ({len(ids)}) …" if len(ids) > 1 else "Löschen …", self.delete)
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     def rename(self):
@@ -753,7 +767,8 @@ class JobDialog(QDialog):
         ex = self.ex
         dr = QHBoxLayout()
         self.has_date = QCheckBox("Termin fix")
-        self.datum = QDateEdit()
+        from .datefield import DateField
+        self.datum = DateField()
         self.datum.setCalendarPopup(True)
         self.datum.setDisplayFormat("dd.MM.yyyy")
         self.datum.setDate(QDate.fromString(j["datum"], "yyyy-MM-dd") if j.get("datum") else QDate.currentDate())
@@ -857,7 +872,7 @@ class JobDialog(QDialog):
         right.addRow("Status", self.status)
         lr = QHBoxLayout()
         self.has_lief = QCheckBox("festgelegt")
-        self.lief = QDateEdit()
+        self.lief = DateField()
         self.lief.setCalendarPopup(True)
         self.lief.setDisplayFormat("dd.MM.yyyy")
         self.lief.setDate(QDate.fromString(j["liefertermin"], "yyyy-MM-dd") if j.get("liefertermin")

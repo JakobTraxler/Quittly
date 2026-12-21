@@ -135,7 +135,8 @@ def multi_proposals(db, docs, linked, used):
         out.append(dict(art="Sammelzahlung zuordnen",
                         text=f"{nrs} ↔ Bank {iso_to_de(b['datum'])}: {b['beschreibung']}",
                         detail=f"eine Zahlung für {len(choice)} Rechnungen, bezahlt am {iso_to_de(b['datum'])}",
-                        sicher=sicher, apply=lambda b=b, ds=choice: link_multi(db, b, ds)))
+                        sicher=sicher, booking_id=b["id"], nummern=nrs,
+                        apply=lambda b=b, ds=choice: link_multi(db, b, ds)))
     return out
 
 
@@ -173,7 +174,8 @@ def _proposals(db):
                f"{b['beschreibung']} {('– ' + b['notiz']) if b['notiz'] else ''}")
         hint = "doppelte Einnahme wird entfernt, " if dup else ""
         out.append(dict(art="Zahlung zuordnen", text=txt, detail=f"{hint}bezahlt am {iso_to_de(b['datum'])}",
-                        sicher=sc >= 5, apply=lambda d=d, b=b: link_payment(db, d, b)))
+                        sicher=sc >= 5, booking_id=b["id"], nummern=d["nummer"],
+                        apply=lambda d=d, b=b: link_payment(db, d, b)))
     out += multi_proposals(db, docs, linked, used)
     for b in db.q("SELECT * FROM bookings WHERE bank_ref IS NOT NULL AND ABS(betrag) < 0.005"):
         out.append(dict(art="0-€-Infozeile löschen", text=f"{iso_to_de(b['datum'])}: {(b['beschreibung'] or '')[:90]}",
@@ -189,3 +191,8 @@ def _proposals(db):
             out.append(dict(art="Fehlimport entfernen", text=f"{d['nummer']} – 0,00 € (vermutlich Mahnung)",
                             detail="Dokument + 0-€-Einnahme löschen", sicher=True, apply=rm))
     return out
+
+
+def booking_hints(db):
+    """{booking_id: Vorschlag} – für den Hinweis direkt in der Buchungsliste."""
+    return {p["booking_id"]: p for p in proposals(db) if p.get("booking_id")}

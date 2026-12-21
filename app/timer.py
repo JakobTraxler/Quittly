@@ -61,13 +61,20 @@ def elapsed(db):
     return int((_now() - datetime.fromisoformat(st["start"])).total_seconds())
 
 
-def start(db, jid, taetigkeit=""):
+def session(db):
+    """Sekunden der aktuellen Sitzung (alle Abschnitte seit Start, Pausen nicht mitgezählt)."""
+    st = state(db)
+    return int(st.get("sitzung") or 0) + elapsed(db)
+
+
+def start(db, jid, taetigkeit="", sitzung=0):
     st = running(db)
     if st and st["job_id"] != jid:
         stop(db)
     elif st:
         return
-    _set_state(db, {"job_id": jid, "start": _now().isoformat(), "taetigkeit": taetigkeit or ""})
+    _set_state(db, {"job_id": jid, "start": _now().isoformat(), "taetigkeit": taetigkeit or "",
+                    "sitzung": int(sitzung or 0)})
 
 
 def _save_block(db, st):
@@ -84,14 +91,15 @@ def pause(db):
     st = running(db)
     if not st:
         return
-    _save_block(db, st)
-    _set_state(db, {"job_id": st["job_id"], "taetigkeit": st.get("taetigkeit") or ""})
+    sek = _save_block(db, st)
+    _set_state(db, {"job_id": st["job_id"], "taetigkeit": st.get("taetigkeit") or "",
+                    "sitzung": int(st.get("sitzung") or 0) + max(sek, 0)})
 
 
 def resume(db):
     st = paused(db)
     if st:
-        start(db, st["job_id"], st.get("taetigkeit"))
+        start(db, st["job_id"], st.get("taetigkeit"), st.get("sitzung"))
 
 
 def stop(db):
@@ -171,6 +179,15 @@ class StatusTimer(QWidget):
         self.update_view()
 
     def update_view(self):
+        if getattr(self.main.db, "closing", False):
+            self.tick.stop()
+            return
+        try:
+            self._update_view()
+        except Exception:  # noqa: BLE001 – z. B. Datenbank gerade geschlossen
+            self.tick.stop()
+
+    def _update_view(self):
         db = self.main.db
         st = state(db)
         if not st.get("job_id"):
@@ -352,12 +369,18 @@ class JobTimerTab(QWidget):
         self.refresh()
 
     def update_clock(self):
-        if not self.jid:
+        if not self.jid or getattr(self.db, "closing", False):
             return
+        try:
+            self._update_clock()
+        except Exception:  # noqa: BLE001
+            self.tick.stop()
+
+    def _update_clock(self):
         st = state(self.db)
         mine = st.get("job_id") == self.jid
         run = mine and bool(st.get("start"))
-        self.big.setText(fmt(elapsed(self.db)) if run else fmt(0) if not mine else "Pause")
+        self.big.setText((fmt(session(self.db)) + ("" if run else "  ⏸")) if mine else fmt(0))
         self.big.setStyleSheet("font-size:30px; font-weight:700; font-family:Consolas, Menlo, monospace; color:"
                                + ("#16a34a" if run else "#6b7280"))
         self.b_start.setEnabled(not run)

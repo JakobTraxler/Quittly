@@ -35,11 +35,10 @@ class ListFilter(QWidget):
         self.zeit.addItem("Eigener Zeitraum …", "frei")
         self.zeit.setToolTip("Zeitraum innerhalb des oben gewählten Jahres")
         h.addWidget(self.zeit)
-        self.von = QDateEdit()
-        self.bis = QDateEdit()
+        from .datefield import DateField
+        self.von = DateField()
+        self.bis = DateField()
         for d in (self.von, self.bis):
-            d.setCalendarPopup(True)
-            d.setDisplayFormat("dd.MM.yyyy")
             d.setVisible(False)
         self.von.setDate(QDate.currentDate().addMonths(-1))
         self.bis.setDate(QDate.currentDate())

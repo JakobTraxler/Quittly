@@ -97,6 +97,34 @@ class AddDialog(QDialog):
         return {"name": self.name.text().strip() or "Mail", "url": url}
 
 
+def _page_class():
+    """QWebEnginePage, die Popups (z. B. Microsoft-Anmeldung) im selben Profil öffnet – sonst gehen die Anmelde-
+    Cookies verloren („contextID … did not have a matching cookie“)."""
+    from PySide6.QtWebEngineCore import QWebEnginePage
+
+    class MailPage(QWebEnginePage):
+        popups = []
+
+        def createWindow(self, _type):
+            from PySide6.QtWebEngineWidgets import QWebEngineView
+            view = QWebEngineView()
+            page = MailPage(self.profile(), view)
+            view.setPage(page)
+            dlg = QDialog(self.view().window() if self.view() else None)
+            dlg.setWindowTitle("Anmeldung")
+            dlg.resize(560, 720)
+            lay = QVBoxLayout(dlg)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.addWidget(view)
+            page.windowCloseRequested.connect(dlg.close)
+            dlg.finished.connect(lambda *_: (MailPage.popups.remove(dlg) if dlg in MailPage.popups else None,
+                                             self.triggerAction(QWebEnginePage.Reload)))
+            MailPage.popups.append(dlg)
+            dlg.show()
+            return page
+    return MailPage
+
+
 class MailPanel(QWidget):
     def __init__(self, main):
         super().__init__()
@@ -108,6 +136,13 @@ class MailPanel(QWidget):
         self.profile.setPersistentStoragePath(str(base))
         self.profile.setCachePath(str(base / "cache"))
         self.profile.setPersistentCookiesPolicy(QWebEngineProfile.ForcePersistentCookies)
+        # wie ein normaler Chrome auftreten (manche Anmeldeseiten misstrauen „QtWebEngine“)
+        import re as _re
+        self.profile.setHttpUserAgent(_re.sub(r"\s*QtWebEngine/\S+", "", self.profile.httpUserAgent()))
+        from PySide6.QtWebEngineCore import QWebEngineSettings
+        st = self.profile.settings()
+        st.setAttribute(QWebEngineSettings.JavascriptCanOpenWindows, True)
+        st.setAttribute(QWebEngineSettings.LocalStorageEnabled, True)
         self.profile.downloadRequested.connect(self.on_download)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -125,6 +160,14 @@ class MailPanel(QWidget):
             b.clicked.connect(fn)
             bar.addWidget(b)
         bar.addStretch()
+        rs = QToolButton()
+        rs.setText("⋯")
+        rs.setPopupMode(QToolButton.InstantPopup)
+        rm = QMenu(rs)
+        rm.addAction("Anmeldung zurücksetzen (Cookies löschen)", self.reset_login)
+        rm.addAction("Im normalen Browser öffnen", self.open_external)
+        rs.setMenu(rm)
+        bar.addWidget(rs)
         lay.addLayout(bar)
         self.tabs = QTabWidget()
         self.tabs.setTabsClosable(True)
@@ -152,13 +195,13 @@ class MailPanel(QWidget):
         return self.tabs.currentWidget() if self.tabs.count() and hasattr(self.tabs.currentWidget(), "reload") else None
 
     def load_accounts(self):
-        from PySide6.QtWebEngineCore import QWebEnginePage
         from PySide6.QtWebEngineWidgets import QWebEngineView
+        Page = _page_class()
         self.tabs.clear()
         acc = accounts()
         for a in acc:
             v = QWebEngineView()
-            v.setPage(QWebEnginePage(self.profile, v))
+            v.setPage(Page(self.profile, v))
             v.setUrl(QUrl(a["url"]))
             self.tabs.addTab(v, a["name"])
         if not acc:
@@ -181,6 +224,20 @@ class MailPanel(QWidget):
             del acc[i]
             save_accounts(acc)
             self.load_accounts()
+
+    def reset_login(self):
+        if QMessageBox.question(self, "Anmeldung zurücksetzen", "Alle gespeicherten Anmeldungen der Mail-Leiste "
+                                "löschen? Danach musst du dich neu anmelden – hilft bei Anmeldefehlern.") != QMessageBox.Yes:
+            return
+        self.profile.cookieStore().deleteAllCookies()
+        self.profile.clearHttpCache()
+        self.load_accounts()
+
+    def open_external(self):
+        from PySide6.QtGui import QDesktopServices
+        v = self.view()
+        if v:
+            QDesktopServices.openUrl(v.url())
 
     # ------------------------------------------------------------ Anhänge
     def on_download(self, req):

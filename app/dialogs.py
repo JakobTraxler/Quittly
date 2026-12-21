@@ -23,11 +23,9 @@ from . import theme as T
 
 # ------------------------------------------------------------------ Helfer
 def date_edit(iso=None):
-    d = QDateEdit()
-    d.setCalendarPopup(True)
-    d.setDisplayFormat("dd.MM.yyyy")
-    d.setDate(QDate.fromString(iso[:10], "yyyy-MM-dd") if iso else QDate.currentDate())
-    return d
+    """Datumsfeld (eigenes Feld: frei tippen, Kürzel, Kalender-Knopf)."""
+    from .datefield import DateField
+    return DateField(QDate.fromString(iso[:10], "yyyy-MM-dd") if iso else QDate.currentDate())
 
 
 def money_spin(maxv=10_000_000):
@@ -2665,8 +2663,11 @@ class TemplateEditor(QDialog):
               dict(beschreibung="Vor- und Nachbereitung", details="Planung, Abstimmung, Nachbearbeitung", menge=1,
                    einheit="Pauschal", preis=150.0)]
 
-    def __init__(self, db, typ="Rechnung", parent=None):
+    def __init__(self, db, typ="Rechnung", parent=None, embedded=False):
         super().__init__(parent)
+        if embedded:
+            self.setWindowFlags(Qt.Widget)
+        self.embedded = embedded
         from PySide6.QtCore import QTimer
         from PySide6.QtPdf import QPdfDocument
         from PySide6.QtPdfWidgets import QPdfView
@@ -2840,6 +2841,7 @@ class TemplateEditor(QDialog):
         sv.clicked.connect(self.save)
         cl = QPushButton("Schließen")
         cl.clicked.connect(self.close_check)
+        cl.setVisible(not embedded)
         bb.addWidget(sv)
         bb.addWidget(cl)
         lay = QVBoxLayout(self)
@@ -4434,11 +4436,11 @@ class ExportDialog(QDialog):
 
 # ------------------------------------------------------------------ Wiederkehrende Buchungen & Rechnungen
 class RecurringEditDialog(QDialog):
-    def __init__(self, db, rec=None, art="buchung", parent=None):
+    def __init__(self, db, rec=None, art="buchung", parent=None, prefill=None):
         super().__init__(parent)
         import json as _j
         self.db, self.rid = db, rec["id"] if rec else None
-        data = _j.loads(rec["daten"] or "{}") if rec else {}
+        data = _j.loads(rec["daten"] or "{}") if rec else dict(prefill or {})
         self.art = rec["art"] if rec else art
         self.setWindowTitle("Wiederkehrend")
         self.resize(520, 440)
@@ -4448,7 +4450,7 @@ class RecurringEditDialog(QDialog):
                                    "Wiederkehrende Rechnung" if self.art == "rechnung" else "Wiederkehrende Buchung",
                                    "Quittly legt sie zum Termin automatisch an"))
         f = QFormLayout()
-        self.bez = QLineEdit(rec["bezeichnung"] if rec else "")
+        self.bez = QLineEdit(rec["bezeichnung"] if rec else data.get("bezeichnung", ""))
         self.bez.setPlaceholderText("z. B. Adobe Creative Cloud" if self.art == "buchung" else "z. B. Monatspauschale Kunde X")
         f.addRow("Bezeichnung", self.bez)
         self.intervall = QComboBox()
@@ -4456,6 +4458,10 @@ class RecurringEditDialog(QDialog):
         self.intervall.setCurrentText(rec["intervall"] if rec else "monatlich")
         f.addRow("Wiederholung", self.intervall)
         self.next = date_edit(rec["naechstes"] if rec else None)
+        if not rec and data.get("datum"):
+            self.next.setDate(QDate.fromString(data["datum"][:10], "yyyy-MM-dd").addMonths(1))
+        if not rec and data.get("vorlage_doc"):
+            pass
         f.addRow("Nächster Termin", self.next)
         self.aktiv = QCheckBox("Aktiv")
         self.aktiv.setChecked(bool(rec["aktiv"]) if rec else True)

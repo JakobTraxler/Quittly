@@ -64,12 +64,9 @@ class FilesTab(QWidget):
                                           "WKO-Vorschreibungen, Verträge, Versicherungen … Ordner und Unterordner frei "
                                           "anlegen, Dateien hineinziehen. Alles wird mitgesichert.", "#0f766e"))
         bar = QHBoxLayout()
-        bar.addWidget(button("⤒ Hochladen …", self.upload, "primaryTeal"))
-        bar.addWidget(button("+ Ordner", lambda: self.new_folder(top=True)))
-        bar.addWidget(button("+ Unterordner", lambda: self.new_folder(top=False)))
-        bar.addWidget(button("Umbenennen", self.rename))
-        bar.addWidget(button("Verschieben nach …", self.move))
-        bar.addWidget(button("Löschen", self.delete, "danger"))
+        from .tabs import new_button
+        bar.addWidget(new_button([("Dateien hochladen …", self.upload), ("Ordner", lambda: self.new_folder(top=True)),
+                                  ("Unterordner", lambda: self.new_folder(top=False))]))
         bar.addStretch()
         self.search = QLineEdit()
         self.search.setPlaceholderText("🔍  In allen Ordnern suchen …")
@@ -92,6 +89,10 @@ class FilesTab(QWidget):
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table._defaults[0] = 320
         self.table.doubleClicked.connect(self.open_selected)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._file_menu)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._folder_menu)
         self.table.itemSelectionChanged.connect(self.preview)
         split.addWidget(self.files)
 
@@ -559,6 +560,41 @@ class FilesTab(QWidget):
     def open_selected(self, *_):
         for f in self.selected_files():
             D.open_file(f)
+
+    def _file_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        idx = self.table.indexAt(pos)
+        if idx.isValid() and idx.row() not in {i.row() for i in self.table.selectedIndexes()}:
+            self.table.selectRow(idx.row())
+        m = QMenu(self)
+        n = len(self.selected_files())
+        if n:
+            m.addAction("Öffnen", self.open_selected)
+            if n == 1:
+                m.addAction("Umbenennen …", self.rename)
+            m.addAction("Verschieben nach …", self.move)
+            m.addSeparator()
+            m.addAction(f"Löschen ({n})" if n > 1 else "Löschen", self.delete)
+            m.addSeparator()
+        m.addAction("Dateien hochladen …", self.upload)
+        m.addAction("📁 Im Explorer öffnen", self.open_explorer)
+        m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _folder_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        it = self.tree.itemAt(pos)
+        if it:
+            self.tree.setCurrentItem(it)
+        self.table.clearSelection()
+        m = QMenu(self)
+        m.addAction("+ Ordner", lambda: self.new_folder(top=True))
+        if it:
+            m.addAction("+ Unterordner", lambda: self.new_folder(top=False))
+            m.addAction("Umbenennen …", self.rename)
+            m.addAction("Löschen …", self.delete)
+        m.addSeparator()
+        m.addAction("📁 Im Explorer öffnen", self.open_explorer)
+        m.exec(self.tree.viewport().mapToGlobal(pos))
 
     def open_explorer(self):
         D.open_file(self.current_dir())

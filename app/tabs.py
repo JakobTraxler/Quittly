@@ -182,6 +182,47 @@ def selected_ids(table):
             if table.item(r, 0) and table.item(r, 0).data(Qt.UserRole) is not None]
 
 
+def new_button(items, primary_text="+ Neu"):
+    """Einheitlicher Hauptknopf „+ Neu ▾“ (bei nur einer Art ein normaler Knopf). items = [(Text, Funktion)]."""
+    from PySide6.QtWidgets import QToolButton, QMenu
+    if len(items) == 1:
+        return button(items[0][0], items[0][1], "primary")
+    tb = QToolButton()
+    tb.setText(f"{primary_text} ▾")
+    tb.setObjectName("primaryTool")
+    tb.setPopupMode(QToolButton.InstantPopup)
+    m = QMenu(tb)
+    for text, fn in items:
+        if text == "-":
+            m.addSeparator()
+        else:
+            m.addAction(text, fn)
+    tb.setMenu(m)
+    return tb
+
+
+def row_menu(table, build):
+    """Rechtsklick-Menü für eine Liste. build(menu, ids) füllt es (ids = markierte Zeilen, ≥1).
+    Ein Rechtsklick auf eine nicht markierte Zeile markiert zuerst nur diese."""
+    from PySide6.QtWidgets import QMenu
+    table.setContextMenuPolicy(Qt.CustomContextMenu)
+
+    def show(pos):
+        idx = table.indexAt(pos)
+        if not idx.isValid():
+            return
+        if idx.row() not in {i.row() for i in table.selectedIndexes()}:
+            table.selectRow(idx.row())
+        ids = selected_ids(table)
+        if not ids:
+            return
+        m = QMenu(table)
+        build(m, ids)
+        if not m.isEmpty():
+            m.exec(table.viewport().mapToGlobal(pos))
+    table.customContextMenuRequested.connect(show)
+
+
 def selected_id(table):
     r = table.currentRow()
     if r < 0 or not table.item(r, 0):
@@ -915,30 +956,10 @@ class BuchungenTab(QWidget):
         lay.addLayout(kr)
         # Aktionen + Filter
         bar = QHBoxLayout()
-        bar.addWidget(button("+ Einnahme", lambda: self.new("E"), "primaryGreen"))
-        bar.addWidget(button("+ Ausgabe", lambda: self.new("A"), "primaryRed"))
-        bar.addWidget(button("Bearbeiten", self.edit))
-        b = button("⇄ Zahlungen abgleichen", self.main_abgleich)
-        b.setToolTip("Bezahlte Rechnungen automatisch mit den passenden Zahlungseingängen verknüpfen")
-        bar.addWidget(b)
-        more = QToolButton()
-        more.setText("Mehr ▾")
-        more.setPopupMode(QToolButton.InstantPopup)
-        more.setObjectName("moreBtn")
-        m = QMenu(more)
-        m.addAction("🧾 Rechnungen zuordnen … (auch mehrere)", self.allocate_selected)
-        m.addAction("⚡ Regel aus markierter Buchung …", self.rule_from_selection)
-        m.addAction("🔁 Wiederkehrende Buchungen …", lambda: D.RecurringDialog(self.main.db, self).exec()
-                    and self.main.changed())
-        m.addAction("Löschen …", self.delete)
-        m.addSeparator()
-        m.addAction("Excel-Vorlage herunterladen …", self.excel_template)
-        more.setMenu(m)
-        bar.addWidget(more)
-        bar.addStretch()
-        lay.addLayout(bar)
-        bar = QHBoxLayout()
         bar.setSpacing(6)
+        bar.addWidget(new_button([("Einnahme", lambda: self.new("E")), ("Ausgabe", lambda: self.new("A")), ("-", None),
+                                  ("Wiederkehrende Buchung …", lambda: self.recurring_from(None))]))
+        bar.addSpacing(8)
         self.chips = {}
         for key, text in self.FILTERS:
             c = QPushButton(text)
@@ -977,6 +998,8 @@ class BuchungenTab(QWidget):
         self.table.clicked.connect(lambda idx: idx.column() == 4 and self.table.edit(idx))
         from .dnd import enable_row_drag
         enable_row_drag(self.table, "booking")
+        self._hints = {}
+        row_menu(self.table, self.context)
         self.table.setDragDropMode(QAbstractItemView.DragDrop)
         self.table.sortItems(0, Qt.DescendingOrder)
         lay.addWidget(self.table)
@@ -1021,6 +1044,11 @@ class BuchungenTab(QWidget):
             saldo = 0.0
         self.lf.fill_contacts()
         self.lf.fill_categories()
+        try:
+            from .abgleich import booking_hints
+            self._hints = booking_hints(db)
+        except Exception:  # noqa: BLE001
+            self._hints = {}
         allrows = sorted(db.bookings(), key=lambda r: (r["datum"], r["id"]))
         names = {r["id"]: db.contact_label(r) for r in db.contacts()}
         jobs = {j["id"]: j["titel"] or "(Auftrag)" for j in db.jobs()}
@@ -1100,6 +1128,11 @@ class BuchungenTab(QWidget):
                  cell(b["notiz"] or "")]
         if tip:
             items[5].setToolTip(tip)
+        hint_ = self._hints.get(b["id"])
+        if hint_ and not items[8].text():
+            items[8].setText(f"💡 {hint_['nummern']}?")
+            items[8].setForeground(QColor(T.d("#2563eb")))
+            items[8].setToolTip("Passt vermutlich zu dieser Zahlung – Rechtsklick → „Vorschlag übernehmen“")
         if b["steuerjahr"] and int(b["steuerjahr"]) != int(b["datum"][:4]):
             items[0].setText(items[0].text() + f"  → {b['steuerjahr']}")
             items[0].setToolTip(f"Steuerlich im Jahr {b['steuerjahr']} (abweichend vom Zahlungsdatum)")
@@ -1287,6 +1320,64 @@ class BuchungenTab(QWidget):
         self.main.changed()
         self.main.statusBar().showMessage(f"Regel gespeichert – {n} weitere Buchung(en) automatisch zugeordnet.", 8000)
 
+    # ------------------------------------------------------------ Rechtsklick
+    def context(self, m, ids):
+        db = self.main.db
+        if len(ids) == 1:
+            bid = ids[0]
+            b = db.one("SELECT * FROM bookings WHERE id=?", (bid,))
+            m.addAction("Bearbeiten", lambda: self.edit(bid))
+            m.addAction("📎 Belege …", lambda: open_belege(db, bid, self))
+            m.addSeparator()
+            hint_ = self._hints.get(bid)
+            if hint_:
+                m.addAction(f"💡 Vorschlag übernehmen: {hint_['nummern']}", lambda: self.apply_hint(bid))
+            if b["art"] == "E":
+                m.addAction("🧾 Mit Rechnung abgleichen … (auch mehrere)", self.allocate_selected)
+            m.addAction("⚡ Regel aus dieser Buchung …", self.rule_from_selection)
+            m.addAction("🔁 Als wiederkehrend einrichten …", lambda: self.recurring_from(b))
+            if b["job_id"]:
+                m.addAction("Auftrag öffnen", lambda: self.main.open_item("job", b["job_id"], self))
+            if b["contact_id"]:
+                m.addAction("Kontakt öffnen", lambda: self.main.open_item("contact", b["contact_id"], self))
+            m.addSeparator()
+        km = m.addMenu("Kategorie setzen")
+        for art, title in (("E", "Einnahmen"), ("A", "Ausgaben")):
+            sub = km.addMenu(title)
+            for c in db.categories(art):
+                sub.addAction(c["name"], lambda k=c["id"]: [self.set_cat(i, k) for i in ids])
+        pm = m.addMenu("👓 Privat")
+        pm.addAction("Als privat markieren", lambda: self.set_private(ids, 1))
+        pm.addAction("Als betrieblich markieren", lambda: self.set_private(ids, 0))
+        m.addSeparator()
+        if self._hints:
+            m.addAction(f"⇄ Alle Zahlungs-Vorschläge prüfen ({len(self._hints)}) …", self.main_abgleich)
+        m.addAction("🔁 Wiederkehrende verwalten …", lambda: D.RecurringDialog(db, self).exec() and self.main.changed())
+        m.addAction("Excel-Vorlage für den Import …", self.excel_template)
+        m.addSeparator()
+        m.addAction(f"Löschen ({len(ids)})" if len(ids) > 1 else "Löschen", self.delete)
+
+    def apply_hint(self, bid):
+        p = self._hints.get(bid)
+        if p:
+            p["apply"]()
+            self.main.changed()
+            self.main.statusBar().showMessage(f"Zahlung zugeordnet: {p['nummern']}", 6000)
+
+    def set_private(self, ids, v):
+        for i in ids:
+            self.main.db.run("UPDATE bookings SET privat=? WHERE id=?", (v, i))
+        self.main.changed()
+
+    def recurring_from(self, b):
+        pre = None
+        if b is not None:
+            pre = dict(bezeichnung=b["beschreibung"], art=b["art"], betrag=b["betrag"], kategorie_id=b["kategorie_id"],
+                       zahlungsart=b["zahlungsart"], datum=b["datum"])
+        if D.RecurringEditDialog(self.main.db, None, "buchung", self, prefill=pre).exec():
+            self.main.db.process_recurring()
+            self.main.changed()
+
     def main_abgleich(self):
         dlg = D.AbgleichDialog(self.main.db, self)
         if dlg.exec():
@@ -1393,11 +1484,8 @@ class EquipmentTab(QWidget):
                                           "„Equipment“ erscheinen automatisch. Bis 1.000 € wird sofort abgesetzt "
                                           "(GWG), darüber über die Nutzungsdauer (AfA).", "#7c3aed"))
         bar = QHBoxLayout()
-        bar.addWidget(button("Bearbeiten", self.edit, "primaryPurple"))
-        bar.addWidget(button("+ Manuell (nur Inventar)", self.new))
-        bar.addWidget(button("+ Neuer Ordner", lambda: self.new_group(self.current_group())))
-        bar.addWidget(button("Beleg öffnen", self.beleg))
-        bar.addWidget(button("Löschen", self.delete, "danger"))
+        bar.addWidget(new_button([("Gerät (nur Inventar, ohne Ausgabe)", self.new),
+                                  ("Ordner", lambda: self.new_group(self.current_group()))]))
         bar.addStretch()
         bar.addWidget(button("Alle aufklappen", lambda: self.set_all(True), "ghost"))
         bar.addWidget(button("Alle zuklappen", lambda: self.set_all(False), "ghost"))
@@ -1697,6 +1785,8 @@ class EquipmentTab(QWidget):
             for path in self.groups():
                 sub.addAction(("    " * path.count("/")) + path.rsplit("/", 1)[-1],
                               lambda p=path: self.move_items(self.tree.selectedItems(), p))
+            m.addSeparator()
+            m.addAction("Löschen …", self.delete)
         m.exec(self.tree.viewport().mapToGlobal(pos))
 
     # ------------------------------------------------------------ Aktionen
@@ -1773,44 +1863,34 @@ class DocumentsTab(QWidget):
     def __init__(self, main):
         super().__init__()
         self.main = main
-        lay = QVBoxLayout(self)
-        lay.addWidget(header("Rechnungen & Angebote", "Status direkt in der Liste ändern. „Bezahlt“ verknüpft die "
-                                                      "Rechnung mit dem Bankumsatz – das Bezahlt-Datum kommt aus der Bank."))
+        outer = QVBoxLayout(self)
+        outer.addWidget(header("Angebote & Rechnungen", "Status direkt in der Liste ändern, Rechtsklick für alle "
+                                                        "Aktionen. Doppelklick öffnet."))
+        self.inner = QTabWidget()
+        outer.addWidget(self.inner, 1)
+        pg = QWidget()
+        lay = QVBoxLayout(pg)
+        lay.setContentsMargins(0, 8, 0, 0)
         bar = QHBoxLayout()
-        bar.addWidget(button("+ Neue Rechnung", lambda: self.new("Rechnung"), "primary"))
-        bar.addWidget(button("+ Neues Angebot", lambda: self.new("Angebot")))
-        bar.addWidget(button("Öffnen", self.edit))
-        bar.addWidget(button("Korrigieren", self.correct))
-        bar.addWidget(button("Angebot → Rechnung", self.to_invoice))
-        bar.addWidget(button("Duplizieren", self.duplicate))
-        bar.addWidget(button("Löschen", self.delete, "danger"))
-        bar.addStretch()
+        bar.addWidget(new_button([("Rechnung", lambda: self.new("Rechnung")),
+                                  ("Angebot", lambda: self.new("Angebot"))]))
         self.filter = QComboBox()
         self.filter.addItems(["Alle", "Rechnungen", "Angebote"])
         self.filter.currentIndexChanged.connect(self.refresh)
         bar.addWidget(self.filter)
-        lay.addLayout(bar)
         from .listfilter import ListFilter
         self.lf = ListFilter("rechnungen", main.db, kunde_typ=None,
                              status=["Entwurf", "Offen", "Überfällig", "Bezahlt", "teilweise bezahlt", "Gesendet",
                                      "Angenommen", "Abgelehnt", "Storniert"])
         self.lf.changed.connect(self.refresh)
+        bar.addWidget(self.lf, 1)
         self.search = QLineEdit()
         self.search.setPlaceholderText("🔍  Suchen (Nummer, Kunde, Betreff) …")
         self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(280)
+        self.search.setMaximumWidth(260)
         self.search.textChanged.connect(self.refresh)
-        self.lf.layout().addWidget(self.search)
-        lay.addWidget(self.lf)
-        bar2 = QHBoxLayout()
-        bar2.addWidget(button("🎨 Vorlagen …", self.templates, "ghost"))
-        bar2.addWidget(button("⤓ Bestehende Rechnungen importieren …", self.import_pdfs, "ghost"))
-        bar2.addWidget(button("⇄ Zahlungen abgleichen", self.abgleich))
-        bar2.addWidget(button("🔁 Wiederkehrende …", lambda: D.RecurringDialog(self.main.db, self).exec()
-                              and self.main.changed(), "ghost"))
-        bar2.addWidget(button("📁 Ordner öffnen", self.open_folder, "ghost"))
-        bar2.addStretch()
-        lay.addLayout(bar2)
+        bar.addWidget(self.search)
+        lay.addLayout(bar)
         self.table = make_table(self.COLS)
         self.table._defaults[1] = 250
         self.table._defaults[6] = 158
@@ -1820,6 +1900,7 @@ class DocumentsTab(QWidget):
         self.table.doubleClicked.connect(self.double)
         from .dnd import enable_row_drag
         enable_row_drag(self.table, "doc")
+        row_menu(self.table, self.context)
         self.table.sortItems(2, Qt.DescendingOrder)
         lay.addWidget(self.table)
         leg = QHBoxLayout()
@@ -1828,12 +1909,65 @@ class DocumentsTab(QWidget):
             l.setStyleSheet(f"background:{T.d(STATUS_FARBEN[st])}; border-radius:9px; padding:2px 10px; font-size:12px")
             leg.addWidget(l)
         leg.addStretch()
-        leg.addWidget(hint("⤓ = importiert"))
+        leg.addWidget(hint("⤓ = importiert · Rechtsklick = alle Aktionen"))
         lay.addLayout(leg)
         self.sum = QLabel()
         self.sum.setAlignment(Qt.AlignRight)
         self.sum.setObjectName("sumLabel")
         lay.addWidget(self.sum)
+        self.inner.addTab(pg, "Übersicht")
+        self.tpl_page = QWidget()
+        QVBoxLayout(self.tpl_page).setContentsMargins(0, 8, 0, 0)
+        self.inner.addTab(self.tpl_page, "Vorlagen")
+        self._tpl = None
+        self.inner.currentChanged.connect(self._tab_changed)
+
+    def _tab_changed(self, i):
+        if self.inner.widget(i) is self.tpl_page and self._tpl is None:
+            self._tpl = D.TemplateEditor(self.main.db, "Rechnung", self.tpl_page, embedded=True)
+            self.tpl_page.layout().addWidget(self._tpl)
+        elif self.inner.widget(i) is not self.tpl_page:
+            self.refresh()
+
+    def context(self, m, ids):
+        db = self.main.db
+        docs = [self.doc(i) for i in ids]
+        if len(docs) == 1:
+            d = docs[0]
+            st = db.effective_status(d)
+            m.addAction("Öffnen", self.edit)
+            m.addAction("PDF anzeigen", lambda: self.show_pdf(d["id"]))
+            m.addAction("PDF exportieren …", lambda: self.export_pdf(d["id"]))
+            m.addAction("✉ Per E-Mail senden …", lambda: self.mail(d["id"]))
+            m.addSeparator()
+            if d["typ"] == "Angebot":
+                m.addAction("Angebot → Rechnung", self.to_invoice)
+            else:
+                if st in ("Offen", "Überfällig"):
+                    m.addAction("Als bezahlt markieren …", lambda: self.status_changed(d["id"], "Bezahlt"))
+                    m.addAction("Zahlungserinnerung / Mahnung …", lambda: self.reminder(d["id"]))
+                if d["nummer"] and st != "Storniert":
+                    m.addAction("Korrigieren (Storno + neue Rechnung)", self.correct)
+            m.addAction("Duplizieren", self.duplicate)
+            if d["typ"] == "Rechnung":
+                m.addAction("🔁 Als wiederkehrende Rechnung einrichten …", lambda: D.RecurringEditDialog(
+                    db, None, "rechnung", self, prefill=dict(vorlage_doc=d["id"], bezeichnung=d["betreff"] or "",
+                                                            datum=d["datum"])).exec() and self.main.changed())
+            if d["job_id"]:
+                m.addAction("Auftrag öffnen", lambda: self.main.open_item("job", d["job_id"], self))
+            if d["contact_id"]:
+                m.addAction("Kunde öffnen", lambda: self.main.open_item("contact", d["contact_id"], self))
+            m.addAction("📁 Ordner öffnen", lambda: self.open_folders(d["id"]))
+            m.addSeparator()
+        sm = m.addMenu("Status setzen")
+        typ = {d["typ"] for d in docs}
+        opts = (["Offen", "Bezahlt", "Storniert"] if typ == {"Rechnung"} else
+                ["Gesendet", "Angenommen", "Abgelehnt"] if typ == {"Angebot"} else [])
+        for o in opts:
+            sm.addAction(o, lambda o=o: [self.status_changed(d["id"], o) for d in docs])
+        sm.setEnabled(bool(opts))
+        a = m.addAction(f"Löschen ({len(docs)})" if len(docs) > 1 else "Löschen", self.delete)
+        a.setObjectName("danger")
 
     def refresh(self):
         db = self.main.db
@@ -2275,10 +2409,7 @@ class ContactsTab(QWidget):
         lay = QVBoxLayout(self)
         lay.addWidget(header("Kontakte", "Kunden und Lieferanten. Deine eigenen Daten stehen oben (★)."))
         bar = QHBoxLayout()
-        bar.addWidget(button("+ Neuer Kunde", lambda: self.new("Kunde"), "primary"))
-        bar.addWidget(button("+ Neuer Lieferant", lambda: self.new("Lieferant")))
-        bar.addWidget(button("Bearbeiten", self.edit))
-        bar.addWidget(button("Löschen", self.delete, "danger"))
+        bar.addWidget(new_button([("Kunde", lambda: self.new("Kunde")), ("Lieferant", lambda: self.new("Lieferant"))]))
         bar.addStretch()
         self.filter = QComboBox()
         self.filter.addItems(["Alle", "Kunden", "Lieferanten"])
@@ -2292,6 +2423,7 @@ class ContactsTab(QWidget):
         lay.addWidget(self.dup)
         self.table = make_table(["Typ", "Firma / Name", "Kd.-Nr.", "Adresse", "E-Mail", "Telefon", "Notiz"])
         self.table.doubleClicked.connect(self.edit)
+        row_menu(self.table, self.context)
         lay.addWidget(self.table)
 
     def refresh(self):
@@ -2321,6 +2453,34 @@ class ContactsTab(QWidget):
     def new(self, typ):
         if D.ContactDialog(self.main.db, typ=typ, parent=self).exec():
             self.main.changed()
+
+    def context(self, m, ids):
+        db = self.main.db
+        if len(ids) == 1:
+            c = db.one("SELECT * FROM contacts WHERE id=?", (ids[0],))
+            m.addAction("Bearbeiten", self.edit)
+            if c and c["typ"] == "Kunde":
+                m.addSeparator()
+                m.addAction("+ Auftrag für diesen Kunden", lambda: self.new_for(c["id"], "job"))
+                m.addAction("+ Angebot", lambda: self.new_for(c["id"], "Angebot"))
+                m.addAction("+ Rechnung", lambda: self.new_for(c["id"], "Rechnung"))
+            if c and c["email"]:
+                m.addAction("✉ E-Mail schreiben", lambda: QDesktopServices.openUrl(QUrl(f"mailto:{c['email']}")))
+            m.addSeparator()
+        m.addAction(f"Löschen ({len(ids)}) …" if len(ids) > 1 else "Löschen …", self.delete)
+
+    def new_for(self, cid, what):
+        db = self.main.db
+        if what == "job":
+            from .jobs import JobDialog
+            dlg = JobDialog(self.main, None, self)
+            i = dlg.kunde.findData(cid)
+            if i >= 0:
+                dlg.kunde.setCurrentIndex(i)
+            dlg.exec()
+        else:
+            D.DocumentDialog(db, what, None, self, preset={"contact_id": cid}).exec()
+        self.main.changed()
 
     def edit(self, *_):
         cid = selected_id(self.table)
@@ -2357,9 +2517,6 @@ class TripsTab(QWidget):
                                             "Pro Fahrt: Datum, Strecke, Zweck und Kilometer.", "#0891b2"))
         bar = QHBoxLayout()
         bar.addWidget(button("+ Neue Fahrt", self.new, "primaryCyan"))
-        bar.addWidget(button("Bearbeiten", self.edit))
-        bar.addWidget(button("Duplizieren", self.duplicate))
-        bar.addWidget(button("Löschen", self.delete, "danger"))
         bar.addStretch()
         self.search = QLineEdit()
         self.search.setPlaceholderText("🔍  Suchen (Zweck, Ort) …")
@@ -2376,6 +2533,7 @@ class TripsTab(QWidget):
         self.table.doubleClicked.connect(self.double)
         from .dnd import enable_row_drag
         enable_row_drag(self.table, "trip")
+        row_menu(self.table, self.context)
         self.table.sortItems(0, Qt.DescendingOrder)
         lay.addWidget(self.table)
         self.sum = QLabel()
@@ -2423,6 +2581,27 @@ class TripsTab(QWidget):
     def new(self):
         if D.TripDialog(self.main.db, parent=self).exec():
             self.main.changed()
+
+    def context(self, m, ids):
+        db = self.main.db
+        if len(ids) == 1:
+            t = db.one("SELECT * FROM trips WHERE id=?", (ids[0],))
+            m.addAction("Bearbeiten", self.edit)
+            m.addAction("Duplizieren", self.duplicate)
+            if t and t["contact_id"]:
+                m.addAction("Kunde öffnen", lambda: self.main.open_item("contact", t["contact_id"], self))
+            if t and t["job_id"]:
+                m.addAction("Auftrag öffnen", lambda: self.main.open_item("job", t["job_id"], self))
+            m.addSeparator()
+        pm = m.addMenu("👓 Privat")
+        pm.addAction("Als privat markieren", lambda: self._priv(ids, 1))
+        pm.addAction("Als betrieblich markieren", lambda: self._priv(ids, 0))
+        m.addAction(f"Löschen ({len(ids)})" if len(ids) > 1 else "Löschen", self.delete)
+
+    def _priv(self, ids, v):
+        for i in ids:
+            self.main.db.run("UPDATE trips SET privat=? WHERE id=?", (v, i))
+        self.main.changed()
 
     def double(self, idx):
         it = self.table.item(idx.row(), idx.column())
@@ -2714,7 +2893,7 @@ class SettingsTab(QWidget):
         g2v = QVBoxLayout(g2)
         f2 = QFormLayout()
         g2v.addWidget(hint("Texte, Logo, Farbe und Zahlungsziel der Rechnungen stellst du in den Vorlagen ein: "
-                           "Rechnungen → „🎨 Vorlagen …“ (mit Live-Vorschau)."))
+                           "Angebote & Rechnungen → Reiter „Vorlagen“ (mit Live-Vorschau)."))
         self.re_start, self.an_start = QSpinBox(), QSpinBox()
         for sb in (self.re_start, self.an_start):
             sb.setRange(1, 999999)
@@ -2958,9 +3137,8 @@ class SettingsTab(QWidget):
         pl.addWidget(g1)
         g2 = QGroupBox("Umstieg von sevdesk")
         f2 = QHBoxLayout(g2)
-        f2.addWidget(hint("Kontakte, Rechnungen (mit PDF), Einnahmen, Ausgaben und Belege aus dem sevdesk-Export "
-                          "übernehmen (DATEV „Buchungsstapel und Belegbilder“ als ZIP). Doppelte werden erkannt."), 1)
-        f2.addWidget(button("sevdesk-Daten importieren …", self.import_sevdesk))
+        f2.addWidget(hint("Kontoumsätze, Rechnungs-PDFs, Excel-Tabellen und den sevdesk-Export (DATEV-ZIP) übernimmst "
+                          "du über „Importieren …“ unten links – oder Datei einfach ins Fenster ziehen."), 1)
         pl.addWidget(g2)
         pl.addStretch()
         self.tabs.addTab(pg, "Sicherung && Import")
