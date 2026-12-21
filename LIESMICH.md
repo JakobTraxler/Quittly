@@ -22,6 +22,41 @@ Mahnungen, Equipment (AfA), Fahrtenbuch, Jahresabschluss.
 Gleicher Programmcode. Auf einem Mac Python 3.13 (python.org) installieren und im Terminal `bash build_mac.sh`
 ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffnen“ (nicht signiert).
 
+## Neu in Version 0.16.1
+
+**Aufgeräumt: klarer Aufbau, neue Kalkulation, Fehler behoben**
+
+### Aussehen & Bedienung
+- Menü nach Arbeitsablauf: Arbeit (Übersicht, Aufträge, Angebote & Rechnungen, Kontakte), Geld (Buchungen, Fahrtenbuch, Equipment), Preise (Kalkulation & Produkte), Ablage (Dokumente)
+- Jeder Bereich gleich aufgebaut: ein Knopf „+ Neu“, daneben Filter und Suche – alle anderen Aktionen im Rechtsklick (bei mehreren markierten Zeilen nur das, was für mehrere geht)
+- Import-Knöpfe in den Bereichen entfernt – importiert wird über „Importieren …“ unten links (oder Datei ins Fenster ziehen)
+- Neues Datumsfeld überall: frei tippen (3.5. · 030525 · 3.5.25), h = heute, g = gestern, ↑/↓ = ±1 Tag, Kalender-Knopf; Ungültiges wird rot markiert statt still verworfen
+
+### Rechnungen & Angebote
+- Bereich „Angebote & Rechnungen“ mit Unterreitern Übersicht und Vorlagen (Vorlagen-Editor direkt eingebaut)
+- Rechtsklick: Öffnen, PDF, E-Mail, Angebot → Rechnung, als bezahlt markieren, Mahnung, Korrigieren, Duplizieren, als wiederkehrende Rechnung einrichten, Status setzen, Löschen
+
+### Buchungen & Bank
+- „Zahlungen abgleichen“ und „Wiederkehrend“ sind jetzt im Rechtsklick; passende Rechnungen stehen als 💡-Vorschlag direkt in der Zeile
+- Rechtsklick: Kategorie setzen, privat/betrieblich, Regel erstellen, Belege, Auftrag/Kontakt öffnen – auch für mehrere Buchungen
+
+### Neu: Kalkulation & Produkte
+- Grunddaten: Stundensätze pro Tätigkeit, Equipment-Abnutzung pro Einsatz (Werte aus dem Equipment), Fixkosten pro Jahr (Vorschlag aus den Buchungen), Aufschlag, Mindest-Stundensatz
+- Kalkulation aus Bausteinen: Leistungen, Equipment anhaken, Material, Fahrt – mit Selbstkosten, Preis und effektivem Stundenlohn
+- Aus einer Kalkulation direkt ein Produkt, ein Angebot oder eine Rechnung machen (pauschal, vereinfacht oder detailliert)
+
+### Aufträge
+- Der Kalkulations-Reiter im Auftrag ist weg – Kalkulieren geht jetzt zentral unter Kalkulation & Produkte
+- Timer: Tätigkeit wählbar (optional) – die Zeit wird mit dem Stundensatz aus den Grunddaten bewertet („Wert der Arbeit“); offene Stunden kommen mit dem richtigen Satz auf die Rechnung
+- Branchen-Felder stehen jetzt bei „Ablauf & Wünsche“ statt in einem eigenen Reiter
+- Rechtsklick in der Auftragsliste: + Angebot, + Rechnung, Ordner, Kunde, Status setzen, Löschen
+
+### Fehler behoben
+- Timer: „Pause“ setzt die Anzeige nicht mehr auf 0 zurück
+- Kein Fehler „Cannot operate on a closed database“ mehr beim Schließen
+- Datum ließ sich manchmal nicht verstellen (Tastatur/Kalender reagierten nicht)
+- Mail-Leiste: Microsoft-/Outlook-Anmeldung („contextID … matching cookie“) – Anmelde-Fenster öffnen jetzt im selben Profil; neu: „Anmeldung zurücksetzen“
+
 ## Neu in Version 0.16
 
 **Mehr Freiheit, Kalkulation, Zeiterfassung und Privatmodus**

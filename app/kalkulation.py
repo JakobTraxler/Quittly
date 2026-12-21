@@ -1,82 +1,192 @@
-"""Preiskalkulation: Stundensatz-Rechner, Kalkulations-Vorlagen und Kalkulation pro Auftrag.
-Übernahme ins Angebot / in die Rechnung als Pauschale, vereinfacht (nach Art) oder detailliert –
-interne Posten (z. B. Versicherung, Abnutzung) erscheinen nie beim Kunden, ihr Betrag wird anteilig eingerechnet."""
+"""Kalkulation & Produkte (ab 0.16.1).
+
+Grunddaten (einmal eintragen):
+  - Stundensätze pro Tätigkeit (Shooting, Bildbearbeitung …) – auch für den Timer im Auftrag
+  - Equipment: Wert (Vorschlag aus dem Equipment-Bereich), Nutzungsdauer, Einsätze pro Jahr → Abnutzung pro Einsatz
+  - Fixkosten pro Jahr (Vorschlag aus den Buchungen) und Aufträge pro Jahr → Fixkosten-Anteil pro Auftrag
+  - Standard-Aufschlag, km-Satz für Kunden; Mindest-Stundensatz als Info
+
+Eine Kalkulation besteht aus Bausteinen: Leistungen (Tätigkeit × Stunden), Equipment (anhaken), Fahrt, Material.
+Ergebnis: Selbstkosten, Preis für den Kunden, effektiver Stundenlohn. Daraus: Produkt, Angebot oder Rechnung.
+Equipment-Abnutzung und Fixkosten sind interne Posten – sie werden bei der Übernahme anteilig eingerechnet und
+erscheinen nie als eigene Zeile beim Kunden."""
 import json
 from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget,
-                               QListWidgetItem, QMenu, QMessageBox, QPushButton, QSplitter, QTableWidget,
+                               QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QTableWidget,
                                QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from .core import eur
 
-ARTEN = ["Zeit", "Material", "Fahrt", "Miete", "Sonstiges"]
-EINHEIT = {"Zeit": "Std", "Material": "Stk", "Fahrt": "km", "Miete": "Pauschal", "Sonstiges": "Pauschal"}
-ART_TEXT = {"Zeit": "Arbeitszeit", "Material": "Material", "Fahrt": "Fahrtkosten", "Miete": "Miete / Leihgebühr",
-            "Sonstiges": "Sonstiges"}
+STANDARD_TAETIGKEITEN = [("Shooting", 90.0), ("Bildbearbeitung", 60.0), ("Vorbereitung & Besprechung", 60.0),
+                         ("Fahrtzeit", 30.0)]
 
 
-def _num(txt):
+def _f(v, d=0.0):
     try:
-        return float(str(txt).replace("€", "").replace(".", "").replace(",", ".").strip() or 0) \
-            if "," in str(txt) else float(str(txt).replace("€", "").strip() or 0)
+        return float(v)
+    except (TypeError, ValueError):
+        return d
+
+
+# ---------------------------------------------------------------- Grunddaten
+def grund(db):
+    try:
+        g = json.loads(db.setting("kalk_grund") or "{}")
     except ValueError:
-        return 0.0
+        g = {}
+    if not g.get("taetigkeiten"):
+        old = _f(db.setting("stundensatz", "0"))
+        g["taetigkeiten"] = [{"name": n, "satz": old or s} for n, s in STANDARD_TAETIGKEITEN]
+    g.setdefault("equipment", {})
+    g.setdefault("einsaetze_jahr", 40)
+    g.setdefault("fixkosten_jahr", 0)
+    g.setdefault("auftraege_jahr", 40)
+    g.setdefault("aufschlag", 0)
+    return g
+
+
+def save_grund(db, g):
+    db.set_setting("kalk_grund", json.dumps(g, ensure_ascii=False))
+    if g.get("taetigkeiten"):          # erster Satz = Standard-Stundensatz (z. B. für Timer ohne Tätigkeit)
+        db.set_setting("stundensatz", f"{_f(g['taetigkeiten'][0]['satz']):.2f}")
+
+
+def rates(db):
+    """{Tätigkeit: Stundensatz}"""
+    return {t["name"]: _f(t["satz"]) for t in grund(db)["taetigkeiten"] if t.get("name")}
+
+
+def stundensatz(db):
+    return _f(db.setting("stundensatz", "0"))
+
+
+def equipment_list(db, g=None):
+    """Aktives Equipment mit Abnutzung pro Einsatz."""
+    g = g or grund(db)
+    out = []
+    for e in db.equipment():
+        if e["ausgeschieden_am"]:
+            continue
+        ov = g["equipment"].get(str(e["id"]), {})
+        jahre = _f(ov.get("jahre"), e["nutzungsdauer"] or 5) or 5
+        eins = _f(ov.get("einsaetze"), g["einsaetze_jahr"]) or 1
+        wert = _f(e["preis"])
+        out.append(dict(id=e["id"], name=e["name"], wert=wert, jahre=jahre, einsaetze=eins,
+                        pro_einsatz=round(wert / jahre / eins, 2) if wert else 0.0))
+    return out
+
+
+def mindest_satz(db, g=None):
+    """Mindest-Stundensatz = (Wunschgewinn + Fixkosten + Abnutzung pro Jahr) ÷ verrechenbare Stunden."""
+    g = g or grund(db)
+    abn = sum(e["wert"] / e["jahre"] for e in equipment_list(db, g) if e["wert"])
+    std = _f(g.get("stunden_jahr"), 800) or 800
+    return (_f(g.get("wunschgewinn"), 30000) + _f(g["fixkosten_jahr"]) + abn) / std
+
+
+def fix_anteil(g):
+    return round(_f(g["fixkosten_jahr"]) / max(_f(g["auftraege_jahr"]), 1), 2)
 
 
 # ---------------------------------------------------------------- Rechnen
-def totals(data):
-    lines = data.get("zeilen") or []
-    vis = sum(l["menge"] * l["preis"] for l in lines if not l.get("intern"))
-    intern = sum(l["menge"] * l["preis"] for l in lines if l.get("intern"))
-    zwischen = vis + intern
-    auf = zwischen * float(data.get("aufschlag") or 0) / 100
-    rab = (zwischen + auf) * float(data.get("rabatt") or 0) / 100
-    gesamt = round(zwischen + auf - rab, 2)
-    std = sum(l["menge"] for l in lines if l.get("art") == "Zeit")
-    sach = sum(l["menge"] * l["preis"] for l in lines if l.get("art") != "Zeit")
-    return {"sichtbar": vis, "intern": intern, "zwischen": zwischen, "aufschlag": auf, "rabatt": rab,
-            "gesamt": gesamt, "stunden": std, "sachkosten": sach,
-            "stundenlohn": (gesamt - sach) / std if std else None}
+def empty():
+    return {"v": 2, "leistungen": [], "equipment": [], "fahrt_km": 0, "material": [], "fixkosten": True,
+            "aufschlag": None, "rabatt": 0}
 
 
-def calc_to_items(data, mode="vereinfacht", title=""):
-    """Positionen für Angebot/Rechnung. Interne Posten, Aufschlag und Rabatt werden anteilig verteilt,
-    sodass die Summe immer dem Gesamtpreis der Kalkulation entspricht."""
-    t = totals(data)
-    lines = [l for l in (data.get("zeilen") or []) if not l.get("intern") and l["menge"] * l["preis"]]
-    if mode == "pauschal" or not lines or t["sichtbar"] <= 0:
-        inkl = ", ".join(l["text"] for l in lines if l.get("text"))[:180]
+def upgrade(d):
+    """Kalkulationen aus 0.16.0 (Zeilen-Format) übernehmen."""
+    d = dict(d or {})
+    if d.get("v") == 2:
+        return d
+    n = empty()
+    for l in d.get("zeilen") or []:
+        if l.get("art") == "Zeit" and not l.get("intern"):
+            n["leistungen"].append({"taetigkeit": l.get("text") or "Arbeitszeit", "stunden": _f(l.get("menge")),
+                                    "satz": _f(l.get("preis"))})
+        elif l.get("art") == "Fahrt" and not l.get("intern"):
+            n["fahrt_km"] += _f(l.get("menge"))
+        else:
+            n["material"].append({"text": l.get("text") or "", "betrag": _f(l.get("menge")) * _f(l.get("preis")),
+                                  "intern": bool(l.get("intern"))})
+    if d.get("zeilen") is not None:
+        n["aufschlag"] = _f(d.get("aufschlag"))
+        n["rabatt"] = _f(d.get("rabatt"))
+        n["fixkosten"] = False
+    return n
+
+
+def totals(db, d, g=None):
+    g = g or grund(db)
+    eq = {e["id"]: e for e in equipment_list(db, g)}
+    arbeit = sum(_f(l["stunden"]) * _f(l["satz"]) for l in d["leistungen"])
+    stunden = sum(_f(l["stunden"]) for l in d["leistungen"])
+    km_satz = _f(db.setting("km_satz_kunde", "0.50"), 0.5)
+    fahrt = _f(d.get("fahrt_km")) * km_satz
+    mat = sum(_f(m["betrag"]) for m in d["material"] if not m.get("intern"))
+    mat_int = sum(_f(m["betrag"]) for m in d["material"] if m.get("intern"))
+    abn = sum(eq[i]["pro_einsatz"] for i in d["equipment"] if i in eq)
+    fix = fix_anteil(g) if d.get("fixkosten") else 0.0
+    basis = arbeit + fahrt + mat + mat_int + abn + fix
+    auf_p = _f(d.get("aufschlag") if d.get("aufschlag") is not None else g["aufschlag"])
+    auf = basis * auf_p / 100
+    rab = (basis + auf) * _f(d.get("rabatt")) / 100
+    gesamt = round(basis + auf - rab, 2)
+    kosten = fahrt + mat + mat_int + abn + fix
+    return dict(arbeit=arbeit, stunden=stunden, fahrt=fahrt, km_satz=km_satz, material=mat, material_intern=mat_int,
+                abnutzung=abn, fix=fix, basis=basis, aufschlag=auf, aufschlag_p=auf_p, rabatt=rab, gesamt=gesamt,
+                selbstkosten=round(kosten, 2), stundenlohn=(gesamt - kosten) / stunden if stunden else None)
+
+
+def to_items(db, d, mode="vereinfacht", title=""):
+    """Positionen für Angebot/Rechnung. Interne Kosten (Abnutzung, Fixkosten, interne Materialien), Aufschlag und
+    Rabatt werden anteilig auf die sichtbaren Positionen verteilt – die Summe ist immer der Kalkulationspreis."""
+    t = totals(db, d)
+    vis = []
+    for l in d["leistungen"]:
+        if _f(l["stunden"]) * _f(l["satz"]):
+            vis.append(dict(beschreibung=l["taetigkeit"], details="", menge=_f(l["stunden"]), einheit="Std",
+                            preis=_f(l["satz"]), art="Leistung"))
+    if t["fahrt"]:
+        vis.append(dict(beschreibung="Fahrtkosten", details=f"{_f(d['fahrt_km']):g} km", menge=_f(d["fahrt_km"]),
+                        einheit="km", preis=t["km_satz"], art="Fahrt"))
+    for m in d["material"]:
+        if not m.get("intern") and _f(m["betrag"]):
+            vis.append(dict(beschreibung=m["text"] or "Material", details="", menge=1, einheit="Pauschal",
+                            preis=_f(m["betrag"]), art="Material"))
+    s_vis = sum(i["menge"] * i["preis"] for i in vis)
+    if mode == "pauschal" or not vis or s_vis <= 0:
+        inkl = ", ".join(i["beschreibung"] for i in vis)[:180]
         return [dict(beschreibung=title or "Pauschalpreis", details=f"inkl. {inkl}" if inkl else "", menge=1,
                      einheit="Pauschal", preis=t["gesamt"])]
-    f = t["gesamt"] / t["sichtbar"]
+    f = t["gesamt"] / s_vis
     out = []
     if mode == "vereinfacht":
         groups = {}
-        for l in lines:
-            g = groups.setdefault(l.get("art") or "Sonstiges", [0.0, []])
-            g[0] += l["menge"] * l["preis"]
-            if l.get("text"):
-                g[1].append(l["text"])
-        for art in ARTEN:
+        for i in vis:
+            g = groups.setdefault(i["art"], [0.0, []])
+            g[0] += i["menge"] * i["preis"]
+            g[1].append(i["beschreibung"])
+        names = {"Leistung": "Leistungen", "Fahrt": "Fahrtkosten", "Material": "Material"}
+        for art in ("Leistung", "Fahrt", "Material"):
             if art in groups:
                 s, texts = groups[art]
-                out.append(dict(beschreibung=ART_TEXT.get(art, art), details=", ".join(texts)[:160], menge=1,
+                out.append(dict(beschreibung=title if art == "Leistung" and title else names[art],
+                                details=", ".join(texts)[:160] if art != "Fahrt" else "", menge=1,
                                 einheit="Pauschal", preis=round(s * f, 2)))
     else:
-        for l in lines:
-            out.append(dict(beschreibung=l.get("text") or ART_TEXT.get(l.get("art"), ""), details="",
-                            menge=l["menge"], einheit=l.get("einheit") or "Pauschal",
-                            preis=round(l["preis"] * f, 2)))
+        for i in vis:
+            out.append(dict(beschreibung=i["beschreibung"], details=i["details"], menge=i["menge"],
+                            einheit=i["einheit"], preis=round(i["preis"] * f, 2)))
     diff = round(t["gesamt"] - sum(i["menge"] * i["preis"] for i in out), 2)
-    if abs(diff) >= 0.01:            # Rundungsrest auf die erste Pauschal-Position (oder als eigene Zeile)
+    if abs(diff) >= 0.01:
         p = next((i for i in out if i["menge"] == 1), None)
         if p:
             p["preis"] = round(p["preis"] + diff, 2)
-        elif abs(diff) >= 1:          # nur bei größerem Rest eine eigene Zeile – Cent-Rundungen bleiben weg
-            out.append(dict(beschreibung="Ausgleich", details="", menge=1, einheit="Pauschal", preis=diff))
     return out
 
 
@@ -85,12 +195,12 @@ def load(db, cid):
     r = db.one("SELECT * FROM calculations WHERE id=?", (cid,))
     if not r:
         return None
-    d = json.loads(r["daten"] or "{}")
+    d = upgrade(json.loads(r["daten"] or "{}"))
     d["_id"], d["_name"] = r["id"], r["name"]
     return d
 
 
-def save(db, data, cid=None, name="", job_id=None, vorlage=0):
+def save(db, data, cid=None, name="", job_id=None, vorlage=1):
     clean = {k: v for k, v in data.items() if not k.startswith("_")}
     now = datetime.now().isoformat(timespec="seconds")
     if cid:
@@ -105,351 +215,577 @@ def templates(db):
     return db.q("SELECT * FROM calculations WHERE vorlage=1 ORDER BY name")
 
 
-def job_calc(db, jid):
-    r = db.one("SELECT id FROM calculations WHERE job_id=? AND vorlage=0 ORDER BY id DESC LIMIT 1", (jid,))
-    return load(db, r["id"]) if r else None
+# ---------------------------------------------------------------- kleine Helfer
+def _money(v=0.0, maxv=1e7, suffix=" €"):
+    s = QDoubleSpinBox()
+    s.setRange(0, maxv)
+    s.setDecimals(2)
+    s.setSuffix(suffix)
+    s.setGroupSeparatorShown(True)
+    s.setValue(_f(v))
+    s.setMaximumWidth(150)
+    return s
 
 
-def stundensatz(db):
-    return float(db.setting("stundensatz", "0") or 0)
+def _hint(text):
+    h = QLabel(text)
+    h.setObjectName("hint")
+    h.setWordWrap(True)
+    return h
 
 
-# ---------------------------------------------------------------- Editor
-class CalcEditor(QWidget):
-    changed = Signal()
-    COLS = ["Art", "Beschreibung", "Menge", "Einheit", "Preis / Einheit", "Summe", "intern"]
+def _table(cols, stretch=0):
+    t = QTableWidget(0, len(cols))
+    t.setHorizontalHeaderLabels(cols)
+    t.verticalHeader().setVisible(False)
+    t.verticalHeader().setDefaultSectionSize(36)
+    t.setSelectionBehavior(QAbstractItemView.SelectRows)
+    t.horizontalHeader().setSectionResizeMode(stretch, QHeaderView.Stretch)
+    return t
 
-    def __init__(self, db, parent=None):
-        super().__init__(parent)
-        self.db = db
-        self._loading = False
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        self.table = QTableWidget(0, len(self.COLS))
-        self.table.setHorizontalHeaderLabels(self.COLS)
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        h = self.table.horizontalHeader()
-        h.setSectionResizeMode(1, QHeaderView.Stretch)
-        for c, w in ((0, 135), (2, 80), (3, 128), (4, 115), (5, 110), (6, 56)):
-            self.table.setColumnWidth(c, w)
-        self.table.verticalHeader().setDefaultSectionSize(38)
-        self.table.itemChanged.connect(self._item_changed)
-        lay.addWidget(self.table, 1)
-        bar = QHBoxLayout()
-        add = QToolButton()
-        add.setText("+ Zeile ▾")
-        add.setPopupMode(QToolButton.InstantPopup)
-        m = QMenu(add)
-        for art in ARTEN:
-            m.addAction(ART_TEXT[art], lambda a=art: self.add_line(art=a))
-        m.addSeparator()
-        m.addAction("Interner Posten (Kunde sieht ihn nie)", lambda: self.add_line(art="Sonstiges", intern=True))
-        m.addAction("Aus Produkten …", self.add_product)
-        add.setMenu(m)
-        bar.addWidget(add)
-        rm = QPushButton("Entfernen")
-        rm.clicked.connect(self.remove_line)
-        bar.addWidget(rm)
-        bar.addStretch()
-        bar.addWidget(QLabel("Aufschlag"))
+
+def _num(it):
+    if it is None:
+        return 0.0
+    t = it.text().replace("€", "").replace(" ", "").strip()
+    if "," in t:
+        t = t.replace(".", "").replace(",", ".")
+    return _f(t)
+
+
+# ---------------------------------------------------------------- Reiter „Grunddaten“
+class GrunddatenPage(QScrollArea):
+    def __init__(self, main, on_change=None):
+        super().__init__()
+        self.main, self.db, self.on_change = main, main.db, on_change
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        inner = QWidget()
+        self.setWidget(inner)
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(0, 8, 8, 8)
+        self.g = grund(self.db)
+        self._loading = True
+
+        gb = QGroupBox("1 · Stundensätze pro Tätigkeit")
+        gl = QVBoxLayout(gb)
+        gl.addWidget(_hint("Was eine Stunde je Tätigkeit kostet. Wird in Kalkulationen vorgeschlagen und vom Timer im "
+                           "Auftrag verwendet (Wert der Arbeit). Der erste Eintrag ist der Standard-Satz."))
+        self.rt = _table(["Tätigkeit", "Stundensatz (€)"])
+        self.rt.setColumnWidth(1, 150)
+        self.rt.setMaximumHeight(220)
+        gl.addWidget(self.rt)
+        rb = QHBoxLayout()
+        for text, fn in (("+ Tätigkeit", self.add_rate), ("Entfernen", self.del_rate)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            rb.addWidget(b)
+        rb.addStretch()
+        gl.addLayout(rb)
+        lay.addWidget(gb)
+
+        gb = QGroupBox("2 · Equipment – Abnutzung pro Einsatz")
+        gl = QVBoxLayout(gb)
+        gl.addWidget(_hint("Werte kommen aus dem Bereich Equipment. Abnutzung pro Einsatz = Wert ÷ Nutzungsdauer ÷ "
+                           "Einsätze pro Jahr. Nutzungsdauer und Einsätze kannst du je Gerät anpassen. In der "
+                           "Kalkulation hakst du an, was du mitnimmst."))
+        er = QHBoxLayout()
+        er.addWidget(QLabel("Einsätze pro Jahr (Standard):"))
+        self.eins = QDoubleSpinBox()
+        self.eins.setRange(1, 1000)
+        self.eins.setDecimals(0)
+        self.eins.setValue(_f(self.g["einsaetze_jahr"], 40))
+        self.eins.setMaximumWidth(100)
+        self.eins.valueChanged.connect(self.save)
+        er.addWidget(self.eins)
+        er.addStretch()
+        gl.addLayout(er)
+        self.et = _table(["Gerät", "Wert", "Nutzungsdauer (Jahre)", "Einsätze / Jahr", "Abnutzung pro Einsatz"])
+        for c, w in ((1, 110), (2, 160), (3, 120), (4, 160)):
+            self.et.setColumnWidth(c, w)
+        self.et.setMinimumHeight(180)
+        gl.addWidget(self.et)
+        lay.addWidget(gb)
+
+        gb = QGroupBox("3 · Fixkosten")
+        f = QFormLayout(gb)
+        self.fix = _money(self.g["fixkosten_jahr"])
+        self.fix.valueChanged.connect(self.save)
+        fr = QHBoxLayout()
+        fr.addWidget(self.fix)
+        sug = self._fix_suggestion()
+        if sug:
+            b = QPushButton(f"Vorschlag aus den Buchungen {datetime.now().year - 1}: {eur(sug)}")
+            b.clicked.connect(lambda: self.fix.setValue(sug))
+            fr.addWidget(b)
+        fr.addStretch()
+        f.addRow("Fixkosten pro Jahr", fr)
+        f.addRow("", _hint("Versicherung, Software, Website, SVS … – alles, was unabhängig von einzelnen Aufträgen "
+                           "anfällt (ohne Equipment-Käufe, die stecken in der Abnutzung)."))
+        self.auftr = QDoubleSpinBox()
+        self.auftr.setRange(1, 2000)
+        self.auftr.setDecimals(0)
+        self.auftr.setValue(_f(self.g["auftraege_jahr"], 40))
+        self.auftr.setMaximumWidth(100)
+        self.auftr.valueChanged.connect(self.save)
+        ar = QHBoxLayout()
+        ar.addWidget(self.auftr)
+        n = self._jobs_last_year()
+        if n:
+            b = QPushButton(f"Vorschlag: {n} (Aufträge {datetime.now().year - 1})")
+            b.clicked.connect(lambda: self.auftr.setValue(n))
+            ar.addWidget(b)
+        ar.addStretch()
+        f.addRow("Aufträge pro Jahr", ar)
+        self.fix_lbl = QLabel()
+        f.addRow("Fixkosten-Anteil pro Auftrag", self.fix_lbl)
+        lay.addWidget(gb)
+
+        gb = QGroupBox("4 · Preis")
+        f = QFormLayout(gb)
         self.auf = QDoubleSpinBox()
-        self.auf.setRange(-100, 500)
+        self.auf.setRange(-50, 300)
         self.auf.setSuffix(" %")
-        self.auf.setDecimals(1)
-        bar.addWidget(self.auf)
-        bar.addWidget(QLabel("Rabatt"))
-        self.rab = QDoubleSpinBox()
-        self.rab.setRange(0, 100)
-        self.rab.setSuffix(" %")
-        self.rab.setDecimals(1)
-        bar.addWidget(self.rab)
-        for w in (self.auf, self.rab):
-            w.valueChanged.connect(self.update_sum)
-        lay.addLayout(bar)
-        self.sum = QLabel()
-        self.sum.setObjectName("infoCard")
-        self.sum.setWordWrap(True)
-        self.sum.setMargin(10)
-        self.sum.setTextFormat(Qt.RichText)
-        lay.addWidget(self.sum)
-
-    # ------------------------------------------------------------ Daten
-    def set_data(self, data):
-        self._loading = True
-        self.table.setRowCount(0)
-        for l in (data or {}).get("zeilen") or []:
-            self.add_line(**l, _emit=False)
-        self.auf.setValue(float((data or {}).get("aufschlag") or 0))
-        self.rab.setValue(float((data or {}).get("rabatt") or 0))
+        self.auf.setValue(_f(self.g["aufschlag"]))
+        self.auf.setMaximumWidth(120)
+        self.auf.valueChanged.connect(self.save)
+        f.addRow("Standard-Aufschlag (Gewinn/Risiko)", self.auf)
+        self.km = _money(_f(self.db.setting("km_satz_kunde", "0.50"), 0.5), 10, " € / km")
+        self.km.valueChanged.connect(lambda v: (self.db.set_setting("km_satz_kunde", f"{v:.2f}"), self.changed()))
+        f.addRow("km-Satz für Kunden", self.km)
+        self.gewinn = _money(_f(self.g.get("wunschgewinn"), 30000))
+        self.gewinn.valueChanged.connect(self.save)
+        f.addRow("Gewünschter Gewinn pro Jahr", self.gewinn)
+        self.std_w = QDoubleSpinBox()
+        self.std_w.setRange(1, 3000)
+        self.std_w.setDecimals(0)
+        self.std_w.setSuffix(" Std")
+        self.std_w.setValue(_f(self.g.get("stunden_jahr"), 800))
+        self.std_w.setMaximumWidth(140)
+        self.std_w.valueChanged.connect(self.save)
+        f.addRow("Verrechenbare Stunden pro Jahr", self.std_w)
+        self.min_lbl = QLabel()
+        self.min_lbl.setWordWrap(True)
+        self.min_lbl.setTextFormat(Qt.RichText)
+        f.addRow("→ Mindest-Stundensatz", self.min_lbl)
+        lay.addWidget(gb)
+        lay.addStretch()
+        self.rt.itemChanged.connect(lambda *_: self.save())
+        self.et.itemChanged.connect(lambda *_: self.save())
+        self.fill()
         self._loading = False
-        self.update_sum()
+        self.update_labels()
 
-    def data(self):
-        out = []
-        for r in range(self.table.rowCount()):
-            cb = self.table.cellWidget(r, 0)
-            unit = self.table.cellWidget(r, 3)
-            chk = self.table.cellWidget(r, 6)
-            out.append(dict(art=cb.currentText() if cb else "Sonstiges",
-                            text=(self.table.item(r, 1).text() if self.table.item(r, 1) else "").strip(),
-                            menge=_num(self.table.item(r, 2).text() if self.table.item(r, 2) else 0),
-                            einheit=unit.currentText() if unit else "Pauschal",
-                            preis=_num(self.table.item(r, 4).text() if self.table.item(r, 4) else 0),
-                            intern=bool(chk.findChild(QCheckBox).isChecked()) if chk else False))
-        return {"zeilen": out, "aufschlag": self.auf.value(), "rabatt": self.rab.value()}
-
-    def add_line(self, art="Zeit", text="", menge=None, einheit=None, preis=None, intern=False, _emit=True, **_):
-        self._loading, was = True, self._loading
-        r = self.table.rowCount()
-        self.table.insertRow(r)
-        cb = QComboBox()
-        cb.addItems(ARTEN)
-        cb.setCurrentText(art)
-        self.table.setCellWidget(r, 0, cb)
-        if menge is None:
-            menge = 1.0
-        if preis is None:
-            preis = stundensatz(self.db) if art == "Zeit" else (
-                float(self.db.setting("km_satz_kunde", "0.50") or 0.5) if art == "Fahrt" else 0.0)
-        self.table.setItem(r, 1, QTableWidgetItem(text or ""))
-        self.table.setItem(r, 2, QTableWidgetItem(eur(menge, False)))
-        unit = QComboBox()
-        units = ["Std", "Stk", "km", "Pauschal", "Tag", "m", "m²", "Set"]
-        e = einheit or EINHEIT.get(art, "Pauschal")
-        if e not in units:
-            units.append(e)
-        unit.addItems(units)
-        unit.setCurrentText(e)
-        self.table.setCellWidget(r, 3, unit)
-        self.table.setItem(r, 4, QTableWidgetItem(eur(preis, False)))
-        s = QTableWidgetItem("")
-        s.setFlags(Qt.ItemIsEnabled)
-        s.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.table.setItem(r, 5, s)
-        w = QWidget()
-        hl = QHBoxLayout(w)
-        hl.setContentsMargins(14, 0, 0, 0)
-        chk = QCheckBox()
-        chk.setChecked(bool(intern))
-        chk.setToolTip("Interner Posten: nur für deine Rechnung, erscheint nie beim Kunden")
-        chk.toggled.connect(self.update_sum)
-        hl.addWidget(chk)
-        self.table.setCellWidget(r, 6, w)
-
-        def art_changed(a, row_w=cb):
-            row = next((i for i in range(self.table.rowCount()) if self.table.cellWidget(i, 0) is row_w), -1)
-            if row < 0:
-                return
-            u = self.table.cellWidget(row, 3)
-            u.setCurrentText(EINHEIT.get(a, "Pauschal"))
-            if a == "Zeit" and not _num(self.table.item(row, 4).text()):
-                self.table.item(row, 4).setText(eur(stundensatz(self.db), False))
-            self.update_sum()
-        cb.currentTextChanged.connect(art_changed)
-        self._loading = was
-        if _emit:
-            self.update_sum()
-            self.table.setCurrentCell(r, 1)
-
-    def add_product(self):
-        prods = self.db.products()
-        if not prods:
-            QMessageBox.information(self, "Produkte", "Noch keine Produkte angelegt.")
-            return
-        labels = [f"{p['name']} – {eur(p['preis'])}" for p in prods]
-        txt, ok = QInputDialog.getItem(self, "Aus Produkten", "Produkt:", labels, 0, False)
-        if ok:
-            p = prods[labels.index(txt)]
-            art = "Zeit" if p["einheit"] in ("Std", "Stunde", "Stunden") else "Sonstiges"
-            self.add_line(art=art, text=p["name"], menge=1, einheit=p["einheit"], preis=p["preis"])
-
-    def remove_line(self):
-        rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True) or \
-            ([self.table.currentRow()] if self.table.currentRow() >= 0 else [])
-        for r in rows:
-            self.table.removeRow(r)
-        self.update_sum()
-
-    def _item_changed(self, it):
-        if not self._loading and it.column() in (1, 2, 4):
-            self.update_sum()
-
-    def update_sum(self, *_):
-        if self._loading:
-            return
-        d = self.data()
-        self._loading = True
-        for r, l in enumerate(d["zeilen"]):
-            it = self.table.item(r, 5)
-            if it:
-                it.setText(eur(l["menge"] * l["preis"]))
-                it.setForeground(Qt.gray if l["intern"] else Qt.black)
-        self._loading = False
-        t = totals(d)
-        sl = t["stundenlohn"]
-        satz = stundensatz(self.db)
-        warn = ""
-        if sl is not None and satz and sl < satz - 0.5:
-            warn = (f"<br><span style='color:#b91c1c'>⚠ Dein Stundenlohn liegt hier unter deinem "
-                    f"Mindest-Stundensatz ({eur(satz)}).</span>")
-        self.sum.setText(
-            f"Sichtbare Posten {eur(t['sichtbar'])} · interne Posten {eur(t['intern'])}"
-            + (f" · Aufschlag {eur(t['aufschlag'])}" if t["aufschlag"] else "")
-            + (f" · Rabatt −{eur(t['rabatt'])}" if t["rabatt"] else "")
-            + f"<br><span style='font-size:16px'><b>Preis für den Kunden: {eur(t['gesamt'])}</b></span>"
-            + (f"  ·  {eur(t['stunden'], False).rstrip('0').rstrip(',')} Std · effektiver Stundenlohn "
-               f"<b>{eur(sl)}</b>" if sl is not None else "") + warn)
-        self.changed.emit()
-
-
-def transfer_menu(owner, get_data, on_pick, title_fn=lambda: ""):
-    """Menü „→ Angebot / Rechnung“: pauschal, vereinfacht, detailliert."""
-    m = QMenu(owner)
-    for mode, label in (("pauschal", "Pauschal (eine Position)"), ("vereinfacht", "Vereinfacht (nach Art)"),
-                        ("detailliert", "Detailliert (jede Zeile)")):
-        m.addAction(label, lambda mo=mode: on_pick(calc_to_items(get_data(), mo, title_fn()), mo))
-    return m
-
-
-# ---------------------------------------------------------------- Stundensatz-Rechner
-class StundensatzBox(QGroupBox):
-    FELDER = [("gewinn", "Gewünschter Gewinn pro Jahr", " €", 0, 1e7, 30000),
-              ("kosten", "Fixkosten pro Jahr (Versicherung, Software, Equipment …)", " €", 0, 1e7, 6000),
-              ("wochen", "Arbeitswochen pro Jahr", " Wochen", 1, 52, 44),
-              ("stunden", "Verrechenbare Stunden pro Woche", " Std", 1, 80, 20),
-              ("puffer", "Puffer (Akquise, Ausfälle)", " %", 0, 100, 15)]
-
-    def __init__(self, db, on_change=None):
-        super().__init__("Stundensatz-Rechner – was du mindestens verlangen solltest")
-        self.db, self.on_change = db, on_change
-        f = QFormLayout(self)
-        try:
-            saved = json.loads(db.setting("stundensatz_rechner") or "{}")
-        except ValueError:
-            saved = {}
-        self.w = {}
-        for key, label, suf, lo, hi, default in self.FELDER:
-            sp = QDoubleSpinBox()
-            sp.setRange(lo, hi)
-            sp.setDecimals(0)
-            sp.setSuffix(suf)
-            sp.setValue(float(saved.get(key, default)))
-            sp.setMaximumWidth(180)
-            sp.valueChanged.connect(self.calc)
-            f.addRow(label, sp)
-            self.w[key] = sp
-        last = self._last_year_costs()
-        if last:
-            b = QPushButton(f"Fixkosten aus dem Vorjahr übernehmen ({eur(last)})")
-            b.clicked.connect(lambda: self.w["kosten"].setValue(last))
-            f.addRow("", b)
-        self.res = QLabel()
-        self.res.setTextFormat(Qt.RichText)
-        self.res.setWordWrap(True)
-        f.addRow(self.res)
-        row = QHBoxLayout()
-        self.satz = QDoubleSpinBox()
-        self.satz.setRange(0, 10000)
-        self.satz.setDecimals(2)
-        self.satz.setSuffix(" € / Std")
-        self.satz.setValue(stundensatz(db))
-        self.satz.valueChanged.connect(self.save_rate)
-        take = QPushButton("Ergebnis übernehmen")
-        take.clicked.connect(lambda: self.satz.setValue(round(self._result, 0)))
-        row.addWidget(self.satz)
-        row.addWidget(take)
-        row.addStretch()
-        f.addRow("Dein Stundensatz", row)
-        hint = QLabel("Wird in Kalkulationen für Zeit-Posten vorgeschlagen und mit dem tatsächlichen Stundenlohn "
-                      "(Timer) verglichen. Rechnung ohne Steuer/Sozialversicherung – die kommen beim Gewinn noch weg.")
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        f.addRow(hint)
-        self._result = 0
-        self.calc()
-
-    def _last_year_costs(self):
+    def _fix_suggestion(self):
         try:
             y = datetime.now().year - 1
-            s = self.db.summary(y)
-            return round(s["ausgaben"], 0) if s["ausgaben"] else 0
+            rows = [b for b in self.db.bookings(year=y) if b["art"] == "A" and
+                    not self.db.is_equipment_category(b["kategorie_id"]) and
+                    not (b["kat_name"] or "").lower().startswith(("privat", "abschreibung"))]
+            return round(sum(self.db.steuerlich(b) for b in rows), 0)
         except Exception:  # noqa: BLE001
             return 0
 
-    def calc(self, *_):
-        v = {k: w.value() for k, w in self.w.items()}
-        self.db.set_setting("stundensatz_rechner", json.dumps(v))
-        std = v["wochen"] * v["stunden"] * (1 - v["puffer"] / 100)
-        self._result = (v["gewinn"] + v["kosten"]) / std if std > 0 else 0
-        self.res.setText(f"→ {std:.0f} verrechenbare Stunden im Jahr · Mindest-Stundensatz: "
-                         f"<b style='font-size:15px'>{eur(self._result)}</b>")
+    def _jobs_last_year(self):
+        try:
+            return len(self.db.jobs(datetime.now().year - 1))
+        except Exception:  # noqa: BLE001
+            return 0
 
-    def save_rate(self, *_):
-        self.db.set_setting("stundensatz", f"{self.satz.value():.2f}")
+    def fill(self):
+        self._loading = True
+        self.g = grund(self.db)
+        self.rt.setRowCount(0)
+        for t in self.g["taetigkeiten"]:
+            self._rate_row(t["name"], t["satz"])
+        self.et.setRowCount(0)
+        for e in equipment_list(self.db, self.g):
+            r = self.et.rowCount()
+            self.et.insertRow(r)
+            it = QTableWidgetItem(e["name"])
+            it.setData(Qt.UserRole, e["id"])
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.et.setItem(r, 0, it)
+            w = QTableWidgetItem(eur(e["wert"]))
+            w.setFlags(Qt.ItemIsEnabled)
+            self.et.setItem(r, 1, w)
+            self.et.setItem(r, 2, QTableWidgetItem(f"{e['jahre']:g}"))
+            self.et.setItem(r, 3, QTableWidgetItem(f"{e['einsaetze']:g}"))
+            p = QTableWidgetItem(eur(e["pro_einsatz"]))
+            p.setFlags(Qt.ItemIsEnabled)
+            self.et.setItem(r, 4, p)
+        if not self.et.rowCount():
+            self.et.insertRow(0)
+            it = QTableWidgetItem("Noch kein Equipment erfasst (Bereich Equipment)")
+            it.setFlags(Qt.ItemIsEnabled)
+            self.et.setItem(0, 0, it)
+        self._loading = False
+
+    def _rate_row(self, name="", satz=0.0):
+        r = self.rt.rowCount()
+        self.rt.insertRow(r)
+        self.rt.setItem(r, 0, QTableWidgetItem(name))
+        self.rt.setItem(r, 1, QTableWidgetItem(eur(_f(satz), False)))
+
+    def add_rate(self):
+        self._rate_row("Neue Tätigkeit", stundensatz(self.db) or 60)
+        self.save()
+        self.rt.editItem(self.rt.item(self.rt.rowCount() - 1, 0))
+
+    def del_rate(self):
+        r = self.rt.currentRow()
+        if r >= 0 and self.rt.rowCount() > 1:
+            self.rt.removeRow(r)
+            self.save()
+
+    def save(self, *_):
+        if self._loading:
+            return
+        g = self.g
+        g["taetigkeiten"] = []
+        for r in range(self.rt.rowCount()):
+            n = (self.rt.item(r, 0).text() if self.rt.item(r, 0) else "").strip()
+            if n:
+                g["taetigkeiten"].append({"name": n, "satz": _num(self.rt.item(r, 1))})
+        for r in range(self.et.rowCount()):
+            it = self.et.item(r, 0)
+            if it and it.data(Qt.UserRole):
+                g["equipment"][str(it.data(Qt.UserRole))] = {"jahre": _num(self.et.item(r, 2)) or 5,
+                                                             "einsaetze": _num(self.et.item(r, 3)) or 40}
+        g["einsaetze_jahr"] = self.eins.value()
+        g["fixkosten_jahr"] = self.fix.value()
+        g["auftraege_jahr"] = self.auftr.value()
+        g["aufschlag"] = self.auf.value()
+        g["wunschgewinn"] = self.gewinn.value()
+        g["stunden_jahr"] = self.std_w.value()
+        save_grund(self.db, g)
+        self._loading = True
+        for e in equipment_list(self.db, g):
+            for r in range(self.et.rowCount()):
+                it = self.et.item(r, 0)
+                if it and it.data(Qt.UserRole) == e["id"] and self.et.item(r, 4):
+                    self.et.item(r, 4).setText(eur(e["pro_einsatz"]))
+        self._loading = False
+        self.update_labels()
+        self.changed()
+
+    def changed(self):
         if self.on_change:
             self.on_change()
 
+    def update_labels(self):
+        self.fix_lbl.setText(f"<b>{eur(fix_anteil(self.g))}</b>")
+        abn_year = sum(e["wert"] / e["jahre"] for e in equipment_list(self.db, self.g) if e["wert"])
+        need = self.gewinn.value() + self.fix.value() + abn_year
+        rate = need / self.std_w.value() if self.std_w.value() else 0
+        self.min_lbl.setText(f"<b style='font-size:15px'>{eur(rate)}</b> pro Stunde &nbsp;"
+                             f"<span style='color:#6b7280'>= (Gewinn + Fixkosten + Abnutzung {eur(abn_year)}/Jahr) ÷ "
+                             f"verrechenbare Stunden</span>")
 
-# ---------------------------------------------------------------- Bereich „Kalkulation“ (Vorlagen)
+
+# ---------------------------------------------------------------- Kalkulations-Editor
+class CalcEditor(QWidget):
+    changed = Signal()
+
+    def __init__(self, main, parent=None):
+        super().__init__(parent)
+        self.main, self.db = main, main.db
+        self._loading = False
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+
+        g1 = QGroupBox("Leistungen")
+        l1 = QVBoxLayout(g1)
+        self.lt = _table(["Tätigkeit", "Stunden", "Stundensatz", "Summe"])
+        for c, w in ((1, 80), (2, 110), (3, 110)):
+            self.lt.setColumnWidth(c, w)
+        self.lt.itemChanged.connect(self._edited)
+        l1.addWidget(self.lt)
+        b = QHBoxLayout()
+        self.add_l = QToolButton()
+        self.add_l.setText("+ Leistung ▾")
+        self.add_l.setPopupMode(QToolButton.InstantPopup)
+        self.lmenu = QMenu(self.add_l)
+        self.lmenu.aboutToShow.connect(self._fill_lmenu)
+        self.add_l.setMenu(self.lmenu)
+        b.addWidget(self.add_l)
+        rm = QPushButton("Entfernen")
+        rm.clicked.connect(lambda: self._remove(self.lt))
+        b.addWidget(rm)
+        b.addStretch()
+        l1.addLayout(b)
+        grid.addWidget(g1, 0, 0)
+
+        g2 = QGroupBox("Equipment (Abnutzung)")
+        l2 = QVBoxLayout(g2)
+        self.eq = QListWidget()
+        self.eq.itemChanged.connect(self._edited)
+        l2.addWidget(self.eq)
+        l2.addWidget(_hint("Anhaken, was du für diesen Auftrag brauchst."))
+        grid.addWidget(g2, 0, 1)
+
+        g3 = QGroupBox("Material && Sonstiges")
+        l3 = QVBoxLayout(g3)
+        self.mt = _table(["Beschreibung", "Betrag", "intern"])
+        self.mt.setColumnWidth(1, 110)
+        self.mt.setColumnWidth(2, 60)
+        self.mt.itemChanged.connect(self._edited)
+        l3.addWidget(self.mt)
+        b = QHBoxLayout()
+        a = QPushButton("+ Material")
+        a.clicked.connect(lambda: self._mat_row("", 0, False, edit=True))
+        rm = QPushButton("Entfernen")
+        rm.clicked.connect(lambda: self._remove(self.mt))
+        b.addWidget(a)
+        b.addWidget(rm)
+        b.addStretch()
+        l3.addLayout(b)
+        grid.addWidget(g3, 1, 0)
+
+        g4 = QGroupBox("Fahrt && Preis")
+        f4 = QFormLayout(g4)
+        self.km = QDoubleSpinBox()
+        self.km.setRange(0, 100000)
+        self.km.setDecimals(0)
+        self.km.setSuffix(" km")
+        self.km.setMaximumWidth(120)
+        self.km.valueChanged.connect(self._edited)
+        f4.addRow("Fahrt (hin/zurück)", self.km)
+        self.fixc = QCheckBox("Fixkosten-Anteil einrechnen")
+        self.fixc.toggled.connect(self._edited)
+        f4.addRow("", self.fixc)
+        self.auf = QDoubleSpinBox()
+        self.auf.setRange(-50, 300)
+        self.auf.setSuffix(" %")
+        self.auf.setMaximumWidth(110)
+        self.auf.valueChanged.connect(self._edited)
+        f4.addRow("Aufschlag", self.auf)
+        self.rab = QDoubleSpinBox()
+        self.rab.setRange(0, 100)
+        self.rab.setSuffix(" %")
+        self.rab.setMaximumWidth(110)
+        self.rab.valueChanged.connect(self._edited)
+        f4.addRow("Rabatt", self.rab)
+        grid.addWidget(g4, 1, 1)
+        grid.setColumnStretch(0, 3)
+        grid.setColumnStretch(1, 2)
+        lay.addLayout(grid, 1)
+
+        self.res = QLabel()
+        self.res.setObjectName("infoCard")
+        self.res.setTextFormat(Qt.RichText)
+        self.res.setWordWrap(True)
+        self.res.setMargin(12)
+        lay.addWidget(self.res)
+
+    def _fill_lmenu(self):
+        self.lmenu.clear()
+        for n, s in rates(self.db).items():
+            self.lmenu.addAction(f"{n}  ({eur(s)}/Std)", lambda n=n, s=s: self._lei_row(n, 1, s, edit=True))
+        self.lmenu.addSeparator()
+        self.lmenu.addAction("Andere …", lambda: self._lei_row("", 1, stundensatz(self.db), edit=True))
+
+    def set_data(self, d):
+        self._loading = True
+        data = upgrade(d or empty())
+        g = grund(self.db)
+        self.lt.setRowCount(0)
+        for l in data["leistungen"]:
+            self._lei_row(l["taetigkeit"], l["stunden"], l["satz"])
+        self.eq.clear()
+        for e in equipment_list(self.db, g):
+            it = QListWidgetItem(f"{e['name']}  ·  {eur(e['pro_einsatz'])}")
+            it.setData(Qt.UserRole, e["id"])
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if e["id"] in data["equipment"] else Qt.Unchecked)
+            self.eq.addItem(it)
+        if not self.eq.count():
+            self.eq.addItem("Noch kein Equipment erfasst")
+        self.mt.setRowCount(0)
+        for m in data["material"]:
+            self._mat_row(m["text"], m["betrag"], m.get("intern"))
+        self.km.setValue(_f(data.get("fahrt_km")))
+        self.fixc.setChecked(bool(data.get("fixkosten")))
+        self.auf.setValue(_f(data["aufschlag"]) if data.get("aufschlag") is not None else _f(g["aufschlag"]))
+        self.rab.setValue(_f(data.get("rabatt")))
+        self._loading = False
+        self.update_result()
+
+    def collect(self):
+        d = empty()
+        for r in range(self.lt.rowCount()):
+            n = (self.lt.item(r, 0).text() if self.lt.item(r, 0) else "").strip()
+            d["leistungen"].append({"taetigkeit": n or "Arbeitszeit", "stunden": _num(self.lt.item(r, 1)),
+                                    "satz": _num(self.lt.item(r, 2))})
+        for i in range(self.eq.count()):
+            it = self.eq.item(i)
+            if it.data(Qt.UserRole) and it.checkState() == Qt.Checked:
+                d["equipment"].append(it.data(Qt.UserRole))
+        for r in range(self.mt.rowCount()):
+            chk = self.mt.item(r, 2)
+            d["material"].append({"text": (self.mt.item(r, 0).text() if self.mt.item(r, 0) else "").strip(),
+                                  "betrag": _num(self.mt.item(r, 1)),
+                                  "intern": bool(chk and chk.checkState() == Qt.Checked)})
+        d["fahrt_km"] = self.km.value()
+        d["fixkosten"] = self.fixc.isChecked()
+        d["aufschlag"] = self.auf.value()
+        d["rabatt"] = self.rab.value()
+        return d
+
+    def _lei_row(self, name, std, satz, edit=False):
+        was, self._loading = self._loading, True
+        r = self.lt.rowCount()
+        self.lt.insertRow(r)
+        self.lt.setItem(r, 0, QTableWidgetItem(name))
+        self.lt.setItem(r, 1, QTableWidgetItem(f"{_f(std):g}".replace(".", ",")))
+        self.lt.setItem(r, 2, QTableWidgetItem(eur(_f(satz), False)))
+        s = QTableWidgetItem("")
+        s.setFlags(Qt.ItemIsEnabled)
+        s.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.lt.setItem(r, 3, s)
+        self._loading = was
+        if edit:
+            self._edited()
+            self.lt.editItem(self.lt.item(r, 1 if name else 0))
+
+    def _mat_row(self, text, betrag, intern, edit=False):
+        was, self._loading = self._loading, True
+        r = self.mt.rowCount()
+        self.mt.insertRow(r)
+        self.mt.setItem(r, 0, QTableWidgetItem(text))
+        self.mt.setItem(r, 1, QTableWidgetItem(eur(_f(betrag), False)))
+        c = QTableWidgetItem("")
+        c.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+        c.setCheckState(Qt.Checked if intern else Qt.Unchecked)
+        c.setToolTip("Interner Posten – der Kunde sieht ihn nie als eigene Zeile")
+        self.mt.setItem(r, 2, c)
+        self._loading = was
+        if edit:
+            self._edited()
+            self.mt.editItem(self.mt.item(r, 0))
+
+    def _remove(self, t):
+        rows = sorted({i.row() for i in t.selectedIndexes()}, reverse=True) or (
+            [t.currentRow()] if t.currentRow() >= 0 else [])
+        for r in rows:
+            t.removeRow(r)
+        self._edited()
+
+    def _edited(self, *_):
+        if self._loading:
+            return
+        self.update_result()
+        self.changed.emit()
+
+    def update_result(self):
+        d = self.collect()
+        t = totals(self.db, d)
+        was, self._loading = self._loading, True
+        for r, l in enumerate(d["leistungen"]):
+            if self.lt.item(r, 3):
+                self.lt.item(r, 3).setText(eur(l["stunden"] * l["satz"]))
+        self._loading = was
+        rows = [("Leistungen", t["arbeit"], f"{t['stunden']:g} Std".replace(".", ",")),
+                ("Fahrt", t["fahrt"], f"{_f(d['fahrt_km']):g} km × {eur(t['km_satz'])}"),
+                ("Material", t["material"], ""),
+                ("Material (intern)", t["material_intern"], "intern"),
+                ("Equipment-Abnutzung", t["abnutzung"], "intern"),
+                ("Fixkosten-Anteil", t["fix"], "intern"),
+                (f"Aufschlag {t['aufschlag_p']:g} %", t["aufschlag"], ""),
+                ("Rabatt", -t["rabatt"], "")]
+        body = "".join(f"<tr><td>{n}</td><td align='right'>&nbsp;&nbsp;{eur(v)}</td>"
+                       f"<td style='color:#6b7280'>&nbsp; {x}</td></tr>" for n, v, x in rows if abs(v) >= 0.005)
+        sl = t["stundenlohn"]
+        satz = mindest_satz(self.db)
+        warn = (f"<br><span style='color:#b91c1c'>⚠ Stundenlohn unter deinem Mindest-Stundensatz ({eur(satz)}, "
+                f"siehe Grunddaten).</span>" if sl is not None and satz and sl < satz - 0.5 else "")
+        self.res.setText(
+            f"<table cellspacing='0' cellpadding='1'>{body}</table>"
+            f"<div style='margin-top:6px'>Selbstkosten {eur(t['selbstkosten'])}"
+            + (f" · effektiver Stundenlohn <b>{eur(sl)}</b>" if sl is not None else "") + "</div>"
+            f"<div style='font-size:17px; margin-top:4px'><b>Preis für den Kunden: {eur(t['gesamt'])}</b></div>"
+            + warn)
+
+
+# ---------------------------------------------------------------- Reiter „Kalkulationen“
 class KalkulationPage(QWidget):
     def __init__(self, main):
         super().__init__()
-        self.main = main
-        self.db = main.db
+        self.main, self.db = main, main.db
         self.cur = None
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 6, 0, 0)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 8, 0, 0)
         split = QSplitter(Qt.Horizontal)
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
-        ll.addWidget(QLabel("<b>Kalkulations-Vorlagen</b>"))
+        nb = QPushButton("+ Neue Kalkulation")
+        nb.setObjectName("primary")
+        nb.clicked.connect(self.new)
+        ll.addWidget(nb)
         self.list = QListWidget()
         self.list.currentRowChanged.connect(self.load_current)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self.menu)
         ll.addWidget(self.list, 1)
-        bl = QHBoxLayout()
-        for text, fn in (("+ Neu", self.new), ("Duplizieren", self.duplicate), ("Umbenennen", self.rename),
-                         ("Löschen", self.delete)):
-            b = QPushButton(text)
-            b.clicked.connect(fn)
-            bl.addWidget(b)
-        ll.addLayout(bl)
+        ll.addWidget(_hint("Rechtsklick: umbenennen, duplizieren, löschen"))
         split.addWidget(left)
         right = QWidget()
         rl = QVBoxLayout(right)
-        rl.setContentsMargins(8, 0, 0, 0)
+        rl.setContentsMargins(10, 0, 0, 0)
+        top = QHBoxLayout()
         self.title = QLabel()
-        self.title.setStyleSheet("font-size:15px; font-weight:600")
-        rl.addWidget(self.title)
-        self.ed = CalcEditor(self.db)
+        self.title.setStyleSheet("font-size:16px; font-weight:600")
+        top.addWidget(self.title, 1)
+        self.b_prod = QPushButton("→ Als Produkt speichern …")
+        self.b_prod.clicked.connect(self.to_product)
+        top.addWidget(self.b_prod)
+        self.b_ang = QToolButton()
+        self.b_ang.setText("→ Angebot ▾")
+        self.b_re = QToolButton()
+        self.b_re.setText("→ Rechnung ▾")
+        for b, typ in ((self.b_ang, "Angebot"), (self.b_re, "Rechnung")):
+            b.setPopupMode(QToolButton.InstantPopup)
+            m = QMenu(b)
+            for mode, label in (("pauschal", "Pauschal (eine Position)"), ("vereinfacht", "Vereinfacht (nach Art)"),
+                                ("detailliert", "Detailliert (jede Leistung)")):
+                m.addAction(label, lambda mo=mode, t=typ: self.transfer(t, mo))
+            b.setMenu(m)
+            top.addWidget(b)
+        rl.addLayout(top)
+        self.ed = CalcEditor(main)
         self.ed.changed.connect(self.autosave)
         rl.addWidget(self.ed, 1)
+        self.empty = QLabel("Noch keine Kalkulation – „+ Neue Kalkulation“ legt eine an (z. B. „Hochzeit ganztags“). "
+                            "Trag vorher unter Grunddaten deine Stundensätze ein.")
+        self.empty.setObjectName("hint")
+        self.empty.setWordWrap(True)
+        rl.addWidget(self.empty)
+        rl.addStretch()
         split.addWidget(right)
-        split.setSizes([260, 900])
-        lay.addWidget(split, 3)
-        self.rate = StundensatzBox(self.db)
-        lay.addWidget(self.rate)
-        self.refresh()
+        split.setSizes([240, 1000])
+        lay.addWidget(split)
 
     def refresh(self):
         cur = self.cur
         self.list.blockSignals(True)
         self.list.clear()
         for t in templates(self.db):
-            it = QListWidgetItem(t["name"] or "(ohne Name)")
+            d = upgrade(json.loads(t["daten"] or "{}"))
+            it = QListWidgetItem(f"{t['name'] or '(ohne Name)'}\n{eur(totals(self.db, d)['gesamt'])}")
             it.setData(Qt.UserRole, t["id"])
             self.list.addItem(it)
         self.list.blockSignals(False)
-        rows = [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]
-        if not rows:
-            self.cur = None
-            self.title.setText("Noch keine Vorlage – „+ Neu“ legt eine an (z. B. „Hochzeit ganztags“).")
-            self.ed.setEnabled(False)
-            return
-        self.ed.setEnabled(True)
-        self.list.setCurrentRow(rows.index(cur) if cur in rows else 0)
-        self.load_current(self.list.currentRow())
+        ids = [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]
+        has = bool(ids)
+        for w in (self.ed, self.b_prod, self.b_ang, self.b_re, self.title):
+            w.setVisible(has)
+        self.empty.setVisible(not has)
+        if has:
+            self.list.setCurrentRow(ids.index(cur) if cur in ids else 0)
+            self.load_current(self.list.currentRow())
 
     def load_current(self, row):
         it = self.list.item(row)
@@ -461,140 +797,74 @@ class KalkulationPage(QWidget):
         self.ed.set_data(d)
 
     def autosave(self):
-        if self.cur and not self.ed._loading:
-            save(self.db, self.ed.data(), self.cur)
+        if self.cur:
+            d = self.ed.collect()
+            save(self.db, d, self.cur)
+            it = self.list.currentItem()
+            if it:
+                it.setText(f"{self.title.text()}\n{eur(totals(self.db, d)['gesamt'])}")
 
     def new(self):
-        name, ok = QInputDialog.getText(self, "Neue Vorlage", "Name (z. B. Hochzeit ganztags):")
-        if ok and name.strip():
-            data = {"zeilen": [dict(art="Zeit", text="Shooting", menge=8, einheit="Std", preis=stundensatz(self.db)),
-                               dict(art="Zeit", text="Bildbearbeitung", menge=10, einheit="Std",
-                                    preis=stundensatz(self.db)),
-                               dict(art="Fahrt", text="Anfahrt", menge=60, einheit="km",
-                                    preis=float(self.db.setting("km_satz_kunde", "0.50") or 0.5)),
-                               dict(art="Sonstiges", text="Versicherung & Abnutzung (anteilig)", menge=1,
-                                    einheit="Pauschal", preis=50, intern=True)],
-                    "aufschlag": 0, "rabatt": 0}
-            self.cur = save(self.db, data, name=name.strip(), vorlage=1)
-            self.refresh()
-
-    def duplicate(self):
-        if not self.cur:
+        name, ok = QInputDialog.getText(self, "Neue Kalkulation", "Name (z. B. Hochzeit ganztags):")
+        if not ok or not name.strip():
             return
-        d = load(self.db, self.cur)
-        self.cur = save(self.db, d, name=d["_name"] + " (Kopie)", vorlage=1)
+        d = empty()
+        for n, s in list(rates(self.db).items())[:2]:
+            d["leistungen"].append({"taetigkeit": n, "stunden": 1, "satz": s})
+        self.cur = save(self.db, d, name=name.strip())
         self.refresh()
 
-    def rename(self):
-        if not self.cur:
+    def menu(self, pos):
+        it = self.list.itemAt(pos)
+        if not it:
             return
+        self.list.setCurrentItem(it)
+        m = QMenu(self)
+        m.addAction("Umbenennen …", self.rename)
+        m.addAction("Duplizieren", self.duplicate)
+        m.addSeparator()
+        m.addAction("Löschen", self.delete)
+        m.exec(self.list.viewport().mapToGlobal(pos))
+
+    def rename(self):
         d = load(self.db, self.cur)
         name, ok = QInputDialog.getText(self, "Umbenennen", "Name:", text=d["_name"])
         if ok and name.strip():
             self.db.run("UPDATE calculations SET name=? WHERE id=?", (name.strip(), self.cur))
             self.refresh()
 
+    def duplicate(self):
+        d = load(self.db, self.cur)
+        self.cur = save(self.db, d, name=d["_name"] + " (Kopie)")
+        self.refresh()
+
     def delete(self):
-        if self.cur and QMessageBox.question(self, "Löschen?", "Diese Vorlage löschen?") == QMessageBox.Yes:
+        if QMessageBox.question(self, "Löschen?", "Diese Kalkulation löschen?") == QMessageBox.Yes:
             self.db.run("DELETE FROM calculations WHERE id=?", (self.cur,))
             self.cur = None
             self.refresh()
 
-
-# ---------------------------------------------------------------- Reiter „Kalkulation“ im Auftrag
-class JobCalcTab(QWidget):
-    def __init__(self, dlg):
-        super().__init__()
-        self.dlg, self.db = dlg, dlg.db
-        self.cid = None
-        lay = QVBoxLayout(self)
-        bar = QHBoxLayout()
-        tb = QToolButton()
-        tb.setText("Vorlage laden ▾")
-        tb.setPopupMode(QToolButton.InstantPopup)
-        self.tpl_menu = QMenu(tb)
-        self.tpl_menu.aboutToShow.connect(self.fill_templates)
-        tb.setMenu(self.tpl_menu)
-        bar.addWidget(tb)
-        sv = QPushButton("Als Vorlage speichern …")
-        sv.clicked.connect(self.save_as_template)
-        bar.addWidget(sv)
-        bar.addStretch()
-        for typ in ("Angebot", "Rechnung"):
-            b = QToolButton()
-            b.setText(f"→ {typ} ▾")
-            b.setPopupMode(QToolButton.InstantPopup)
-            b.setMenu(transfer_menu(b, self.ed_data, lambda items, mode, t=typ: self.transfer(t, items),
-                                    lambda: self.dlg.titel.text().strip()))
-            bar.addWidget(b)
-        lay.addLayout(bar)
-        self.ed = CalcEditor(self.db)
-        self.ed.changed.connect(self.autosave)
-        lay.addWidget(self.ed, 1)
-        hint = QLabel("Interne Posten (z. B. Versicherung, Abnutzung, Einkauf) erscheinen nie beim Kunden – ihr "
-                      "Betrag wird bei der Übernahme anteilig in die sichtbaren Positionen eingerechnet.")
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
-        self.reload()
-
-    def ed_data(self):
-        return self.ed.data()
-
-    def reload(self):
-        if not self.dlg.jid:
-            self.ed.set_data({})
+    def to_product(self):
+        d = self.ed.collect()
+        t = totals(self.db, d)
+        name, ok = QInputDialog.getText(self, "Als Produkt speichern", "Name des Produkts:", text=self.title.text())
+        if not ok or not name.strip():
             return
-        d = job_calc(self.db, self.dlg.jid)
-        self.cid = d["_id"] if d else None
-        self.ed.set_data(d or {})
+        details = ", ".join(l["taetigkeit"] for l in d["leistungen"])[:160]
+        ex = self.db.one("SELECT id FROM products WHERE name=?", (name.strip(),))
+        if ex:
+            if QMessageBox.question(self, "Produkt gibt es schon", f"„{name.strip()}“ gibt es schon – Preis auf "
+                                    f"{eur(t['gesamt'])} aktualisieren?") != QMessageBox.Yes:
+                return
+            self.db.run("UPDATE products SET preis=?, details=? WHERE id=?", (t["gesamt"], details, ex["id"]))
+        else:
+            self.db.run("INSERT INTO products(name, details, einheit, preis) VALUES(?,?,?,?)",
+                        (name.strip(), details, "Pauschal", t["gesamt"]))
+        self.main.statusBar().showMessage(f"Produkt „{name.strip()}“ gespeichert ({eur(t['gesamt'])})", 6000)
+        self.main.changed()
 
-    def autosave(self):
-        if self.ed._loading or not self.dlg.jid:
-            return
-        data = self.ed.data()
-        if not data["zeilen"] and not self.cid:
-            return
-        self.cid = save(self.db, data, self.cid, name="", job_id=self.dlg.jid)
-
-    def fill_templates(self):
-        self.tpl_menu.clear()
-        ts = templates(self.db)
-        if not ts:
-            a = self.tpl_menu.addAction("Noch keine Vorlagen (Produkte & Preise → Kalkulation)")
-            a.setEnabled(False)
-        for t in ts:
-            self.tpl_menu.addAction(t["name"], lambda i=t["id"]: self.load_template(i))
-
-    def load_template(self, tid):
-        if not self.dlg.ensure_saved():
-            return
-        if self.ed.data()["zeilen"] and QMessageBox.question(self, "Vorlage laden", "Die aktuelle Kalkulation "
-                                                             "ersetzen?") != QMessageBox.Yes:
-            return
-        d = load(self.db, tid)
-        self.ed.set_data(d)
-        self.autosave()
-
-    def save_as_template(self):
-        name, ok = QInputDialog.getText(self, "Als Vorlage speichern", "Name der Vorlage:",
-                                        text=self.dlg.titel.text().strip())
-        if ok and name.strip():
-            save(self.db, self.ed.data(), name=name.strip(), vorlage=1)
-            QMessageBox.information(self, "Gespeichert", f"Vorlage „{name.strip()}“ gespeichert.")
-
-    def transfer(self, typ, items):
+    def transfer(self, typ, mode):
         from . import dialogs as D
-        if not self.dlg.ensure_saved():
-            return
-        j = self.db.job(self.dlg.jid)
-        preset = {"contact_id": j["contact_id"], "betreff": j["titel"] or "", "items": items}
-        dlg = D.DocumentDialog(self.db, typ, None, self, job_id=self.dlg.jid, preset=preset)
-        dlg.exec()
-        self.dlg.refresh_links()
-
-    def planned_hours(self):
-        return totals(self.ed.data())["stunden"]
-
-    def total(self):
-        return totals(self.ed.data())
+        items = to_items(self.db, self.ed.collect(), mode, self.title.text())
+        D.DocumentDialog(self.db, typ, None, self, preset={"items": items, "betreff": self.title.text()}).exec()
+        self.main.changed()

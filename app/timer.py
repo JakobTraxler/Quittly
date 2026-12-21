@@ -144,8 +144,8 @@ def invoice_items(db, jid, satz):
     for t, sek in per_activity(db, jid).items():
         h = round(sek / 3600, 2)
         if h > 0:
-            items.append(dict(beschreibung=t, details=f"Arbeitszeit lt. Zeiterfassung", menge=h, einheit="Std",
-                              preis=satz))
+            items.append(dict(beschreibung=t, details="Arbeitszeit lt. Zeiterfassung", menge=h, einheit="Std",
+                              preis=satz if satz is not None else rate_for(db, t) or 60.0))
     return items
 
 
@@ -225,6 +225,34 @@ class StatusTimer(QWidget):
 
 
 # ---------------------------------------------------------------- Reiter im Auftrag
+def activities(db):
+    try:
+        from .kalkulation import rates
+        r = list(rates(db))
+        return r or TAETIGKEITEN
+    except Exception:  # noqa: BLE001
+        return TAETIGKEITEN
+
+
+def rate_for(db, taetigkeit):
+    """Stundensatz einer Tätigkeit (Grunddaten); ohne/unbekannte Tätigkeit: Standard-Satz."""
+    from .kalkulation import rates, stundensatz
+    return rates(db).get(taetigkeit or "", stundensatz(db))
+
+
+def value(db, jid, only_open=False):
+    """Wert der erfassten Arbeit in € (Stunden × Satz der Tätigkeit)."""
+    tot = 0.0
+    for e in entries(db, jid):
+        if only_open and e["verrechnet"]:
+            continue
+        tot += e["sekunden"] / 3600 * rate_for(db, e["taetigkeit"])
+    st = running(db)
+    if st and st["job_id"] == jid:
+        tot += elapsed(db) / 3600 * rate_for(db, st.get("taetigkeit"))
+    return round(tot, 2)
+
+
 class EntryDialog(QDialog):
     def __init__(self, db, jid, eid=None, parent=None):
         super().__init__(parent)
@@ -244,7 +272,7 @@ class EntryDialog(QDialog):
             w.setDisplayFormat("dd.MM.yyyy HH:mm")
         self.act = QComboBox()
         self.act.setEditable(True)
-        self.act.addItems(TAETIGKEITEN)
+        self.act.addItems(activities(db))
         self.act.setCurrentText(e["taetigkeit"] if e else "")
         self.notiz = QLineEdit(e["notiz"] if e else "")
         f.addRow("Beginn", self.s)
@@ -286,9 +314,11 @@ class JobTimerTab(QWidget):
         top.addSpacing(16)
         self.act = QComboBox()
         self.act.setEditable(True)
-        self.act.addItems(TAETIGKEITEN)
+        self.act.addItems(activities(self.db))
         self.act.setCurrentText("")
         self.act.lineEdit().setPlaceholderText("Tätigkeit (optional)")
+        self.act.setToolTip("Optional – mit Tätigkeit wird die Zeit mit dem passenden Stundensatz bewertet "
+                            "(Kalkulation & Produkte → Grunddaten)")
         self.act.setMinimumWidth(190)
         self.act.currentTextChanged.connect(self._act_changed)
         top.addWidget(self.act)
@@ -307,13 +337,13 @@ class JobTimerTab(QWidget):
         self.info.setObjectName("hint")
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["Datum", "Von", "Bis", "Dauer", "Tätigkeit", "Notiz"])
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(["Datum", "Von", "Bis", "Dauer", "Tätigkeit", "Wert", "Notiz"])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.Stretch)
-        for c, wd in ((0, 100), (1, 70), (2, 70), (3, 80), (4, 220)):
+        self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Stretch)
+        for c, wd in ((0, 100), (1, 70), (2, 70), (3, 80), (4, 220), (5, 100)):
             self.table.setColumnWidth(c, wd)
         self.table.doubleClicked.connect(self.edit)
         lay.addWidget(self.table, 1)
@@ -389,17 +419,9 @@ class JobTimerTab(QWidget):
         self.b_stop.setEnabled(mine)
         tot = total(self.db, self.jid)
         open_ = total(self.db, self.jid, only_open=True)
-        plan = self.dlg.planned_hours() if hasattr(self.dlg, "planned_hours") else 0
-        txt = f"Gesamt erfasst: <b>{hours_txt(tot)}</b>"
+        txt = f"Gesamt erfasst: <b>{hours_txt(tot)}</b> · Wert der Arbeit: <b>{eur(value(self.db, self.jid))}</b>"
         if open_ != tot:
-            txt += f" · davon noch nicht verrechnet: {hours_txt(open_)}"
-        if plan:
-            diff = tot / 3600 - plan
-            txt += f" · geplant (Kalkulation): {hours_txt(plan * 3600)}" + (
-                f" · <span style='color:#b45309'>{hours_txt(diff * 3600)} mehr als geplant</span>" if diff > 0.01 else "")
-            eff = self.dlg.effective_rate(max(tot / 3600, plan)) if hasattr(self.dlg, "effective_rate") else None
-            if eff:
-                txt += (f" · Stundenlohn {'tatsächlich' if tot / 3600 >= plan else 'bei Plan'}: <b>{eur(eff)}</b>")
+            txt += f" · davon noch nicht verrechnet: {hours_txt(open_)} ({eur(value(self.db, self.jid, True))})"
         txt += "  —  Der Timer läuft auch weiter, wenn du das Fenster schließt (unten rechts im Hauptfenster)."
         self.info.setText(txt)
 
@@ -415,7 +437,8 @@ class JobTimerTab(QWidget):
             en = datetime.fromisoformat(e["ende"]) if e["ende"] else None
             vals = [iso_to_de(e["start"][:10]) if e["start"] else "", s.strftime("%H:%M") if s else "",
                     en.strftime("%H:%M") if en else "", fmt(e["sekunden"], short=True),
-                    (e["taetigkeit"] or "") + ("  ✓ verrechnet" if e["verrechnet"] else ""), e["notiz"] or ""]
+                    (e["taetigkeit"] or "") + ("  ✓ verrechnet" if e["verrechnet"] else ""),
+                    eur(e["sekunden"] / 3600 * rate_for(self.db, e["taetigkeit"])), e["notiz"] or ""]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 if c == 0:
@@ -451,8 +474,7 @@ class JobTimerTab(QWidget):
         from .jobs import _new_job_invoice
         if running(self.db) and running(self.db)["job_id"] == self.jid:
             pause(self.db)
-        satz = float(self.db.setting("stundensatz", "0") or 0) or 60.0
-        items = invoice_items(self.db, self.jid, satz)
+        items = invoice_items(self.db, self.jid, None)
         if not items:
             QMessageBox.information(self, "Keine offenen Stunden", "Es gibt keine noch nicht verrechneten Zeiten.")
             return

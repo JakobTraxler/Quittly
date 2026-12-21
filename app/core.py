@@ -10,7 +10,7 @@ from pathlib import Path
 APP_NAME = "Quittly"
 APP_TITLE = "Quittly"
 OLD_APP_NAMES = ("Belegwerk", "FotoBuchhaltung")
-VERSION = "0.16.0"
+VERSION = "0.16.1"
 
 
 # ---------------------------------------------------------------- Hilfen
@@ -382,7 +382,7 @@ BRANCHEN_THEMA = {
     "Sonstiges": {"equipment": "box", "auftraege": "auftraege", "emoji": "💼"},
 }
 BRANCHEN_FELDER = {   # (Schlüssel, Bezeichnung, Art: text | lang | zahl)
-    "Fotograf": [("shotliste", "Shotliste / Wunschmotive", "lang"), ("bildstil", "Bildstil / Look", "text"),
+    "Fotograf": [("bildstil", "Bildstil / Look", "text"), ("bildanzahl", "Vereinbarte Bildanzahl", "zahl"),
                  ("nutzungsrechte", "Nutzungsrechte", "text")],
     "Videograf": [("filmlaenge", "Filmlänge", "text"), ("musik", "Musikwunsch", "text"),
                   ("drohne", "Drohne erlaubt / Genehmigung", "text"), ("abgabeformat", "Abgabeformat", "text")],

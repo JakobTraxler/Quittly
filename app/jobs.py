@@ -1032,41 +1032,8 @@ class JobDialog(QDialog):
         self.tabs.addTab(pg, "Packliste")
         self.pack_count()
 
-        # ---------------- Felder der Branche (z. B. DJ: Lautstärke, Sperrstunde)
-        from .core import BRANCHEN_THEMA
-        self.bf = {}
-        felder = db.branche_felder()
-        if felder:
-            pgb = QWidget()
-            fb = QFormLayout(pgb)
-            fb.setContentsMargins(0, 12, 0, 0)
-            vals = (self.ex.get("felder") or {})
-            for key, label, art in felder:
-                if art == "lang":
-                    w = QPlainTextEdit(str(vals.get(key, "")))
-                    w.setMaximumHeight(90)
-                elif art == "zahl":
-                    w = QDoubleSpinBox()
-                    w.setRange(0, 100000)
-                    w.setDecimals(1)
-                    try:
-                        w.setValue(float(vals.get(key) or 0))
-                    except (TypeError, ValueError):
-                        pass
-                else:
-                    w = QLineEdit(str(vals.get(key, "")))
-                fb.addRow(label, w)
-                self.bf[key] = w
-            fb.addRow("", hint("Welche Felder hier stehen, richtet sich nach deiner Branche (Einstellungen → Firma). "
-                               "Felder anderer Branchen lassen sich dort zusätzlich einblenden."))
-            emo = BRANCHEN_THEMA.get(db.branche(), {}).get("emoji", "")
-            self.tabs.addTab(pgb, f"{emo} {db.branche()}".strip().replace("&", "&&"))
-
         # ---------------- Kalkulation & Zeiten
-        from .kalkulation import JobCalcTab
         from .timer import JobTimerTab
-        self.calc_tab = JobCalcTab(self)
-        self.tabs.addTab(self.calc_tab, "Kalkulation")
         self.timer_tab = JobTimerTab(self)
         self.tabs.addTab(self.timer_tab, "⏱ Zeiten")
 
@@ -1107,8 +1074,6 @@ class JobDialog(QDialog):
         self.jid = self.db.save_job(self.data(), self.jid)
         self.setWindowTitle(f"Auftrag – {self.titel.text().strip()}")
         self.head.set_text(self.titel.text().strip())
-        if hasattr(self, "calc_tab"):
-            self.calc_tab.autosave()
         return True
 
     def ensure_saved(self):
@@ -1268,18 +1233,6 @@ class JobDialog(QDialog):
         self.refresh_suggestions()
         n = len(fs) + len(docs) + len(books) + len(trips)
         self.tabs.setTabText(self.tabs.indexOf(self.pg_links), f"Verknüpft ({n})" if n else "Verknüpft")
-
-    def planned_hours(self):
-        return self.calc_tab.planned_hours() if hasattr(self, "calc_tab") else 0
-
-    def effective_rate(self, hours):
-        """Tatsächlicher Stundenlohn: (Preis laut Kalkulation bzw. verrechnet − Sachkosten) / erfasste Stunden."""
-        if not hours or not hasattr(self, "calc_tab"):
-            return None
-        t = self.calc_tab.total()
-        s = self.db.job_summary(self.jid) if self.jid else {}
-        preis = s.get("verrechnet") or t["gesamt"]
-        return (preis - t["sachkosten"]) / hours if preis else None
 
     def check_conflict(self, *_):
         if not self.has_date.isChecked():
@@ -1644,6 +1597,30 @@ class JobDialog(QDialog):
         right.addRow(lab[1], self.w_must)
         right.addRow(lab[2], self.w_dont)
         right.addRow("Weitere Wünsche", self.w_wuensche)
+        # Felder der Branche (z. B. DJ: Gästeanzahl, Moderation; Fotograf: Shotliste, Bildstil)
+        self.bf = {}
+        felder = db.branche_felder()
+        if felder:
+            right.addRow(QLabel(f"<b>Details ({db.branche()})</b>"))
+            vals = ex.get("felder") or {}
+            for key, label, art in felder:
+                if art == "lang":
+                    w = QPlainTextEdit(str(vals.get(key, "")))
+                    w.setMinimumHeight(60)
+                    w.setMaximumHeight(90)
+                elif art == "zahl":
+                    w = QDoubleSpinBox()
+                    w.setRange(0, 100000)
+                    w.setDecimals(0)
+                    w.setMaximumWidth(140)
+                    try:
+                        w.setValue(float(vals.get(key) or 0))
+                    except (TypeError, ValueError):
+                        pass
+                else:
+                    w = QLineEdit(str(vals.get(key, "")))
+                right.addRow(label, w)
+                self.bf[key] = w
         fb = button("✉ Fragebogen per E-Mail …", self.send_fragebogen)
         fb.setToolTip("Schickt dem Kunden die Fragen (Einstellungen → Rechnungen & Texte) als E-Mail-Entwurf. "
                       "Die Antworten trägst du dann hier ein.")

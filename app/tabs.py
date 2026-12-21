@@ -2352,27 +2352,39 @@ class ProductsTab(QWidget):
         super().__init__()
         self.main = main
         outer = QVBoxLayout(self)
-        outer.addWidget(header("Produkte & Preise", "Produkte und Leistungen für Rechnungen, Kalkulations-Vorlagen und "
-                                                    "dein Stundensatz."))
+        outer.addWidget(header("Kalkulation & Produkte", "Grunddaten einmal eintragen, daraus Kalkulationen bauen – "
+                                                         "und daraus Produkte, Angebote oder Rechnungen."))
         self.inner = QTabWidget()
         outer.addWidget(self.inner, 1)
+        from .kalkulation import GrunddatenPage, KalkulationPage
+        self.grund = GrunddatenPage(main, on_change=lambda: None)
+        self.inner.addTab(self.grund, "Grunddaten")
+        self.kalk = KalkulationPage(main)
+        self.inner.addTab(self.kalk, "Kalkulationen")
         pg = QWidget()
         lay = QVBoxLayout(pg)
         lay.setContentsMargins(0, 8, 0, 0)
-        lay.addWidget(hint("In der Rechnung über „+ Aus Produkten“ mit einem Klick einfügen."))
         bar = QHBoxLayout()
         bar.addWidget(button("+ Neues Produkt", self.new, "primary"))
-        bar.addWidget(button("Bearbeiten", self.edit))
-        bar.addWidget(button("Löschen", self.delete, "danger"))
         bar.addStretch()
+        bar.addWidget(hint("In der Rechnung über „+ Aus Produkten“ einfügen · Rechtsklick für Aktionen"))
         lay.addLayout(bar)
         self.table = make_table(["Name", "Details (2. Zeile)", "Preisart", "Preis"])
         self.table.doubleClicked.connect(self.edit)
+        row_menu(self.table, lambda m, ids: (m.addAction("Bearbeiten", self.edit), m.addSeparator(),
+                                             m.addAction(f"Löschen ({len(ids)})" if len(ids) > 1 else "Löschen",
+                                                         self.delete)))
         lay.addWidget(self.table)
         self.inner.addTab(pg, "Produkte")
-        from .kalkulation import KalkulationPage
-        self.kalk = KalkulationPage(main)
-        self.inner.addTab(self.kalk, "Kalkulation && Stundensatz")
+        self.inner.currentChanged.connect(self._tab)
+
+    def _tab(self, i):
+        w = self.inner.widget(i)
+        if w is self.grund:
+            self.grund.fill()
+            self.grund.update_labels()
+        elif w is self.kalk:
+            self.kalk.refresh()
 
     def refresh(self):
         if hasattr(self, "kalk"):
