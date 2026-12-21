@@ -148,20 +148,75 @@ VERSIONEN = [
 ]
 
 
-def changelog_html():
+GRUPPEN = [  # (Überbegriff, Stichwörter) – ordnet Einträge älterer Versionen automatisch ein
+    ("Rechnungen & Angebote", ("rechnung", "angebot", "mahnung", "storno", "qr", "vorlage", "nummer", "anzahlung",
+                               "schlussrechnung", "zahlungsziel")),
+    ("Buchungen & Bank", ("buchung", "bank", "kontoauszug", "abgleich", "zahlung", "beleg", "kategorie", "regel",
+                          "sevdesk", "afa", "wiederkehrend", "privatanteil")),
+    ("Aufträge", ("auftrag", "aufträge", "packliste", "ablauf", "location", "galerie", "auftragsmappe", "verknüpft",
+                  "kalkulation", "timer")),
+    ("Fahrtenbuch & Karte", ("fahrt", "karte", "route", "km")),
+    ("Kontakte", ("kontakt", "kunde", "kundennummer", "lieferant")),
+    ("Equipment", ("equipment", "gerät", "ausrüstung")),
+    ("Export & Steuer", ("export", "e1a", "eür", "steuer", "kleinunternehmer", "einnahmen-ausgaben")),
+    ("Sicherung & Updates", ("sicherung", "backup", "update", "github", "mac", "windows", "installer", "build")),
+    ("Aussehen & Bedienung", ("farbe", "design", "dunkel", "symbol", "icon", "logo", "tastenkürzel", "suche", "sortier",
+                              "spalte", "drag", "ziehen", "schneller", "optik", "beschriftung", "liste")),
+]
+
+
+def gruppiert(punkte):
+    """Einträge einer Version → [(Überbegriff, [Punkte])]. Akzeptiert schon gruppierte dicts."""
+    if isinstance(punkte, dict):
+        return [(k, v) for k, v in punkte.items()]
+    out = {}
+    for p in punkte:
+        low = p.lower()
+        grp = next((g for g, keys in GRUPPEN if any(k in low for k in keys)), "Sonstiges")
+        out.setdefault(grp, []).append(p)
+    order = [g for g, _ in GRUPPEN] + ["Sonstiges"]
+    return [(g, out[g]) for g in order if g in out]
+
+
+def changelog_html(open_versions=None):
+    """Versionen zum Aufklappen (Link „toggle:<version>“), Neuerungen nach Überbegriffen."""
     from . import theme as T
     acc = T.accent()
     muted = T.d("#6b7280")
     text = T.d("#1f2937")
+    line = T.d("#e5e7eb")
+    if open_versions is None:
+        open_versions = {VERSIONEN[0][0]}
     parts = [f"<div style='color:{text}'><h2 style='margin:0 0 4px 0'>Versionsverlauf</h2>"
-             f"<p style='color:{muted};margin-top:0'>Was sich in den einzelnen Versionen geändert und verbessert hat."
-             f"</p>"]
+             f"<p style='color:{muted};margin-top:0'>Auf eine Version klicken zum Auf- oder Zuklappen.</p>"]
     for i, (ver, datum, titel, punkte) in enumerate(VERSIONEN):
+        is_open = ver in open_versions
         badge = (f" <span style='background:{acc};color:white;border-radius:8px;padding:1px 8px;"
                  f"font-size:11px'>&nbsp;aktuell&nbsp;</span>" if i == 0 else "")
-        parts.append(f"<h3 style='margin:18px 0 2px 0'>Version {ver} – {html.escape(titel)}{badge}</h3>"
-                     f"<div style='color:{muted};font-size:12px;margin-bottom:4px'>{datum}</div><ul "
-                     f"style='margin-top:2px'>"
-                     + "".join(f"<li style='margin:2px 0'>{html.escape(p)}</li>" for p in punkte) + "</ul>")
+        arrow = "▾" if is_open else "▸"
+        n = sum(len(v) for _, v in gruppiert(punkte))
+        parts.append(f"<table width='100%' cellspacing='0' cellpadding='6' style='border-bottom:1px solid {line}'>"
+                     f"<tr><td><a href='toggle:{ver}' style='text-decoration:none;color:{text}'>"
+                     f"<span style='font-size:15px'><b>{arrow}&nbsp; Version {ver}</b> – {html.escape(titel)}</span>"
+                     f"</a>{badge}<span style='color:{muted};font-size:12px'>&nbsp;&nbsp;{datum} · {n} Neuerungen"
+                     f"</span></td></tr></table>")
+        if is_open:
+            for grp, items in gruppiert(punkte):
+                parts.append(f"<div style='margin:10px 0 2px 22px;color:{acc};font-weight:600'>"
+                             f"{html.escape(grp)}</div><div style='margin-left:22px'>"
+                             + "".join(f"<div style='margin:3px 0 3px 10px'>– {html.escape(p)}</div>"
+                                       for p in items) + "</div>")
+            parts.append("<div style='height:8px'></div>")
     parts.append("</div>")
     return "".join(parts)
+
+
+def release_notes(ver):
+    """Markdown für GitHub-Releases (Überbegriffe + Striche)."""
+    for v, datum, titel, punkte in VERSIONEN:
+        if v == ver:
+            md = [f"**{titel}** ({datum})", ""]
+            for grp, items in gruppiert(punkte):
+                md += [f"**{grp}**"] + [f"- {p}" for p in items] + [""]
+            return "\n".join(md)
+    return ""

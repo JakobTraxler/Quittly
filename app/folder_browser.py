@@ -69,37 +69,15 @@ class FolderBrowser(QWidget):
         pv = QWidget()
         pl = QVBoxLayout(pv)
         pl.setContentsMargins(6, 0, 0, 0)
-        self.stack = QStackedWidget()
-        self.img = QLabel()
-        self.img.setAlignment(Qt.AlignCenter)
-        self.img.setMinimumSize(200, 200)
-        self.empty = QLabel("Datei anklicken für die Vorschau")
-        self.empty.setAlignment(Qt.AlignCenter)
-        self.empty.setObjectName("hint")
-        self.empty.setWordWrap(True)
-        self.stack.addWidget(self.empty)
-        self.stack.addWidget(self.img)
-        from PySide6.QtPdf import QPdfDocument
-        from PySide6.QtPdfWidgets import QPdfView
-        self.pdfdoc = QPdfDocument(self)
-        self.pdfview = QPdfView()
-        self.pdfview.setDocument(self.pdfdoc)
-        self.pdfview.setPageMode(QPdfView.PageMode.MultiPage)
-        self.pdfview.setZoomMode(QPdfView.ZoomMode.FitToWidth)
-        self.stack.addWidget(self.pdfview)
-        self.html = QLabel()
-        self.html.setObjectName("infoCard")
-        self.html.setWordWrap(True)
-        self.html.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        self.html.setMargin(14)
-        self.html.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.stack.addWidget(self.html)
+        from .preview import FilePreview
+        self.pv = FilePreview("ordner")
+        self.pv.on_double = self.open_selected
         self.banner = QLabel()
         self.banner.setObjectName("bannerDraft")
         self.banner.setWordWrap(True)
         self.banner.setVisible(False)
         pl.addWidget(self.banner)
-        pl.addWidget(self.stack, 1)
+        pl.addWidget(self.pv, 1)
         self.cap = QLabel()
         self.cap.setObjectName("hint")
         self.cap.setWordWrap(True)
@@ -112,7 +90,6 @@ class FolderBrowser(QWidget):
         split.setSizes([280, 270, 480])
         split.setStretchFactor(2, 1)
         lay.addWidget(split)
-        self._pm = None
 
     # ------------------------------------------------------------ Baum
     def set_roots(self, roots, sections=None, folder_title=None):
@@ -210,17 +187,13 @@ class FolderBrowser(QWidget):
         sz = self.split.sizes()
         if sz[0] < 340 and sum(sz) > 700:       # ohne Dateiliste: Baum breiter, damit Texte lesbar sind
             self.split.setSizes([360, 0, sum(sz) - 360])
-        self._pm = None
-        self.pdfdoc.close()
         if k[0] == "section":
-            self.empty.setText("Links einen Eintrag anklicken – rechts erscheint die Vorschau.")
-            self.stack.setCurrentWidget(self.empty)
+            self.pv.clear("Links einen Eintrag anklicken – rechts erscheint die Vorschau.")
             self.cap.setText("")
             return
         spec = self.on_item(*k) if self.on_item else None
         if not spec:
-            self.empty.setText("Keine Vorschau vorhanden.")
-            self.stack.setCurrentWidget(self.empty)
+            self.pv.clear("Keine Vorschau vorhanden.")
             self.cap.setText("")
         else:
             kind, content, caption = spec[0], spec[1], spec[2] if len(spec) > 2 else ""
@@ -230,27 +203,19 @@ class FolderBrowser(QWidget):
                 self.banner.setText(banner)
                 self.banner.setVisible(True)
             if kind == "pdf":
-                from .imaging import load_pdf_copy
                 try:
-                    load_pdf_copy(self.pdfdoc, content, self)
-                    self.stack.setCurrentWidget(self.pdfview)
+                    self.pv.show_pdf(content)
                 except Exception:
-                    self.empty.setText("PDF konnte nicht geladen werden.")
-                    self.stack.setCurrentWidget(self.empty)
+                    self.pv.clear("PDF konnte nicht geladen werden.")
             elif kind == "image":
-                pm = QPixmap(str(content))
-                if pm.isNull():
-                    self.empty.setText("Bild konnte nicht geladen werden.")
-                    self.stack.setCurrentWidget(self.empty)
-                else:
-                    self._pm = pm
-                    box = self.stack.size()
-                    self.img.setPixmap(pm.scaled(box, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                                       if pm.width() > box.width() or pm.height() > box.height() else pm)
-                    self.stack.setCurrentWidget(self.img)
+                if not self.pv.show_image(content):
+                    self.pv.clear("Bild konnte nicht geladen werden.")
+            elif kind == "file":
+                cap = self.pv.show_file(content)
+                if not caption:
+                    self.cap.setText(cap)
             else:
-                self.html.setText(content)
-                self.stack.setCurrentWidget(self.html)
+                self.pv.show_html(content, card=True)
         if self.actions_for:
             for text, fn in self.actions_for(*k):
                 b = QPushButton(text)
@@ -352,54 +317,18 @@ class FolderBrowser(QWidget):
 
     def preview(self):
         f = self.selected_file()
-        self._pm = None
         if not f:
             p = self.current_path()
-            self.empty.setText("Datei anklicken für die Vorschau" if p and Path(p).exists()
-                               else "Ordner nicht erreichbar – ist die externe Festplatte angesteckt?" if p
-                               else "Noch kein Ordner verknüpft – „+ Ordner verknüpfen …“")
-            self.stack.setCurrentWidget(self.empty)
+            self.pv.clear("Datei anklicken für die Vorschau" if p and Path(p).exists()
+                          else "Ordner nicht erreichbar – ist die externe Festplatte angesteckt?" if p
+                          else "Noch kein Ordner verknüpft – „+ Ordner verknüpfen …“")
             self.cap.setText("")
             return
-        ext = os.path.splitext(f)[1].lower()
-        name = Path(f).name
-        if ext in VORSCHAU:
-            r = QImageReader(f)
-            r.setAutoTransform(True)
-            sz = r.size()
-            box = QSize(max(self.stack.width(), 300), max(self.stack.height(), 300))
-            if sz.isValid() and (sz.width() > box.width() or sz.height() > box.height()):
-                r.setScaledSize(sz.scaled(box, Qt.KeepAspectRatio))
-            img = r.read()
-            if not img.isNull():
-                self._pm = QPixmap.fromImage(img)
-                self.img.setPixmap(self._pm)
-                self.stack.setCurrentWidget(self.img)
-                dims = f" · {sz.width()} × {sz.height()}" if sz.isValid() else ""
-                self.cap.setText(f"{name}{dims} · Doppelklick öffnet im Bildprogramm")
-                return
-        if ext == ".pdf":
-            from .imaging import load_pdf_copy
-            try:
-                load_pdf_copy(self.pdfdoc, f, self)
-                self.stack.setCurrentWidget(self.pdfview)
-                self.cap.setText(f"{name} · Doppelklick öffnet die Datei")
-                return
-            except Exception:
-                pass
-        self.empty.setText(("RAW-Datei – keine Vorschau.\n" if ext in RAW else "Keine Vorschau für diesen Dateityp.\n")
-                           + "Doppelklick öffnet sie im Standardprogramm.")
-        self.stack.setCurrentWidget(self.empty)
-        self.cap.setText(name)
+        cap = self.pv.show_file(f)
+        self.cap.setText(f"{cap} · Doppelklick öffnet die Datei" if cap else Path(f).name)
 
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        if self._pm is not None:
-            box = self.img.size()
-            pm = self._pm
-            if pm.width() > box.width() or pm.height() > box.height():
-                pm = pm.scaled(box, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self.img.setPixmap(pm)
+    def release(self):
+        self.pv.release()
 
     def open_selected(self, *_):
         from .dialogs import open_file

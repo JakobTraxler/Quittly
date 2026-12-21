@@ -105,6 +105,26 @@ def check_async(on_done, on_failed=None):
     QThreadPool.globalInstance().start(_Check(sig))
 
 
+def friendly_error(msg):
+    """Technische Fehler in verständlichen Text übersetzen."""
+    low = str(msg).lower()
+    if any(k in low for k in ("getaddrinfo", "name or service", "nodename", "temporary failure in name",
+                              "no address", "errno 11001", "errno -2", "errno -3")):
+        return ("Keine Internetverbindung zu GitHub.\n\nBitte prüfe, ob du online bist – manchmal blockiert auch "
+                "eine Firewall, ein Virenscanner, ein VPN oder ein Firmennetz den Zugriff. Später einfach nochmal "
+                "versuchen.")
+    if any(k in low for k in ("timed out", "timeout")):
+        return "GitHub hat nicht rechtzeitig geantwortet. Bitte später nochmal versuchen."
+    if "ssl" in low or "certificate" in low:
+        return ("Die sichere Verbindung zu GitHub hat nicht geklappt (Zertifikat). Das passiert oft mit Virenscannern "
+                "oder Firmen-Proxys, die Verbindungen prüfen. Später nochmal versuchen.")
+    if "403" in low or "rate limit" in low:
+        return "GitHub hat zu viele Anfragen gezählt. In einer Stunde klappt es wieder."
+    if "404" in low:
+        return "Auf GitHub ist noch keine Version veröffentlicht."
+    return "Konnte nicht nach Updates suchen. Bitte später nochmal versuchen."
+
+
 # ---------------------------------------------------------------- Oberfläche
 def check_on_start(main):
     """Beim Start (höchstens einmal am Tag): still prüfen, nur bei neuer Version melden."""
@@ -138,8 +158,9 @@ def check_manual(parent, on_finished=None):
 
     def failed(msg):
         QApplication.restoreOverrideCursor()
-        QMessageBox.warning(parent, "Update-Prüfung", "Konnte nicht nach Updates suchen (keine Verbindung zu "
-                            f"GitHub?).\n\n{msg}")
+        box = QMessageBox(QMessageBox.Information, "Update-Prüfung", friendly_error(msg), QMessageBox.Ok, parent)
+        box.setDetailedText(str(msg))
+        box.exec()
         if on_finished:
             on_finished()
     check_async(done, failed)
@@ -234,6 +255,8 @@ class UpdateDialog(QDialog):
             return True
         except Exception as e:  # noqa: BLE001
             prog.close()
-            QMessageBox.warning(self, "Update", f"Download fehlgeschlagen:\n{e}\n\nDu kannst das Update auch "
-                                f"manuell laden: {RELEASES}")
+            box = QMessageBox(QMessageBox.Warning, "Update", f"Download fehlgeschlagen.\n\n{friendly_error(e)}"
+                              f"\n\nDu kannst das Update auch manuell laden: {RELEASES}", QMessageBox.Ok, self)
+            box.setDetailedText(str(e))
+            box.exec()
             return False

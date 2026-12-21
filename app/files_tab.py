@@ -103,20 +103,10 @@ class FilesTab(QWidget):
         pl.setContentsMargins(0, 0, 0, 0)
         self.prev_title = QLabel("<b>Vorschau</b>")
         pl.addWidget(self.prev_title)
-        self.stack = QStackedWidget()
-        self.empty = QLabel("Datei anklicken für eine Vorschau.\nDoppelklick öffnet sie.")
-        self.empty.setAlignment(Qt.AlignCenter)
-        self.empty.setObjectName("hint")
-        self.pdfdoc = QPdfDocument(self)
-        self.pdfview = QPdfView()
-        self.pdfview.setDocument(self.pdfdoc)
-        self.pdfview.setPageMode(QPdfView.PageMode.MultiPage)
-        self.pdfview.setZoomMode(QPdfView.ZoomMode.FitToWidth)
-        self.img = QLabel()
-        self.img.setAlignment(Qt.AlignCenter)
-        for w in (self.empty, self.pdfview, self.img):
-            self.stack.addWidget(w)
-        pl.addWidget(self.stack, 1)
+        from .preview import FilePreview
+        self.pv = FilePreview("dokumente", empty_text="Datei anklicken für eine Vorschau.\nDoppelklick öffnet sie.")
+        self.pv.on_double = self.open_selected
+        pl.addWidget(self.pv, 1)
         # Infokasten zu Belegen/Rechnungen (Buchung, Betrag …)
         self.info = QLabel()
         self.info.setObjectName("infoCard")
@@ -362,36 +352,24 @@ class FilesTab(QWidget):
 
     def preview(self):
         files = self.selected_files()
-        self.pdfdoc.close()
         if len(files) == 1:
             self.update_info(files[0])
         else:
             self.info_box.setVisible(False)
         if len(files) != 1:
-            self.stack.setCurrentWidget(self.empty)
+            self.pv.clear("Datei anklicken für eine Vorschau.\nDoppelklick öffnet sie." if not files
+                          else f"{len(files)} Dateien markiert.")
             self.prev_title.setText("<b>Vorschau</b>")
             return
         f = files[0]
-        self.prev_title.setText(f"<b>{f.name}</b>")
-        ext = f.suffix.lower()
-        if ext == ".pdf":
-            load_pdf_copy(self.pdfdoc, f, self)
-            self.stack.setCurrentWidget(self.pdfview)
-        elif ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"):
-            pm = QPixmap(str(f))
-            self.img.setPixmap(pm.scaled(self.stack.width() - 10, self.stack.height() - 10, Qt.KeepAspectRatio,
-                                         Qt.SmoothTransformation))
-            self.stack.setCurrentWidget(self.img)
-        else:
-            self.empty.setText("Für diesen Dateityp gibt es keine Vorschau.\nDoppelklick öffnet die Datei.")
-            self.stack.setCurrentWidget(self.empty)
+        cap = self.pv.show_file(f)
+        self.prev_title.setText(f"<b>{f.name}</b>" + (f"<span style='color:#8b93a1'> · {cap.split(' · ', 1)[1]}"
+                                                       f"</span>" if " · " in cap else ""))
 
     # ------------------------------------------------------------ Dateizugriff
     def _release(self):
         """Vorschau schließen – sonst hält Quittly selbst die Datei offen und Windows sperrt sie."""
-        self.pdfdoc.close()
-        self.img.clear()
-        self.stack.setCurrentWidget(self.empty)
+        self.pv.clear()
         QApplication.processEvents()
 
     def _safe(self, op, what):

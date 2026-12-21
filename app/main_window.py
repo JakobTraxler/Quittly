@@ -569,6 +569,32 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def open_item(self, kind, rid, parent=None):
+        """Verknüpften Eintrag öffnen (Doppelklick in Listen): contact / job / doc / booking / trip."""
+        from . import dialogs as D
+        if not rid:
+            return
+        parent = parent or self
+        ok = False
+        if kind == "contact":
+            ok = D.ContactDialog(self.db, rid, parent=parent).exec()
+        elif kind == "job":
+            from .jobs import JobDialog
+            ok = JobDialog(self, rid, parent).exec()
+            ok = True
+        elif kind == "doc":
+            d = self.db.one("SELECT typ FROM documents WHERE id=?", (rid,))
+            if d:
+                ok = D.DocumentDialog(self.db, d["typ"], rid, parent).exec()
+        elif kind == "booking":
+            b = self.db.one("SELECT art FROM bookings WHERE id=?", (rid,))
+            if b:
+                ok = D.BookingDialog(self.db, b["art"], rid, parent=parent).exec()
+        elif kind == "trip":
+            ok = D.TripDialog(self.db, rid, parent).exec()
+        if ok:
+            self.changed()
+
     def global_search(self):
         D.GlobalSearchDialog(self).exec()
 

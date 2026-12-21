@@ -1036,13 +1036,15 @@ class BuchungenTab(QWidget):
                 items = [cell(iso_to_de(b["datum"]), data=b["id"], sort=(b["datum"], b["id"])),
                          cell("💶 Bar" if b["zahlungsart"] == "Bar" else "Bank",
                               color="#92400e" if b["zahlungsart"] == "Bar" else MUTED),
-                         cell(b["beschreibung"], bold=True), cell(names.get(b["contact_id"], "")),
+                         cell(b["beschreibung"], bold=True), cell(names.get(b["contact_id"], ""), data=b["contact_id"]),
                          cat_cell(b),
                          cell(("+" if e else "−") + eur(b["betrag"]), True, sort=betrag, color=GREEN if e else RED,
                               bold=True),
-                         belege_cell(b["n_belege"]), cell(jobs.get(b["job_id"], ""), color="#db2777"),
+                         belege_cell(b["n_belege"]), cell(jobs.get(b["job_id"], ""), color="#db2777",
+                                                          data=b["job_id"]),
                          cell(", ".join(nummern.get(x, "") for x in alloc.get(b["id"], [b["invoice_id"]] if
-                                                                              b["invoice_id"] else []))),
+                                                                              b["invoice_id"] else [])),
+                              data=(alloc.get(b["id"]) or ([b["invoice_id"]] if b["invoice_id"] else [None]))[0]),
                          cell(b["notiz"] or "")]
                 if tip:
                     items[5].setToolTip(tip)
@@ -1116,8 +1118,16 @@ class BuchungenTab(QWidget):
         if idx.column() == 9:
             return    # Notiz wird direkt bearbeitet
         bid = self.table.item(idx.row(), 0).data(Qt.UserRole)
+        it = self.table.item(idx.row(), idx.column())
+        rid = it.data(Qt.UserRole) if it else None
         if idx.column() == 6:
             open_belege(self.main.db, bid, self)
+        elif idx.column() == 3 and rid:
+            self.main.open_item("contact", rid, self)
+        elif idx.column() == 7 and rid:
+            self.main.open_item("job", rid, self)
+        elif idx.column() == 8 and rid:
+            self.main.open_item("doc", rid, self)
         else:
             self.edit(bid)
 
@@ -1611,7 +1621,8 @@ class EquipmentTab(QWidget):
 
 # ====================================================================== Rechnungen & Angebote
 class DocumentsTab(QWidget):
-    COLS = ["Typ", "Kunde", "Nummer", "Ausgestellt am", "Fällig / gültig bis", "Betrag", "Status", "Bezahlt am", ""]
+    COLS = ["Typ", "Kunde", "Nummer", "Ausgestellt am", "Fällig / gültig bis", "Betrag", "Status", "Bezahlt am",
+            "Auftrag", ""]
 
     def __init__(self, main):
         super().__init__()
@@ -1645,9 +1656,10 @@ class DocumentsTab(QWidget):
         self.table = make_table(self.COLS)
         self.table._defaults[1] = 250
         self.table._defaults[6] = 158
-        self.table._defaults[8] = 160
+        self.table._defaults[8] = 170
+        self.table._defaults[9] = 160
         self.table.verticalHeader().setDefaultSectionSize(42)
-        self.table.doubleClicked.connect(self.edit)
+        self.table.doubleClicked.connect(self.double)
         self.table.sortItems(2, Qt.DescendingOrder)
         lay.addWidget(self.table)
         leg = QHBoxLayout()
@@ -1663,6 +1675,7 @@ class DocumentsTab(QWidget):
         db = self.main.db
         typ = {1: "Rechnung", 2: "Angebot"}.get(self.filter.currentIndex())
         names = {r["id"]: db.contact_label(r) for r in db.contacts()}
+        jobs = {r["id"]: r["titel"] for r in db.q("SELECT id, titel FROM jobs")}
         paid = {r["document_id"]: r["s"] for r in db.q("SELECT document_id, SUM(betrag) s FROM payments "
                                                          "GROUP BY document_id")}
         t = self.table
@@ -1674,13 +1687,18 @@ class DocumentsTab(QWidget):
                 nummer = (d["nummer"] or "(Entwurf)") + ("  ⤓" if d["importiert"] else "")
                 total = db.document_total(d["id"])
                 open_amt = (abs(total) - paid.get(d["id"], 0.0)) if d["typ"] == "Rechnung" else 0
-                items = [cell(d["typ"], data=d["id"]), cell(kunde), cell(nummer, sort=d["nummer"] or "~"),
+                jid = d["job_id"] if "job_id" in d.keys() else None
+                items = [cell(d["typ"], data=d["id"]), cell(kunde, data=d["contact_id"]),
+                         cell(nummer, sort=d["nummer"] or "~"),
                          cell(iso_to_de(d["datum"]), sort=d["datum"] or ""),
                          cell(iso_to_de(d["faellig"]), sort=d["faellig"] or ""),
                          cell(eur(total), True, sort=total, bold=True), cell("", sort=st),
                          cell(iso_to_de(d["bezahlt_am"]) if d["bezahlt_am"] else
                               (f"teilw. – offen {eur(open_amt)}" if 0.005 < open_amt < abs(total) - 0.005 else ""),
-                              sort=d["bezahlt_am"] or ""), cell("")]
+                              sort=d["bezahlt_am"] or ""),
+                         cell(("↗ " + (jobs.get(jid) or "")) if jid else "", data=jid), cell("")]
+                if jid:
+                    items[8].setToolTip("Doppelklick öffnet den Auftrag")
                 for it in items:
                     it.setBackground(color)
                     if st == "Storniert":
@@ -1732,7 +1750,7 @@ class DocumentsTab(QWidget):
                                         "font-size:11px; font-weight:600")
                     hl.addWidget(badge)
                 hl.addStretch()
-                t.setCellWidget(r, 8, w)
+                t.setCellWidget(r, 9, w)
 
     def open_folders(self, did):
         from PySide6.QtWidgets import QMenu
@@ -1781,6 +1799,16 @@ class DocumentsTab(QWidget):
         if d:
             self.dialog(d["typ"], d["id"]).exec()
             self.main.changed()
+
+    def double(self, idx):
+        """Doppelklick: auf Kunde → Kontakt, auf Auftrag → Auftrag, sonst Rechnung/Angebot öffnen."""
+        it = self.table.item(idx.row(), idx.column())
+        rid = it.data(Qt.UserRole) if it else None
+        if idx.column() == 1 and rid:
+            return self.main.open_item("contact", rid, self)
+        if idx.column() == 8 and rid:
+            return self.main.open_item("job", rid, self)
+        self.edit()
 
     # -- Status
     def status_changed(self, did, status):
@@ -2114,7 +2142,7 @@ class TripsTab(QWidget):
         bar.addStretch()
         lay.addLayout(bar)
         self.table = make_table(self.COLS)
-        self.table.doubleClicked.connect(self.edit)
+        self.table.doubleClicked.connect(self.double)
         self.table.sortItems(0, Qt.DescendingOrder)
         lay.addWidget(self.table)
         self.sum = QLabel()
@@ -2135,7 +2163,7 @@ class TripsTab(QWidget):
                 km_sum += km
                 eur_sum += amount
                 add_row(t, [cell(iso_to_de(tr["datum"]), data=tr["id"], sort=tr["datum"]), cell(tr["zweck"], bold=True),
-                            cell(tr["start"]), cell(tr["ziel"]), cell(names.get(tr["contact_id"], "")),
+                            cell(tr["start"]), cell(tr["ziel"]), cell(names.get(tr["contact_id"], ""), data=tr["contact_id"]),
                             cell(f"{km:.1f}".replace(".", ",") + (" (H+R)" if tr["hin_zurueck"] else ""), True, sort=km),
                             cell(eur(tr["satz"]), True, sort=tr["satz"]),
                             cell(eur(amount), True, sort=amount, color=RED, bold=True),
@@ -2148,6 +2176,12 @@ class TripsTab(QWidget):
     def new(self):
         if D.TripDialog(self.main.db, parent=self).exec():
             self.main.changed()
+
+    def double(self, idx):
+        it = self.table.item(idx.row(), idx.column())
+        if idx.column() == 4 and it and it.data(Qt.UserRole):
+            return self.main.open_item("contact", it.data(Qt.UserRole), self)
+        self.edit()
 
     def edit(self, *_):
         tid = selected_id(self.table)
@@ -2737,6 +2771,9 @@ class SettingsTab(QWidget):
         self.versions = QTextBrowser()
         self.versions.setOpenExternalLinks(False)
         self.versions.setObjectName("versionView")
+        self._open_versions = None
+        self.versions.setOpenLinks(False)
+        self.versions.anchorClicked.connect(self._toggle_version)
         self.versions.setHtml(changelog_html())
         self.versions.setMinimumHeight(560)
         pl.addWidget(self.versions, 1)
@@ -2789,6 +2826,20 @@ class SettingsTab(QWidget):
     def fragen_preset(self):
         from .core import FRAGEBOGEN
         self.fragen.setPlainText("\n".join(FRAGEBOGEN[self.main.db.branche()]))
+
+    def _toggle_version(self, url):
+        from .changelog import VERSIONEN, changelog_html
+        u = url.toString()
+        if not u.startswith("toggle:"):
+            QDesktopServices.openUrl(url)
+            return
+        ver = u.split(":", 1)[1]
+        if self._open_versions is None:
+            self._open_versions = {VERSIONEN[0][0]}
+        self._open_versions ^= {ver}
+        pos = self.versions.verticalScrollBar().value()
+        self.versions.setHtml(changelog_html(self._open_versions))
+        self.versions.verticalScrollBar().setValue(pos)
 
     # ------------------------------------------------------------ Updates
     def update_info(self):

@@ -1031,8 +1031,7 @@ class JobDialog(QDialog):
             for a in att:
                 f = db.data_dir / a["pfad"]
                 if f.exists():
-                    kindf = "pdf" if f.suffix.lower() == ".pdf" else "image"
-                    return (kindf, str(f), cap + (f" · Beleg 1 von {len(att)}" if len(att) > 1 else ""))
+                    return ("file", str(f), cap + (f" · Beleg 1 von {len(att)}" if len(att) > 1 else ""))
             return ("html", f"<b>{html_escape(b['beschreibung'])}</b><br>{cap}<br>Kategorie: {b['kat'] or '–'}"
                             "<br><br><span style='color:#b45309'>Noch kein Beleg angehängt.</span>", cap)
         if kind == "trip":
