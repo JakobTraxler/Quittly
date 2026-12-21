@@ -33,6 +33,24 @@ def finalize(db, did):
     return db.one("SELECT * FROM documents WHERE id=?", (did,))
 
 
+def rerender_final(db, did):
+    """Festgeschriebenes Dokument wurde nachträglich geändert: alte PDF als …_v1.pdf (v2 …) aufheben, neue erstellen."""
+    d = db.one("SELECT * FROM documents WHERE id=?", (did,))
+    if not d or not d["nummer"]:
+        return None
+    if d["pdf_pfad"]:
+        old = db.data_dir / d["pdf_pfad"]
+        if old.exists():
+            n = 1
+            while old.with_name(f"{old.stem}_v{n}.pdf").exists():
+                n += 1
+            old.rename(old.with_name(f"{old.stem}_v{n}.pdf"))
+    path = pdf_target(db, d)
+    render_document_pdf(db, did, path, watermark=False)
+    db.run("UPDATE documents SET pdf_pfad=? WHERE id=?", (path.relative_to(db.data_dir).as_posix(), did))
+    return path
+
+
 def pdf_file(db, d):
     """Pfad zum gespeicherten PDF (wird neu erzeugt, falls es fehlt)."""
     if d["pdf_pfad"]:
@@ -44,8 +62,9 @@ def pdf_file(db, d):
         render_document_pdf(db, d["id"], f)
         db.run("UPDATE documents SET pdf_pfad=? WHERE id=?", (f.relative_to(db.data_dir).as_posix(), d["id"]))
         return f
-    f = Path(tempfile.gettempdir()) / f"Vorschau_{d['typ']}_{d['id']}.pdf"
-    render_document_pdf(db, d["id"], f)
+    name = re.sub(r'[\\/:*?"<>|]+', " ", (d["betreff"] or "").strip())[:50].strip()
+    f = Path(tempfile.gettempdir()) / "Quittly" / f"Entwurf {d['typ']}{(' ' + name) if name else ''}.pdf"
+    render_document_pdf(db, d["id"], f, watermark=True)
     return f
 
 

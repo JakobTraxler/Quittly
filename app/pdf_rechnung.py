@@ -646,7 +646,38 @@ def _writer(target):
     return w
 
 
-def render_pdf(db, doc, items, out_path):
+def add_watermark(pdf_path, text="ENTWURF"):
+    """Schräges, hellgraues Wasserzeichen auf jede Seite (für Entwürfe, die man trotzdem verschickt)."""
+    from pypdf import PdfReader, PdfWriter
+    from PySide6.QtGui import QColor, QFont
+    wm = Path(str(pdf_path) + ".wm.pdf")
+    w = _writer(str(wm))
+    p = QPainter(w)
+    f = QFont("Arial")
+    f.setPixelSize(int(w.width() * 0.16))
+    f.setBold(True)
+    p.setFont(f)
+    c = QColor(150, 150, 150, 70)
+    p.setPen(c)
+    p.translate(w.width() / 2, w.height() / 2)
+    p.rotate(-35)
+    fm = p.fontMetrics()
+    p.drawText(-fm.horizontalAdvance(text) // 2, fm.ascent() // 2, text)
+    p.end()
+    stamp = PdfReader(str(wm)).pages[0]
+    rd = PdfReader(str(pdf_path))
+    wr = PdfWriter()
+    for pg in rd.pages:
+        pg.merge_page(stamp)
+        wr.add_page(pg)
+    tmp = Path(str(pdf_path) + ".tmp")
+    with open(tmp, "wb") as fh:
+        wr.write(fh)
+    tmp.replace(pdf_path)
+    wm.unlink(missing_ok=True)
+
+
+def render_pdf(db, doc, items, out_path, watermark=False):
     """doc/items dürfen Datenbank-Zeilen oder einfache dicts sein."""
     buf = QBuffer()
     buf.open(QIODevice.WriteOnly)
@@ -672,12 +703,19 @@ def render_pdf(db, doc, items, out_path):
             extra.unlink(missing_ok=True)
         except Exception:
             pass
+    if watermark:
+        try:
+            add_watermark(out_path)
+        except Exception:  # noqa: BLE001
+            pass
     return out_path
 
 
-def render_document_pdf(db, doc_id, out_path):
+def render_document_pdf(db, doc_id, out_path, watermark=None):
     doc = db.one("SELECT * FROM documents WHERE id=?", (doc_id,))
-    return render_pdf(db, doc, db.document_items(doc_id), out_path)
+    if watermark is None:
+        watermark = not doc["nummer"]
+    return render_pdf(db, doc, db.document_items(doc_id), out_path, watermark)
 
 
 class _ReminderLayout(_Layout):

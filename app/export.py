@@ -392,3 +392,19 @@ def export_steuerberater_zip(db, von, bis, path):
     import shutil
     shutil.rmtree(tmp, ignore_errors=True)
     return n
+
+
+# ---------------------------------------------------------------- Privatmodus: Steuer-Exporte nie mit Privatem
+def _business_only(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def wrap(db, *a, **k):
+        with db.only_business():
+            return fn(db, *a, **k)
+    return wrap
+
+
+for _n in ("export_excel", "export_pdf", "export_belege_zip", "export_eur_pdf", "export_eur_excel", "export_e1a_pdf",
+           "export_steuerberater_zip"):
+    globals()[_n] = _business_only(globals()[_n])

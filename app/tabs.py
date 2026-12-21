@@ -667,6 +667,17 @@ class OverviewTab(QWidget):
             a.toggled.connect(lambda on, k=key: self.set_option(k, on))
             self.opt_actions[key] = a
         cust.setMenu(m)
+        self.basis = QComboBox()
+        self.basis.addItem("nach Zahlungsdatum (Steuer)", "steuer")
+        self.basis.addItem("nach Leistungsdatum", "leistung")
+        self.basis.setToolTip("Steuer: zählt, wann das Geld geflossen ist (bzw. ein abweichend eingetragenes Steuerjahr).\n"
+                              "Leistungsdatum: zeigt Einnahmen/Ausgaben im Monat der Leistung – nur zur Ansicht, "
+                              "Exporte bleiben steuerlich.")
+        self.basis.setCurrentIndex(max(self.basis.findData(main.db.setting("uebersicht_basis", "steuer")), 0))
+        self.basis.currentIndexChanged.connect(lambda *_: (self.main.db.set_setting("uebersicht_basis",
+                                                                                     self.basis.currentData()),
+                                                           self.refresh()))
+        self.head.layout().addWidget(self.basis, 0, Qt.AlignTop)
         self.head.layout().addWidget(cust, 0, Qt.AlignTop)
         lay.addWidget(self.head)
         cards = QHBoxLayout()
@@ -724,8 +735,10 @@ class OverviewTab(QWidget):
             a.blockSignals(True)
             a.setChecked(self.opt(key))
             a.blockSignals(False)
-        s = db.summary(year)
-        self.head.title_label.setText(f"Übersicht {year}" if year else "Übersicht – alle Jahre")
+        basis = self.basis.currentData() or "steuer"
+        s = db.summary(year, basis=basis)
+        self.head.title_label.setText((f"Übersicht {year}" if year else "Übersicht – alle Jahre")
+                                      + (" · nach Leistungsdatum" if basis == "leistung" else ""))
         self.c_ein.value.setText(eur(s["einnahmen"]))
         self.c_aus.value.setText(eur(s["ausgaben"]))
         self.c_gew.value.setText(eur(s["gewinn"]))
@@ -744,10 +757,10 @@ class OverviewTab(QWidget):
             today = date.today()
             if year == today.year:
                 cut = today.strftime("%m-%d")
-                prev = db.summary(year - 1, cutoff=cut)
+                prev = db.summary(year - 1, cutoff=cut, basis=basis)
                 lbl = f"zum Vorjahr (bis {today:%d.%m.})"
             else:
-                prev = db.summary(year - 1)
+                prev = db.summary(year - 1, basis=basis)
                 lbl = f"zu {year - 1}"
         for card, key, good in ((self.c_ein, "einnahmen", True), (self.c_aus, "ausgaben", False),
                                 (self.c_gew, "gewinn", True)):
@@ -1845,8 +1858,17 @@ class DocumentsTab(QWidget):
         d = self.doc(did)
         if d["nummer"]:
             return d
-        if QMessageBox.question(self, "Festschreiben?", "Der Entwurf wird zum Versenden festgeschrieben "
-                                "(Nummer vergeben). Fortfahren?") != QMessageBox.Yes:
+        box = QMessageBox(QMessageBox.Question, "Entwurf versenden",
+                          f"Das ist noch ein Entwurf ({d['typ']} ohne Nummer).", parent=self)
+        box.setInformativeText("Festschreiben vergibt die Nummer. Du kannst ihn aber auch als Entwurf (mit "
+                               "Wasserzeichen „ENTWURF“) weitergeben – z. B. zur Abstimmung mit dem Kunden.")
+        fin = box.addButton("Festschreiben", QMessageBox.AcceptRole)
+        dr = box.addButton("Als Entwurf (Wasserzeichen)", QMessageBox.ActionRole)
+        box.addButton("Abbrechen", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is dr:
+            return d
+        if box.clickedButton() is not fin:
             return None
         d = docops.finalize(self.main.db, did)
         self.main.changed()
@@ -1858,7 +1880,8 @@ class DocumentsTab(QWidget):
         if not d:
             return
         fn, _ = QFileDialog.getSaveFileName(self, "PDF exportieren",
-                                            str(Path.home() / "Downloads" / f"{d['nummer']}.pdf"), "PDF (*.pdf)")
+                                            str(Path.home() / "Downloads" / f"{d['nummer'] or 'Entwurf'}.pdf"),
+                                            "PDF (*.pdf)")
         if fn:
             docops.export_copy(self.main.db, d, fn)
             self.main.statusBar().showMessage(f"Exportiert: {fn}", 6000)
@@ -1922,17 +1945,8 @@ class DocumentsTab(QWidget):
         if not d or d["typ"] != "Angebot":
             QMessageBox.information(self, "Angebot wählen", "Bitte zuerst ein Angebot in der Liste anklicken.")
             return
-        tpl = db.template(None, "Rechnung")
-        nd = dict(typ="Rechnung", datum=heute_iso(),
-                  faellig=(date.today() + timedelta(days=int(tpl.get("tage") or 7))).isoformat(),
-                  contact_id=d["contact_id"], empfaenger=d["empfaenger"], betreff=d["betreff"],
-                  einleitung=tpl.get("einleitung", ""), schluss=tpl.get("schluss", ""), lieferdatum=heute_iso(),
-                  anrede=d["anrede"], kundennummer=d["kundennummer"], vorlage_id=tpl.get("id"))
-        new_id = db.save_document(nd, [dict(it) for it in db.document_items(d["id"])])
-        db.run("UPDATE documents SET aus_angebot=? WHERE id=?", (d["id"], new_id))
-        if not d["nummer"]:
-            docops.finalize(db, d["id"])
-        db.run("UPDATE documents SET status='Angenommen' WHERE id=?", (d["id"],))
+        from .jobs import offer_to_invoice
+        new_id = offer_to_invoice(db, d["id"], self)
         self.main.changed()
         self.dialog("Rechnung", new_id).exec()
         self.main.changed()
@@ -2581,13 +2595,15 @@ class SettingsTab(QWidget):
         self.km_kunde.setDecimals(2)
         self.km_kunde.setSingleStep(0.05)
         self.km_kunde.setSuffix(" € pro km")
-        fp.addRow("km-Satz für Kunden", self.km_kunde)
+        self.km_kunde.editingFinished.connect(
+            lambda: self.main.db.set_setting("km_satz_kunde", f"{self.km_kunde.value():.2f}"))
         self.miet_auf = QDoubleSpinBox()
         self.miet_auf.setRange(0, 500)
         self.miet_auf.setDecimals(0)
         self.miet_auf.setSuffix(" %")
         fp.addRow("Aufschlag auf Mietmaterial", self.miet_auf)
-        self.prefill.toggled.connect(lambda on: (self.km_kunde.setEnabled(on), self.miet_auf.setEnabled(on)))
+        fp.addRow("", hint("Den km-Satz für Kunden findest du unter Buchhaltung → Fahrtenbuch (neben deinem eigenen)."))
+        self.prefill.toggled.connect(lambda on: self.miet_auf.setEnabled(on))
         prr = QHBoxLayout()
         prr.addWidget(hint("Gilt für „+ Rechnung“ und die Schlussrechnung im Auftrag. Der km-Satz wird auch bei "
                            "„+ Aus Fahrtenbuch“ in der Rechnung verwendet. Positionen, die nicht passen, einfach "
@@ -2658,9 +2674,13 @@ class SettingsTab(QWidget):
         self.km_satz.editingFinished.connect(lambda: self.main.db.set_setting("km_satz", self.km_satz.value()))
         self.fahrt_start = QLineEdit()
         self.fahrt_start.editingFinished.connect(lambda: self.main.db.set_setting("fahrt_start", self.fahrt_start.text()))
-        f6.addRow("Kilometergeld (PKW)", self.km_satz)
+        f6.addRow("Kilometergeld für dich (Steuer)", self.km_satz)
+        f6.addRow("", hint("Amtlich seit 1.1.2025: 0,50 €/km für PKW, max. 30.000 km/Jahr. Das ist deine "
+                           "Betriebsausgabe im Fahrtenbuch. Gilt für neue Fahrten."))
+        f6.addRow("km-Satz für Kunden (Rechnung)", self.km_kunde)
+        f6.addRow("", hint("Was du dem Kunden pro km verrechnest – frei wählbar, z. B. 0,60 € (inkl. Zeit). "
+                           "Wird beim Übernehmen von Fahrten auf Rechnungen verwendet."))
         f6.addRow("Standard-Startort", self.fahrt_start)
-        f6.addRow("", hint("Amtlich seit 1.1.2025: 0,50 €/km für PKW, max. 30.000 km/Jahr. Gilt für neue Fahrten."))
         pl.addWidget(g6)
         pl.addStretch()
         self.tabs.addTab(pg, "Buchhaltung")
@@ -2920,7 +2940,6 @@ class SettingsTab(QWidget):
         self.prefill.setChecked(db.setting("rechnung_vorbefuellen", "1") == "1")
         self.km_kunde.setValue(float(db.setting("km_satz_kunde", "0.50") or 0.5))
         self.miet_auf.setValue(float(db.setting("miet_aufschlag", "0") or 0))
-        self.km_kunde.setEnabled(self.prefill.isChecked())
         self.miet_auf.setEnabled(self.prefill.isChecked())
         self.own_title.setText(db.firm_name(o) or o["name"] or "Noch keine Firmendaten")
         self.own_sub.setText(o["name"] if o["firma"] and o["name"] and o["firma"] != o["name"] else

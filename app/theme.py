@@ -26,7 +26,7 @@ _dark = False
 DARK_MAP = {
     "#f5f3ff": "#2a2440", "#4c1d95": "#ddd6fe", "#faf9ff": "#232231", "#5b21b6": "#c4b5fd",
     "#bbf7d0": "#1f4d33", "#f0fdf4": "#16281e", "#f8fbff": "#1c2432", "#f8fafc": "#1b1e25", "#93c5fd": "#3b5b8f",
-    "#cbd5e1": "#3a404c", "#eff6ff": "#1a2538",
+    "#cbd5e1": "#3a404c", "#eff6ff": "#1a2538", "#bfdbfe": "#2c3d5c", "#1e3a8a": "#bfdbfe",
     "#f6f7f9": "#15171c",                     # Fensterhintergrund
     "#ffffff": "#1e2128", "#fff": "#1e2128",  # Flächen (Karten, Felder, Knöpfe)
     "#fafafa": "#23262e", "#fafbfc": "#23262e", "#f9fafb": "#262a32", "#f5f6f8": "#2a2e37",
@@ -39,7 +39,7 @@ DARK_MAP = {
     "#111827": "#f3f4f6",
     "#fffbeb": "#2d2716", "#fde68a": "#5c4b1c", "#92400e": "#fcd34d", "#fcd34d": "#fcd34d",
     "#ecfdf5": "#12312a", "#fef2f2": "#3a1d20", "#fecaca": "#5b2a2d", "#fee2e2": "#3f2124",
-    "#fef3c7": "#3a3016", "#d1fae5": "#173a2e", "#dbeafe": "#1b2b47", "#e0e7ff": "#232a4a",
+    "#fef3c7": "#3a3016", "#d1fae5": "#173a2e", "#dbeafe": "#1b2b47", "#1e40af": "#93c5fd", "#e0e7ff": "#232a4a",
     "#fed7aa": "#45301a", "#a7f3d0": "#1c4a3a", "#cffafe": "#16383f", "#fbcfe8": "#43223a",
     "#e9d5ff": "#33254a", "#fff7ed": "#3a2a19", "#fdba74": "#7c4a1d", "#fff4ef": "#2f231e",
     "#8a8a8a": "#3a3e47",

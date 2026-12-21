@@ -61,7 +61,11 @@ class JobsTab(QWidget):
         bar.addWidget(button("+ Neuer Auftrag", self.new, "primary"))
         bar.addWidget(button("Öffnen", self.edit))
         bar.addWidget(button("+ Angebot", lambda: self.create_doc("Angebot")))
-        bar.addWidget(button("+ Rechnung", lambda: self.create_doc("Rechnung")))
+        rb = QToolButton()
+        rb.setText("+ Rechnung ▾")
+        rb.setPopupMode(QToolButton.InstantPopup)
+        rb.setMenu(invoice_menu(self, self.main.db, self._jid_or_hint, self.main.changed))
+        bar.addWidget(rb)
         bar.addWidget(button("Löschen", self.delete, "danger"))
         bar.addWidget(button("Status anpassen …", self.edit_statuses))
         bar.addStretch()
@@ -235,6 +239,13 @@ class JobsTab(QWidget):
         create_doc_for_job(self.main.db, jid, typ, self)
         self.main.changed()
 
+    def _jid_or_hint(self):
+        jid = selected_id(self.table)
+        if not jid:
+            QMessageBox.information(self, "Auftrag wählen", "Bitte zuerst den Auftrag anklicken, für den die Rechnung "
+                                    "erstellt werden soll.")
+        return jid
+
     def set_status(self, jid, st):
         self.main.db.run("UPDATE jobs SET status=? WHERE id=?", (st, jid))
 
@@ -329,35 +340,69 @@ class JobsTab(QWidget):
         self.main.changed()
 
 
-def create_doc_for_job(db, jid, typ, parent):
+def _anzahlung_items(db, jid, exclude_doc=None):
+    """Abzugszeilen für fertige Anzahlungsrechnungen des Auftrags."""
+    out = []
+    for d in db.job_documents(jid):
+        if d["typ"] == "Rechnung" and (d["rechnungsart"] or "") == "anzahlung" and \
+                d["status"] not in ("Entwurf", "Storniert") and d["id"] != exclude_doc:
+            out.append(dict(beschreibung=f"abzüglich Anzahlung {d['nummer'] or ''}".strip(),
+                            details=f"Rechnung vom {iso_to_de(d['datum'])}" if d["datum"] else "", menge=1,
+                            einheit="Pauschal", preis=-round(db.document_total(d["id"]), 2)))
+    return out
+
+
+def _dedupe(db, jid, items):
+    """Positionen, die schon auf einer anderen Rechnung des Auftrags stehen, weglassen (→ Hinweis)."""
+    billed = db.job_billed_texts(jid)
+    keep, skipped = [], []
+    for i in items:
+        txt = (i["beschreibung"] or "").strip().lower()
+        if txt and txt in billed and not i.get("_trip") and i["preis"] >= 0:
+            skipped.append(i["beschreibung"])
+        else:
+            keep.append(i)
+    return keep, skipped
+
+
+def create_doc_for_job(db, jid, typ, parent, empty=False):
     """Angebot/Rechnung für einen Auftrag anlegen – Kunde und Titel vorausgefüllt, eine Rechnung übernimmt die
-    Positionen aus dem (angenommenen) Angebot. Gibt True zurück, wenn gespeichert wurde."""
+    Positionen aus dem (angenommenen) Angebot, offene Fahrten/Miete/Verlängerung und zieht fertige Anzahlungen ab.
+    Schon verrechnete Positionen werden nicht doppelt übernommen. Gibt True zurück, wenn gespeichert wurde."""
     j = db.job(jid)
     preset = {"contact_id": j["contact_id"], "betreff": j["titel"] or ""}
-    if typ == "Rechnung":
-        offers = [d for d in db.job_documents(jid) if d["typ"] == "Angebot"]
-        offers.sort(key=lambda d: (d["status"] != "Angenommen", d["datum"] or ""))
-        if offers:
-            preset["items"] = [dict(beschreibung=i["beschreibung"], details=i["details"], menge=i["menge"],
-                                    einheit=i["einheit"], preis=i["preis"])
-                               for i in db.document_items(offers[0]["id"])]
-        extra = db.job_prefill_items(jid)
-        if extra:
-            preset["items"] = preset.get("items", []) + extra
-            preset["info"] = _prefill_info(extra)
+    art = ""
+    if typ == "Rechnung" and not empty:
+        _offer, items = _offer_items(db, jid)
+        items += db.job_prefill_items(jid)
+        items, skipped = _dedupe(db, jid, items)
+        anz = _anzahlung_items(db, jid)
+        if anz:
+            art = "schluss"
+            items += anz
+        if items:
+            preset["items"] = items
+        info = _prefill_info(items) if db.job_prefill_items(jid) else ""
+        if anz:
+            info = (info + "\n" if info else "") + f"Anzahlung(en) abgezogen: {len(anz)}."
+        if skipped:
+            info = (info + "\n" if info else "") + ("Schon auf einer anderen Rechnung dieses Auftrags und daher "
+                                                   "weggelassen: " + ", ".join(skipped) + ".")
+        if info:
+            preset["info"] = info
     dlg = D.DocumentDialog(db, typ, None, parent, job_id=jid, preset=preset)
-    if not dlg.exec():
-        return False
-    if typ == "Angebot" and j["status"] == "Anfrage" and \
-            any(x["name"] == "Angebot gesendet" for x in db.job_statuses()):
-        db.run("UPDATE jobs SET status='Angebot gesendet' WHERE id=?", (jid,))
-    return True
+    ok = dlg.exec()
+    if getattr(dlg, "did", None) and art:
+        db.run("UPDATE documents SET rechnungsart=? WHERE id=?", (art, dlg.did))
+    return bool(ok)
 
 
 def _prefill_info(items):
     n_t = sum(1 for i in items if i.get("_trip"))
     n_m = sum(1 for i in items if i["beschreibung"].startswith("Miete "))
     n_v = sum(1 for i in items if i["beschreibung"] == "Verlängerung")
+    if not (n_t or n_m or n_v):
+        return ""
     parts = ([f"{n_t} Fahrt(en)"] if n_t else []) + ([f"{n_m} Mietgegenstand/-gegenstände"] if n_m else []) + \
         (["Verlängerung"] if n_v else [])
     return ("Aus dem Auftrag übernommen: " + ", ".join(parts) + ".\nBitte prüfen – was nicht passt, einfach "
@@ -399,6 +444,12 @@ def add_verlaengerung(db, jid, parent):
     """Verlängerungsstunden auf den Rechnungsentwurf des Auftrags setzen (oder neue Rechnung anlegen)."""
     it = _verl_item(db, jid)
     if not it:
+        return False
+    done = [d for d in db.job_documents(jid) if d["typ"] == "Rechnung" and d["status"] not in ("Entwurf", "Storniert")
+            and any(i["beschreibung"] == "Verlängerung" for i in db.document_items(d["id"]))]
+    if done and QMessageBox.question(parent, "Verlängerung schon verrechnet",
+                                     f"Die Verlängerung steht schon auf {done[0]['nummer'] or 'einer Rechnung'}. "
+                                     "Trotzdem nochmal verrechnen?") != QMessageBox.Yes:
         return False
     drafts = [d for d in db.job_documents(jid) if d["typ"] == "Rechnung" and d["status"] == "Entwurf"]
     if drafts:
@@ -442,21 +493,79 @@ def create_anzahlung(db, jid, parent):
 def create_schluss(db, jid, parent):
     j = db.job(jid)
     _offer, items = _offer_items(db, jid)
-    extra = db.job_prefill_items(jid)
-    items += extra
-    anz = [d for d in db.job_documents(jid) if d["typ"] == "Rechnung" and (d["rechnungsart"] or "") == "anzahlung"
-           and d["status"] not in ("Entwurf", "Storniert")]
-    for d in anz:
-        items.append(dict(beschreibung=f"abzüglich Anzahlung {d['nummer'] or ''}".strip(),
-                          details=f"Rechnung vom {iso_to_de(d['datum'])}" if d["datum"] else "", menge=1,
-                          einheit="Pauschal", preis=-round(db.document_total(d["id"]), 2)))
+    items += db.job_prefill_items(jid)
+    items, skipped = _dedupe(db, jid, items)
+    anz = _anzahlung_items(db, jid)
+    items += anz
     if not anz and QMessageBox.question(parent, "Schlussrechnung",
                                         "Für diesen Auftrag gibt es noch keine fertige Anzahlungsrechnung. "
                                         "Trotzdem eine Schlussrechnung anlegen?") != QMessageBox.Yes:
         return False
     if not items:
         items = [dict(beschreibung=j["titel"] or "Leistung", details="", menge=1, einheit="Pauschal", preis=0)]
+    if skipped:
+        QMessageBox.information(parent, "Schon verrechnet", "Diese Positionen stehen schon auf einer anderen Rechnung "
+                                "des Auftrags und werden nicht nochmal übernommen:\n\n• " + "\n• ".join(skipped))
     return _new_job_invoice(db, jid, parent, items, f"Schlussrechnung – {j['titel'] or ''}".strip(" –"), "schluss")
+
+
+def offer_to_invoice(db, offer_id, parent):
+    """Angebot → Rechnung: Positionen übernehmen, Auftrag bleibt verknüpft, fertige Anzahlungen werden abgezogen.
+    Gibt die neue Rechnungs-ID zurück."""
+    from datetime import date, timedelta
+    from . import docops
+    d = db.one("SELECT * FROM documents WHERE id=?", (offer_id,))
+    tpl = db.template(None, "Rechnung")
+    jid = d["job_id"] if "job_id" in d.keys() else None
+    items = [dict(beschreibung=i["beschreibung"], details=i["details"], menge=i["menge"], einheit=i["einheit"],
+                  preis=i["preis"]) for i in db.document_items(offer_id)]
+    art = ""
+    if jid:
+        extra, _sk = _dedupe(db, jid, db.job_prefill_items(jid))
+        items += extra
+        anz = _anzahlung_items(db, jid)
+        if anz:
+            items += anz
+            art = "schluss"
+    today = date.today()
+    nd = dict(typ="Rechnung", datum=today.isoformat(),
+              faellig=(today + timedelta(days=int(db.payment_days(d["contact_id"]) or tpl.get("tage") or 7)))
+              .isoformat(),
+              contact_id=d["contact_id"], empfaenger=d["empfaenger"], betreff=d["betreff"],
+              einleitung=tpl.get("einleitung", ""), schluss=tpl.get("schluss", ""), lieferdatum=today.isoformat(),
+              anrede=d["anrede"], kundennummer=d["kundennummer"], vorlage_id=tpl.get("id"), job_id=jid,
+              rechnungsart=art)
+    new_id = db.save_document(nd, items)
+    db.run("UPDATE documents SET aus_angebot=? WHERE id=?", (offer_id, new_id))
+    if not d["nummer"]:
+        docops.finalize(db, offer_id)
+    db.run("UPDATE documents SET status='Angenommen' WHERE id=?", (offer_id,))
+    return new_id
+
+
+def invoice_menu(owner, db, get_jid, after=None):
+    """Ein gemeinsames „+ Rechnung ▾“-Menü (Auftragsliste und Auftrag)."""
+    m = QMenu(owner)
+
+    def run(fn):
+        jid = get_jid()
+        if not jid:
+            return
+        if fn(db, jid, owner) and after:
+            after()
+
+    def has_verl():
+        jid = get_jid()
+        return bool(jid and _verl_item(db, jid))
+    m.addAction("Rechnung (alles aus dem Auftrag)", lambda: run(lambda d, j, p: create_doc_for_job(d, j, "Rechnung", p)))
+    m.addAction("Anzahlungsrechnung …", lambda: run(create_anzahlung))
+    m.addAction("Schlussrechnung (abzüglich Anzahlung)", lambda: run(create_schluss))
+    verl = m.addAction("Nur Verlängerung", lambda: run(add_verlaengerung))
+    m.addSeparator()
+    m.addAction("Leere Rechnung (nur Kunde)", lambda: run(lambda d, j, p: create_doc_for_job(d, j, "Rechnung", p,
+                                                                                            empty=True)))
+    m.aboutToShow.connect(lambda: verl.setEnabled(has_verl()))
+    return m
 
 
 # ====================================================================== Auswahl zum Verknüpfen
@@ -533,6 +642,14 @@ class JobDialog(QDialog):
             info = db.job_status_info(j.get("status"))
             self.head.set_badge(j.get("status") or "", info.get("farbe") if info else None)
         lay.addWidget(self.head)
+        # Vorschläge (Status) – nie automatisch, nur ein Klick
+        self.sugg = QFrame()
+        self.sugg.setObjectName("suggestBar")
+        self.sugg_lay = QVBoxLayout(self.sugg)
+        self.sugg_lay.setContentsMargins(10, 6, 10, 6)
+        self.sugg_lay.setSpacing(4)
+        self.sugg.setVisible(False)
+        lay.addWidget(self.sugg)
         self.tabs = QTabWidget()
         D.area_tabs(self.tabs, "#db2777")
         lay.addWidget(self.tabs, 1)
@@ -735,7 +852,9 @@ class JobDialog(QDialog):
         nw.setObjectName("moreBtn")
         m2 = QMenu(nw)
         m2.addAction("Angebot erstellen", lambda: self.create_doc("Angebot"))
-        m2.addAction("Rechnung erstellen", lambda: self.create_doc("Rechnung"))
+        rm = invoice_menu(self, self.db, self._saved_jid, lambda: self._after_invoice())
+        rm.setTitle("Rechnung erstellen")
+        m2.addMenu(rm)
         m2.addAction("Fahrt erfassen", self.new_trip)
         m2.addSeparator()
         m2.addAction("Unterordner im gewählten Ordner …", self.new_subfolder)
@@ -883,13 +1002,9 @@ class JobDialog(QDialog):
     def add_folder(self):
         if not self.ensure_saved():
             return
-        d = QFileDialog.getExistingDirectory(self, "Foto-Ordner wählen", str(Path.home() / "Pictures"))
-        if not d:
-            return
-        name, ok = QInputDialog.getText(self, "Bezeichnung", "Bezeichnung (z. B. RAW, Bearbeitet, Geliefert):",
-                                        text=Path(d).name)
-        if ok:
-            self.db.add_folder(d, name.strip(), job_id=self.jid)
+        d, name = D.pick_folder(self)
+        if d:
+            self.db.add_folder(d, name, job_id=self.jid)
             self.refresh_links()
 
     def _folder(self):
@@ -993,8 +1108,61 @@ class JobDialog(QDialog):
         s = db.job_summary(jid)
         for k, v in self.kpis.items():
             v.setText(eur(s[k]))
+        if s.get("entwurf"):
+            self.kpis["offen"].setToolTip(f"Dazu {eur(s['entwurf'])} in Rechnungsentwürfen (noch nicht verschickt).")
+        self.refresh_suggestions()
         n = len(fs) + len(docs) + len(books) + len(trips)
         self.tabs.setTabText(self.tabs.indexOf(self.pg_links), f"Verknüpft ({n})" if n else "Verknüpft")
+
+    def refresh_suggestions(self):
+        while self.sugg_lay.count():
+            it = self.sugg_lay.takeAt(0)
+            w = it.widget() or (it.layout() and None)
+            if it.widget():
+                it.widget().deleteLater()
+            elif it.layout():
+                lo = it.layout()
+                while lo.count():
+                    x = lo.takeAt(0)
+                    if x.widget():
+                        x.widget().deleteLater()
+        if not self.jid:
+            self.sugg.setVisible(False)
+            return
+        dismissed = set(json.loads(QSettings("Quittly", "Quittly").value(f"vorschlaege/aus/{self.jid}", "[]")))
+        rows = [x for x in self.db.status_suggestions(self.jid) if x[0] not in dismissed]
+        for text, kind, rid, new in rows:
+            h = QHBoxLayout()
+            lb = QLabel("💡 " + text)
+            lb.setWordWrap(True)
+            h.addWidget(lb, 1)
+            ok = QPushButton("Übernehmen")
+            ok.setObjectName("primary")
+            ok.clicked.connect(lambda _=False, k=kind, r=rid, n=new: self.apply_suggestion(k, r, n))
+            no = QPushButton("Nein danke")
+            no.clicked.connect(lambda _=False, t=text: self.dismiss_suggestion(t))
+            h.addWidget(ok)
+            h.addWidget(no)
+            w = QWidget()
+            w.setLayout(h)
+            h.setContentsMargins(0, 0, 0, 0)
+            self.sugg_lay.addWidget(w)
+        self.sugg.setVisible(bool(rows))
+
+    def apply_suggestion(self, kind, rid, new):
+        if kind == "doc":
+            self.db.run("UPDATE documents SET status=? WHERE id=?", (new, rid))
+        else:
+            self.db.run("UPDATE jobs SET status=? WHERE id=?", (new, rid))
+            self.status.setCurrentText(new)
+        self.refresh_links()
+
+    def dismiss_suggestion(self, text):
+        st = QSettings("Quittly", "Quittly")
+        key = f"vorschlaege/aus/{self.jid}"
+        cur = json.loads(st.value(key, "[]"))
+        st.setValue(key, json.dumps(cur + [text]))
+        self.refresh_suggestions()
 
     def refresh_folders(self, select=None):
         self.refresh_links()
@@ -1588,13 +1756,16 @@ class JobDialog(QDialog):
         tb = QToolButton()
         tb.setText("+ Rechnung ▾")
         tb.setPopupMode(QToolButton.InstantPopup)
-        m = QMenu(tb)
-        m.addAction("Rechnung", lambda: self.create_doc("Rechnung"))
-        m.addSeparator()
-        m.addAction("Anzahlungsrechnung …", lambda: self._job_invoice(create_anzahlung))
-        m.addAction("Schlussrechnung (abzüglich Anzahlung)", lambda: self._job_invoice(create_schluss))
-        tb.setMenu(m)
+        tb.setMenu(invoice_menu(self, self.db, self._saved_jid, self._after_invoice))
         return tb
+
+    def _saved_jid(self):
+        return self.jid if self.save(quiet=True) else None
+
+    def _after_invoice(self):
+        j = self.db.job(self.jid)
+        self.status.setCurrentText(j["status"])
+        self.refresh_links()
 
     def _job_invoice(self, fn):
         if not self.ensure_saved():

@@ -115,10 +115,17 @@ class BookingDialog(QDialog):
         self.notiz.setPlaceholderText("Verwendungszweck, Auftrag, Bemerkungen …")
         self.notiz.setMaximumHeight(90)
         f.addRow("Datum", self.datum)
+        self.hint_jahr = QLabel()
+        self.hint_jahr.setWordWrap(True)
+        self.hint_jahr.setObjectName("hint")
+        self.hint_jahr.setVisible(False)
+        f.addRow("", self.hint_jahr)
         f.addRow("Beschreibung", self.beschreibung)
         f.addRow("Betrag (brutto)", self.betrag)
-        f.addRow("Kategorie", self.kategorie)
         f.addRow("Kontakt", self.kontakt)
+        f.addRow("Kategorie", self.kategorie)
+        self.sugg = SuggestRow()
+        f.addRow("", self.sugg)
         f.addRow("Zahlungsart", self.zahlungsart)
         if art == "A":
             f.addRow("Privatanteil", self.privat)
@@ -129,6 +136,62 @@ class BookingDialog(QDialog):
         self.job = job_combo(db, (b["job_id"] if b else None) or d.get("job_id"))
         f.addRow("Auftrag", self.job)
         f.addRow("Notiz", self.notiz)
+
+        # --- Mehr: Leistungsdatum, Steuerjahr, privat
+        from PySide6.QtWidgets import QToolButton
+        self.more_btn = QToolButton()
+        self.more_btn.setText("▸ Mehr (Leistungsdatum, Steuerjahr, privat)")
+        self.more_btn.setObjectName("linkBtn")
+        self.more_btn.setCursor(Qt.PointingHandCursor)
+        self.more_btn.setStyleSheet("QToolButton { border:none; background:transparent; color:#6b7280; }")
+        f.addRow("", self.more_btn)
+        self.more = QWidget()
+        mf = QFormLayout(self.more)
+        mf.setContentsMargins(0, 0, 0, 0)
+        lrow = QHBoxLayout()
+        self.ld_on = QCheckBox("abweichend:")
+        self.ld = date_edit(d.get("leistungsdatum") or d.get("datum"))
+        self.ld_on.setChecked(bool(d.get("leistungsdatum")))
+        self.ld.setEnabled(self.ld_on.isChecked())
+        self.ld_on.toggled.connect(self.ld.setEnabled)
+        lrow.addWidget(self.ld_on)
+        lrow.addWidget(self.ld)
+        lrow.addStretch()
+        mf.addRow("Leistungsdatum", lrow)
+        mf.addRow("", self._hint("Wann die Leistung war (z. B. Weihnachtsfeier im Dezember, bezahlt im Jänner). Nur für "
+                                 "deine Auswertung – steuerlich zählt das Zahlungsdatum."))
+        self.sj = QComboBox()
+        self.sj.addItem("wie Zahlungsdatum (Standard)", None)
+        mf.addRow("Steuerjahr", self.sj)
+        mf.addRow("", self._hint("Abweichend vom Zahlungsdatum – bitte nur, wenn du sicher bist (z. B. regelmäßige "
+                                 "Zahlung innerhalb von 15 Tagen um den Jahreswechsel). Im Zweifel Steuerberater fragen."))
+        self.priv = QCheckBox("👓 Privat – nur im Privatmodus sichtbar, nie in Steuer-Exporten")
+        self.priv.setChecked(bool(d.get("privat")))
+        mf.addRow("", self.priv)
+        self.more.setVisible(bool(d.get("leistungsdatum") or d.get("steuerjahr") or d.get("privat")))
+        self.more_btn.setText(("▾" if self.more.isVisible() else "▸") + " Mehr (Leistungsdatum, Steuerjahr, privat)")
+        self.more_btn.clicked.connect(self._toggle_more)
+        f.addRow(self.more)
+        self._steuerjahr0 = d.get("steuerjahr")
+        self.datum.dateChanged.connect(self._year_changed)
+        self._year_changed()
+
+        # --- Vorschläge (Kategorie, Auftrag, Beschreibung)
+        from PySide6.QtWidgets import QCompleter
+        descs = [r["beschreibung"] for r in db.q(
+            "SELECT beschreibung, COUNT(*) n FROM bookings WHERE art=? AND beschreibung<>'' GROUP BY beschreibung "
+            "ORDER BY n DESC LIMIT 800", (art,))]
+        comp = QCompleter(descs, self)
+        comp.setCaseSensitivity(Qt.CaseInsensitive)
+        comp.setFilterMode(Qt.MatchContains)
+        self.beschreibung.setCompleter(comp)
+        comp.activated.connect(lambda *_: self.update_suggestions())
+        self.kontakt.currentIndexChanged.connect(self.update_suggestions)
+        self.beschreibung.editingFinished.connect(self.update_suggestions)
+        self.kategorie.currentIndexChanged.connect(self.update_suggestions)
+        self.job.currentIndexChanged.connect(self.update_suggestions)
+        QTimer.singleShot(0, self.update_suggestions)
+        self.setAcceptDrops(True)
 
         box = QGroupBox("Belege (Rechnung, Kassabon, Handyfoto …)")
         bl = QVBoxLayout(box)
@@ -162,6 +225,99 @@ class BookingDialog(QDialog):
         lay.addWidget(dialog_footer([], "Speichern", self.save, "Abbrechen", self.reject))
         self.extra = d
         self._bid_existing = bool(b)
+
+    @staticmethod
+    def _hint(text):
+        h = QLabel(text)
+        h.setWordWrap(True)
+        h.setObjectName("hint")
+        return h
+
+    def _toggle_more(self):
+        self.more.setVisible(not self.more.isVisible())
+        self.more_btn.setText(("▾" if self.more.isVisible() else "▸") + " Mehr (Leistungsdatum, Steuerjahr, privat)")
+
+    def _year_changed(self, *_):
+        dt = self.datum.date()
+        y = dt.year()
+        cur = self.sj.currentData() if self.sj.count() > 1 else self._steuerjahr0
+        self.sj.blockSignals(True)
+        while self.sj.count() > 1:
+            self.sj.removeItem(1)
+        for yy in (y - 1, y + 1):
+            self.sj.addItem(f"{yy} (abweichend)", yy)
+        if cur:
+            i = self.sj.findData(int(cur))
+            self.sj.setCurrentIndex(i if i >= 0 else 0)
+        self.sj.blockSignals(False)
+        # 15-Tage-Regel: Hinweis nahe am Jahreswechsel
+        near_new = dt.month() == 1 and dt.day() <= 15
+        near_old = dt.month() == 12 and dt.day() >= 17
+        if (near_new or near_old) and not self.sj.currentData():
+            other = y - 1 if near_new else y + 1
+            self.hint_jahr.setText(f"💡 Knapp am Jahreswechsel. Regelmäßig wiederkehrende Zahlungen (z. B. Miete, Abo) "
+                                   f"innerhalb von 15 Tagen zählen steuerlich zum Jahr, zu dem sie gehören. "
+                                   f"<a href='sj'>Steuerjahr auf {other} setzen</a>")
+            self.hint_jahr.setTextFormat(Qt.RichText)
+            try:
+                self.hint_jahr.linkActivated.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            self.hint_jahr.linkActivated.connect(lambda *_: (self.more.setVisible(True),
+                                                             self.sj.setCurrentIndex(self.sj.findData(other)),
+                                                             self.hint_jahr.setVisible(False)))
+            self.hint_jahr.setVisible(True)
+        else:
+            self.hint_jahr.setVisible(False)
+
+    def update_suggestions(self, *_):
+        db, art = self.db, self.art
+        items = []
+        cid = self.kontakt.currentData()
+        kat = self.kategorie.currentData()
+        kat_unset = not kat or (self.kategorie.currentText() or "").startswith("Nicht zugeordnet")
+        if kat_unset:
+            row = None
+            txt = self.beschreibung.text().strip()
+            if cid:
+                row = db.one("SELECT b.kategorie_id k, c.name n, COUNT(*) z FROM bookings b JOIN categories c "
+                             "ON c.id=b.kategorie_id WHERE b.contact_id=? AND b.art=? AND c.name<>'Nicht zugeordnet' "
+                             "GROUP BY b.kategorie_id ORDER BY z DESC LIMIT 1", (cid, art))
+            if not row and txt:
+                row = db.one("SELECT b.kategorie_id k, c.name n, COUNT(*) z FROM bookings b JOIN categories c "
+                             "ON c.id=b.kategorie_id WHERE b.beschreibung=? AND b.art=? AND c.name<>'Nicht zugeordnet' "
+                             "GROUP BY b.kategorie_id ORDER BY z DESC LIMIT 1", (txt, art))
+            if row:
+                items.append((f"Kategorie: {row['n']}",
+                              lambda _=False, k=row["k"]: self.kategorie.setCurrentIndex(self.kategorie.findData(k))))
+        if cid and not self.job.currentData():
+            d0 = self.datum.date().toString("yyyy-MM-dd")
+            jrow = db.one("SELECT id, titel FROM jobs WHERE contact_id=? ORDER BY ABS(julianday(COALESCE(datum, "
+                          "erstellt)) - julianday(?)) LIMIT 1", (cid, d0))
+            if jrow:
+                items.append((f"Auftrag: {jrow['titel'] or 'ohne Titel'}",
+                              lambda _=False, j=jrow["id"]: self.job.setCurrentIndex(self.job.findData(j))))
+        if not cid and self.beschreibung.text().strip():
+            crow = db.one("SELECT contact_id c FROM bookings WHERE beschreibung=? AND contact_id IS NOT NULL "
+                          "ORDER BY datum DESC LIMIT 1", (self.beschreibung.text().strip(),))
+            if crow and self.kontakt.findData(crow["c"]) >= 0:
+                name = self.kontakt.itemText(self.kontakt.findData(crow["c"]))
+                items.append((f"Kontakt: {name}",
+                              lambda _=False, c=crow["c"]: self.kontakt.setCurrentIndex(self.kontakt.findData(c))))
+        self.sugg.set_items(items)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        files = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile() and Path(u.toLocalFile()).is_file()]
+        for fn in files:
+            it = QListWidgetItem(icon("clip", "#16a34a", 16), f"{Path(fn).name}  (neu)")
+            it.setData(Qt.UserRole, ("new", None, fn))
+            self.list.addItem(it)
+        if files:
+            self.recognize(files[0])
 
     def add_file(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Beleg auswählen", "",
@@ -210,8 +366,8 @@ class BookingDialog(QDialog):
         self.list.takeItem(self.list.row(it))
 
     def save(self):
-        if self.betrag.value() <= 0:
-            QMessageBox.warning(self, "Betrag fehlt", "Bitte einen Betrag größer als 0 eingeben.")
+        if self.betrag.value() <= 0 and not self.beschreibung.text().strip():
+            QMessageBox.warning(self, "Angaben fehlen", "Bitte einen Betrag oder zumindest eine Beschreibung eingeben.")
             return
         data = dict(art=self.art, datum=self.datum.date().toString("yyyy-MM-dd"),
                     betrag=self.betrag.value(), beschreibung=self.beschreibung.text().strip(),
@@ -219,7 +375,10 @@ class BookingDialog(QDialog):
                     zahlungsart=self.zahlungsart.currentText(),
                     privatanteil=self.privat.value() if self.art == "A" else 0,
                     notiz=self.notiz.toPlainText().strip(),
-                    invoice_id=self.extra.get("invoice_id"), bank_ref=self.extra.get("bank_ref"))
+                    invoice_id=self.extra.get("invoice_id"), bank_ref=self.extra.get("bank_ref"),
+                    steuerjahr=self.sj.currentData(),
+                    leistungsdatum=self.ld.date().toString("yyyy-MM-dd") if self.ld_on.isChecked() else None,
+                    privat=int(self.priv.isChecked()))
         self.bid = self.db.save_booking(data, self.bid)
         self.db.set_job("bookings", self.bid, self.job.currentData())
         for aid in self.removed:
@@ -256,6 +415,31 @@ def dominant_color(img):
     if col.valueF() > 0.85:                      # zu hell für Text/Balken → etwas abdunkeln
         col = col.darker(125)
     return col.name().upper()
+
+
+class SuggestRow(QWidget):
+    """Eine Zeile mit Vorschlägen als kleine Knöpfe („💡 …“). Nichts wird automatisch übernommen – ein Klick genügt."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.h = QHBoxLayout(self)
+        self.h.setContentsMargins(0, 0, 0, 0)
+        self.h.setSpacing(6)
+        self.setVisible(False)
+
+    def set_items(self, items):
+        while self.h.count():
+            it = self.h.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        for text, fn in items:
+            b = QPushButton("💡 " + text)
+            b.setObjectName("suggestChip")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(fn)
+            self.h.addWidget(b)
+        self.h.addStretch()
+        self.setVisible(bool(items))
 
 
 def job_combo(db, current=None):
@@ -510,17 +694,23 @@ class ContactDialog(QDialog):
 class DocumentDialog(QDialog):
     COLS = ["Beschreibung", "Details (2. Zeile)", "Menge", "Preisart", "Preis €", "Gesamt"]
 
-    def __init__(self, db, typ, doc_id=None, parent=None, preview_cb=None, on_action=None, job_id=None, preset=None):
+    def __init__(self, db, typ, doc_id=None, parent=None, preview_cb=None, on_action=None, job_id=None, preset=None,
+                 force_edit=False):
         super().__init__(parent)
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QSplitter, QToolButton, QMenu
         self.db, self.typ, self.did, self.on_action = db, typ, doc_id, on_action
         d = db.one("SELECT * FROM documents WHERE id=?", (doc_id,)) if doc_id else None
         self.doc_row = d
-        self.readonly = bool(d and d["status"] != "Entwurf")
+        # Angebote bleiben immer bearbeitbar; fertige Rechnungen nur über „Trotzdem bearbeiten“
+        final = bool(d and d["status"] != "Entwurf" and d["nummer"])
+        self.readonly = bool(final and typ == "Rechnung" and not force_edit and d["status"] != "Storniert"
+                             or (final and d["status"] == "Storniert"))
+        self.final_edit = bool(final and not self.readonly)
         re_ = typ == "Rechnung"
         title = ("Rechnung" if re_ else "Angebot") + (f" {d['nummer']}" if d and d["nummer"] else " (Entwurf)")
-        self.setWindowTitle(title + (" – festgeschrieben, nur ansehen" if self.readonly else ""))
+        self.setWindowTitle(title + (" – festgeschrieben, nur ansehen" if self.readonly else
+                                     " – bearbeiten" if self.final_edit else ""))
         self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
         self.resize(1500, 900)
         self._preview_files = []
@@ -699,8 +889,17 @@ class DocumentDialog(QDialog):
         banner.setWordWrap(True)
         if self.readonly:
             banner.setObjectName("bannerLocked")
-            banner.setText(f"🔒  <b>Festgeschrieben</b> ({d['nummer']}) – nur ansehen. Änderungen an einer verschickten "
-                           f"{name} gehen über „Korrigieren“ in der Liste.")
+            banner.setText(f"🔒  <b>Festgeschrieben</b> ({d['nummer']}) – nur ansehen. Sauber ändern: „Korrigieren“ in "
+                           f"der Liste (Storno + neue {name}). Oder unten „Trotzdem bearbeiten“.")
+        elif self.final_edit and re_:
+            banner.setObjectName("bannerLocked")
+            banner.setText(f"⚠  Du bearbeitest die <b>schon fertige Rechnung {d['nummer']}</b>. Beim Speichern wird das "
+                           "PDF neu erstellt – die bisherige Fassung bleibt als „…_v1.pdf“ im Rechnungsordner. "
+                           "Rechtlich sauberer ist bei verschickten Rechnungen „Korrigieren“.")
+        elif self.final_edit:
+            banner.setObjectName("bannerDraft")
+            banner.setText(f"✎  Angebot <b>{d['nummer']}</b> – jederzeit änderbar. Beim Speichern wird das PDF neu "
+                           "erstellt, die bisherige Fassung bleibt als „…_v1.pdf“ erhalten.")
         else:
             banner.setObjectName("bannerDraft")
             banner.setText(f"✎  <b>Entwurf</b> – noch keine Nummer, jederzeit änderbar. Erst „Fertigstellen“ vergibt "
@@ -708,18 +907,28 @@ class DocumentDialog(QDialog):
         fl.insertWidget(0, banner)
 
         bb = QHBoxLayout()
-        if self.readonly:
+        if self.readonly or self.final_edit:
             self.btn_export = QPushButton("PDF exportieren …")
             self.btn_export.clicked.connect(lambda: self.action("export"))
             self.btn_mail = QPushButton("✉ Per E-Mail senden …")
             self.btn_mail.clicked.connect(lambda: self.action("mail"))
             bb.addWidget(self.btn_export)
             bb.addWidget(self.btn_mail)
+        if self.readonly and re_ and d["status"] != "Storniert":
+            ub = QPushButton("✎ Trotzdem bearbeiten …")
+            ub.setToolTip("Die fertige Rechnung direkt ändern (alte PDF-Fassung wird aufgehoben)")
+            ub.clicked.connect(self.unlock)
+            bb.addWidget(ub)
         bb.addStretch()
         cl = QPushButton("Schließen" if self.readonly else "Abbrechen")
         cl.clicked.connect(self.reject)
         bb.addWidget(cl)
-        if not self.readonly:
+        if self.final_edit:
+            sv = QPushButton("Speichern")
+            sv.setObjectName("primary")
+            sv.clicked.connect(self.save)
+            bb.addWidget(sv)
+        elif not self.readonly:
             sv = QPushButton("Als Entwurf speichern")
             sv.setToolTip("Speichert ohne Nummer – du kannst später weiter daran arbeiten.")
             sv.clicked.connect(self.save)
@@ -929,6 +1138,11 @@ class DocumentDialog(QDialog):
             return False
         self.did = self.db.save_document(self.data(), items, self.did)
         self.db.set_job("documents", self.did, self.job_cb.currentData())
+        if self.final_edit:
+            from . import docops
+            docops.rerender_final(self.db, self.did)
+            if self.typ == "Rechnung":
+                self.db.refresh_payment_status(self.did)
         if self.typ == "Rechnung":                 # übernommene Fahrten als verrechnet markieren
             for tid in self._pending_trips:
                 self.db.run("UPDATE trips SET rechnung_id=? WHERE id=? AND rechnung_id IS NULL", (self.did, tid))
@@ -974,12 +1188,8 @@ class DocumentDialog(QDialog):
         m.addAction("+ Ordner direkt mit dieser Rechnung verknüpfen …", self.link_folder)
 
     def link_folder(self):
-        d = QFileDialog.getExistingDirectory(self, "Foto-Ordner wählen", str(Path.home() / "Pictures"))
+        d, name = pick_folder(self)
         if not d:
-            return
-        name, ok = QInputDialog.getText(self, "Name", "Bezeichnung (z. B. RAW, Bearbeitet, Geliefert):",
-                                        text=Path(d).name)
-        if not ok:
             return
         if self.did:
             self.db.add_folder(d, name.strip(), document_id=self.did)
@@ -1060,16 +1270,32 @@ class DocumentDialog(QDialog):
                 self.pdfdoc.close()
                 render_pdf(self.db, doc, items, path)
                 self._preview_files.append(path)
-                self.prev_label.setText("<b>Vorschau</b> – die Nummer wird beim Festschreiben vergeben")
+                self.prev_label.setText("<b>Vorschau</b>" if self.final_edit else
+                                        "<b>Vorschau</b> – die Nummer wird beim Festschreiben vergeben")
             self.pdfdoc.close()
             load_pdf_copy(self.pdfdoc, path, self)
         except Exception as e:
             self.prev_label.setText(f"Vorschau nicht möglich: {e}")
 
     # -- Exportieren / Mail
+    def unlock(self):
+        if QMessageBox.question(self, "Fertige Rechnung bearbeiten?",
+                                f"Die Rechnung {self.doc_row['nummer']} ist schon fertig (und vielleicht verschickt).\n\n"
+                                "Du kannst sie trotzdem direkt ändern – die bisherige PDF-Fassung wird als „…_v1.pdf“ "
+                                "aufgehoben. Bei verschickten Rechnungen ist „Korrigieren“ (Storno + neue Rechnung) "
+                                "rechtlich sauberer.\n\nTrotzdem bearbeiten?") != QMessageBox.Yes:
+            return
+        self.hide()
+        dlg = DocumentDialog(self.db, self.typ, self.did, self.parent(), force_edit=True)
+        dlg.exec()
+        self.accept()
+
     def action(self, kind):
         from . import docops
-        if not self.readonly:
+        if self.final_edit:
+            if not self.save(close=False):
+                return
+        elif not self.readonly:
             if not self.save(close=False):
                 return
             name = "Rechnung" if self.typ == "Rechnung" else "Angebot"
@@ -1329,6 +1555,25 @@ class CsvImportDialog(QDialog):
 
 
 # ------------------------------------------------------------------ Zahlung erfassen
+def pick_folder(parent, title="Foto-Ordner wählen"):
+    """Gemeinsamer Ordner-Dialog (Rechnung, Auftrag …): merkt sich den zuletzt gewählten Ort.
+    Gibt (Pfad, Bezeichnung) zurück oder (None, None)."""
+    from PySide6.QtCore import QSettings
+    st = QSettings("Quittly", "Quittly")
+    start = st.value("ordner/zuletzt", "") or str(Path.home() / "Pictures")
+    if not Path(start).exists():
+        start = str(Path.home())
+    d = QFileDialog.getExistingDirectory(parent, title, start)
+    if not d:
+        return None, None
+    st.setValue("ordner/zuletzt", str(Path(d).parent))
+    name, ok = QInputDialog.getText(parent, "Bezeichnung", "Bezeichnung (z. B. RAW, Bearbeitet, Geliefert):",
+                                    text=Path(d).name)
+    if not ok:
+        return None, None
+    return d, (name.strip() or Path(d).name)
+
+
 class PaymentDialog(QDialog):
     """Rechnung als bezahlt markieren – am besten mit dem passenden Bankumsatz."""
 
@@ -1359,11 +1604,24 @@ class PaymentDialog(QDialog):
             self.list.addItem("Kein passender Bankumsatz mit genau diesem Betrag gefunden.")
             self.list.item(0).setFlags(Qt.NoItemFlags)
         lay.addWidget(self.list, 1)
+        has_bank = bool(self.list.currentItem() and self.list.currentItem().data(Qt.UserRole))
+        self.r_bank = QRadioButton("Mit dem markierten Bankumsatz (oben)")
+        self.bar = QRadioButton("Bar bezahlt – Einnahme (Bar) anlegen")
+        self.r_none = QRadioButton("Nur als bezahlt markieren – ohne Buchung")
+        self.r_none.setToolTip("Zum Beispiel, wenn die Zahlung schon anders gebucht ist oder über ein anderes Konto lief. "
+                               "Es wird keine Einnahme angelegt.")
+        (self.r_bank if has_bank else self.bar).setChecked(True)
+        self.r_bank.setEnabled(has_bank)
+        self.list.itemClicked.connect(lambda *_: self.r_bank.setChecked(True) if self.r_bank.isEnabled() else None)
+        lay.addWidget(self.r_bank)
         row = QHBoxLayout()
-        self.bar = QCheckBox("Ohne Bankumsatz (z. B. bar bezahlt) am")
-        self.bar.setChecked(not self.list.currentItem() or not self.list.currentItem().data(Qt.UserRole))
-        self.date = date_edit()
         row.addWidget(self.bar)
+        row.addStretch()
+        lay.addLayout(row)
+        lay.addWidget(self.r_none)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Bezahlt am (bei bar / ohne Buchung):"))
+        self.date = date_edit()
         row.addWidget(self.date)
         row.addStretch()
         lay.addLayout(row)
@@ -1400,8 +1658,12 @@ class PaymentDialog(QDialog):
 
     def ok(self):
         from . import abgleich, docops
-        if self.bar.isChecked():
-            docops.mark_paid(self.db, self.doc, self.date.date().toString("yyyy-MM-dd"), zahlungsart="Bar")
+        datum = self.date.date().toString("yyyy-MM-dd")
+        if self.r_none.isChecked():
+            self.db.run("UPDATE documents SET status='Bezahlt', bezahlt_am=?, bezahlt_ohne_buchung=1 WHERE id=?",
+                        (datum, self.doc["id"]))
+        elif self.bar.isChecked():
+            docops.mark_paid(self.db, self.doc, datum, zahlungsart="Bar")
         else:
             it = self.list.currentItem()
             if not it or not it.data(Qt.UserRole):
@@ -2852,10 +3114,15 @@ class TripDialog(QDialog):
         self.result.setText(f"{km:.1f} km × {eur(self.satz.value())} = {eur(km * self.satz.value())}".replace(".", ","))
 
     def save(self):
-        if self.km.value() <= 0 or not self.zweck.text().strip():
-            QMessageBox.warning(self, "Angaben fehlen", "Bitte Kilometer und Zweck der Fahrt eintragen "
-                                "(beides verlangt das Finanzamt im Fahrtenbuch).")
+        if self.km.value() <= 0:
+            QMessageBox.warning(self, "Kilometer fehlen", "Bitte die Kilometer eintragen.")
             return
+        if not self.zweck.text().strip() and not getattr(self, "_zweck_ok", False):
+            if QMessageBox.question(self, "Zweck fehlt", "Ohne Zweck speichern?\n\nFürs Finanzamt sollte im "
+                                    "Fahrtenbuch stehen, warum du gefahren bist – du kannst ihn auch später "
+                                    "ergänzen.") != QMessageBox.Yes:
+                return
+            self._zweck_ok = True
         vals = [self.datum.date().toString("yyyy-MM-dd"), self.start.text().strip(), self.ziel.text().strip(),
                 self.zweck.text().strip(), self.kontakt.currentData(), self.km.value(), int(self.hz.isChecked()),
                 self.satz.value(), self.notiz.text().strip()]

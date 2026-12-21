@@ -59,6 +59,9 @@ QPushButton#todoItem { text-align: left; background: #fafbfc; border: 1px solid 
 QPushButton#todoItem:hover { background: #fff1ea; border-color: #fbd5c7; }
 #trend { font-size: 12px; }
 #bannerDraft { background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 8px 12px; color: #92400e; }
+#suggestBar { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; color: #1e3a8a; }
+QPushButton#suggestChip { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; border-radius: 11px; padding: 2px 10px; font-size: 12px; }
+QPushButton#suggestChip:hover { background: #dbeafe; }
 #bannerLocked { background: #f3f4f6; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px 12px; color: #374151; }
 QToolButton#primaryTool { background: #E74011; color: white; border: none; border-radius: 8px; padding: 8px 16px;
     font-weight: 600; }

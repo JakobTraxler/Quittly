@@ -128,6 +128,12 @@ CREATE TABLE IF NOT EXISTS trips (
     id INTEGER PRIMARY KEY, datum TEXT NOT NULL, start TEXT DEFAULT '', ziel TEXT DEFAULT '',
     zweck TEXT DEFAULT '', contact_id INTEGER, km REAL DEFAULT 0, hin_zurueck INTEGER DEFAULT 1,
     satz REAL DEFAULT 0.5, notiz TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS time_entries (
+    id INTEGER PRIMARY KEY, job_id INTEGER, start TEXT, ende TEXT, sekunden INTEGER DEFAULT 0,
+    taetigkeit TEXT DEFAULT '', notiz TEXT DEFAULT '', verrechnet INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS calculations (
+    id INTEGER PRIMARY KEY, name TEXT DEFAULT '', job_id INTEGER, vorlage INTEGER DEFAULT 0,
+    daten TEXT DEFAULT '{}', geaendert TEXT);
 CREATE TABLE IF NOT EXISTS payments (
     id INTEGER PRIMARY KEY, booking_id INTEGER NOT NULL, document_id INTEGER NOT NULL, betrag REAL NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_pay_booking ON payments(booking_id);
@@ -252,6 +258,11 @@ MIGRATIONS = [
     ("contacts", "rechtsform", "TEXT DEFAULT ''"), ("contacts", "kontaktart", "TEXT DEFAULT ''"),
     ("contacts", "anrede", "TEXT DEFAULT ''"), ("equipment", "gruppe", "TEXT DEFAULT ''"),
     ("trips", "rechnung_id", "INTEGER"),
+    # 0.16
+    ("contacts", "zahlungsziel", "INTEGER"), ("bookings", "steuerjahr", "INTEGER"),
+    ("bookings", "leistungsdatum", "TEXT"), ("bookings", "privat", "INTEGER DEFAULT 0"),
+    ("trips", "privat", "INTEGER DEFAULT 0"), ("jobs", "privat", "INTEGER DEFAULT 0"),
+    ("contacts", "privat", "INTEGER DEFAULT 0"), ("documents", "bezahlt_ohne_buchung", "INTEGER DEFAULT 0"),
 ]
 
 # Standard-Status für Aufträge – in Quittly frei anpassbar (Name, Farbe, Reihenfolge, „abgeschlossen“)
@@ -361,7 +372,44 @@ class Database:
         for sub in ("Belege", "Rechnungen", "Angebote"):
             (self.data_dir / sub).mkdir(exist_ok=True)
         self.path = self.data_dir / "daten.db"
+        self.include_private = False      # Privatmodus 👓: private Einträge mit anzeigen
         self.open()
+
+    # -- Privatmodus
+    def only_business(self):
+        """with db.only_business(): … – für Steuer-Exporte: private Einträge nie dabei."""
+        db = self
+
+        class _Ctx:
+            def __enter__(self):
+                self.old = db.include_private
+                db.include_private = False
+                return db
+
+            def __exit__(self, *a):
+                db.include_private = self.old
+        return _Ctx()
+
+    def _priv(self, alias=""):
+        return "" if self.include_private else f" AND COALESCE({alias}privat,0)=0"
+
+    @classmethod
+    def tax_date(cls, r):
+        """Datum für steuerliche Zeiträume: Zahlungsdatum, bei abweichendem Steuerjahr der 31.12. bzw. 1.1."""
+        y = cls.tax_year(r)
+        dy = int((r["datum"] or "0000")[:4] or 0)
+        if y == dy:
+            return r["datum"]
+        return f"{y}-12-31" if y < dy else f"{y}-01-01"
+
+    @staticmethod
+    def tax_year(r):
+        """Steuerjahr einer Buchung: abweichend eingetragen oder Jahr des Zahlungsdatums (Zuflussprinzip)."""
+        try:
+            sj = r["steuerjahr"]
+        except (IndexError, KeyError):
+            sj = None
+        return int(sj) if sj else int((r["datum"] or "0000")[:4] or 0)
 
     # -- Verbindung
     def open(self):
@@ -614,8 +662,9 @@ class Database:
             sql += " AND b.art=?"
             args.append(art)
         if year:
-            sql += " AND substr(b.datum,1,4)=?"
-            args.append(str(year))
+            sql += " AND COALESCE(b.steuerjahr, CAST(substr(b.datum,1,4) AS INTEGER))=?"
+            args.append(int(year))
+        sql += self._priv("b.")
         if zahlungsart:
             sql += " AND b.zahlungsart=?"
             args.append(zahlungsart)
@@ -628,6 +677,9 @@ class Database:
     def save_booking(self, d, bid=None):
         cols = ["art", "datum", "betrag", "beschreibung", "kategorie_id", "contact_id",
                 "zahlungsart", "privatanteil", "notiz", "invoice_id", "bank_ref"]
+        for opt in ("steuerjahr", "leistungsdatum", "privat"):   # nur wenn mitgegeben
+            if opt in d:
+                cols.append(opt)
         if d.get("contact_id") and self.MARK_NO_CONTACT in (d.get("notiz") or ""):   # neu zugeordnet → Hinweis weg
             d = dict(d)
             d["notiz"] = "\n".join(ln for ln in (d["notiz"] or "").split("\n")
@@ -658,6 +710,13 @@ class Database:
         return self.q("SELECT p.*, b.datum, b.beschreibung, b.betrag AS buchung_betrag FROM payments p "
                       "JOIN bookings b ON b.id=p.booking_id WHERE p.document_id=? ORDER BY b.datum", (did,))
 
+    def payment_days(self, cid):
+        """Zahlungsziel des Kunden in Tagen (None = Standard aus der Vorlage)."""
+        if not cid:
+            return None
+        r = self.one("SELECT zahlungsziel FROM contacts WHERE id=?", (cid,))
+        return r["zahlungsziel"] if r and r["zahlungsziel"] else None
+
     def doc_paid(self, did):
         return self.one("SELECT COALESCE(SUM(betrag),0) s FROM payments WHERE document_id=?", (did,))["s"] or 0.0
 
@@ -674,7 +733,7 @@ class Database:
             last = self.one("SELECT MAX(b.datum) m FROM payments p JOIN bookings b ON b.id=p.booking_id "
                             "WHERE p.document_id=?", (did,))["m"]
             self.run("UPDATE documents SET status='Bezahlt', bezahlt_am=? WHERE id=?", (last or heute_iso(), did))
-        elif d["status"] == "Bezahlt":
+        elif d["status"] == "Bezahlt" and not d["bezahlt_ohne_buchung"]:
             self.run("UPDATE documents SET status='Offen', bezahlt_am=NULL WHERE id=?", (did,))
 
     def set_allocations(self, bid, allocs):
@@ -738,6 +797,7 @@ class Database:
     def release_doc_payments(self, did):
         """Rechnung ist nicht (mehr) bezahlt: Bankumsätze bleiben (nur Zuordnung lösen), Bar-/Automatik-Einnahmen
         nur für diese Rechnung werden gelöscht. Teilt sich eine Zahlung mehrere Rechnungen, bleibt der Rest."""
+        self.run("UPDATE documents SET bezahlt_ohne_buchung=0 WHERE id=?", (did,))
         bids = {r["booking_id"] for r in self.q("SELECT booking_id FROM payments WHERE document_id=?", (did,))}
         bids |= {r["id"] for r in self.q("SELECT id FROM bookings WHERE invoice_id=?", (did,))}
         for bid in bids:
@@ -856,8 +916,20 @@ class Database:
         year = year or date.today().year
         return max((e["preis"] or 0) - sum(v for y, v in self.afa_plan(e).items() if y <= year), 0.0)
 
-    def summary(self, year=None, cutoff=None):
-        """cutoff = „MM-TT“: nur Buchungen/Fahrten bis zu diesem Tag im Jahr (für den Vorjahresvergleich)."""
+    def _ym(self, r, basis):
+        """(Jahr, Monatsindex) einer Buchung je nach Sicht: Steuer (Zahlung/Steuerjahr) oder Leistungsdatum."""
+        if basis == "leistung" and r["leistungsdatum"]:
+            d = r["leistungsdatum"]
+            return int(d[:4]), int(d[5:7]) - 1
+        y = self.tax_year(r)
+        dy = int(r["datum"][:4])
+        if y == dy:
+            return y, int(r["datum"][5:7]) - 1
+        return y, (11 if y < dy else 0)
+
+    def summary(self, year=None, cutoff=None, basis="steuer"):
+        """cutoff = „MM-TT“: nur Buchungen/Fahrten bis zu diesem Tag im Jahr (für den Vorjahresvergleich).
+        basis = "steuer" (Zahlungsdatum bzw. abweichendes Steuerjahr) oder "leistung" (Leistungsdatum, nur Ansicht)."""
         rows = self.bookings(year=None)
         if cutoff:
             rows = [r for r in rows if r["datum"][5:10] <= cutoff]
@@ -889,10 +961,10 @@ class Database:
             if (r["kat_name"] or "").startswith("Storno"):
                 # Rückzahlung an Kunden mindert die Einnahmen, Gutschrift vom Lieferanten mindert die Ausgaben
                 other = "E" if r["art"] == "A" else "A"
-                add(int(r["datum"][:4]), int(r["datum"][5:7]) - 1, other,
+                add(*self._ym(r, basis), other,
                     (other, r["kat_name"], r["kat_kz"] or ""), -self.steuerlich(r))
                 continue
-            add(int(r["datum"][:4]), int(r["datum"][5:7]) - 1, r["art"],
+            add(*self._ym(r, basis), r["art"],
                 (r["art"], r["kat_name"] or "Ohne Kategorie", r["kat_kz"] or ""), self.steuerlich(r))
         for e in afa_items.values():
             for y, v in self.afa_plan(e).items():
@@ -906,8 +978,8 @@ class Database:
         offen = 0.0
         for d in self.q("SELECT id FROM documents WHERE typ='Rechnung' AND status IN ('Offen','Überfällig')"):
             offen += self.document_total(d["id"])
-        n = len([r for r in rows if not year or r["datum"].startswith(str(year))])
-        offen_kat = len([r for r in rows if (not year or r["datum"].startswith(str(year)))
+        n = len([r for r in rows if not year or self.tax_year(r) == int(year)])
+        offen_kat = len([r for r in rows if (not year or self.tax_year(r) == int(year))
                          and (r["kat_name"] or "Nicht zugeordnet") == "Nicht zugeordnet"])
         return {"einnahmen": ein, "ausgaben": aus, "gewinn": ein - aus, "months": months,
                 "per_year": per_year, "per_cat": per_cat, "offen": offen, "anzahl": n, "unzugeordnet": offen_kat}
@@ -975,7 +1047,7 @@ class Database:
         Abschreibungen werden anteilig nach Tagen des jeweiligen Jahres eingerechnet."""
         from datetime import date as _d
         d0, d1 = _d.fromisoformat(von), _d.fromisoformat(bis)
-        rows = [r for r in self.bookings() if von <= r["datum"] <= bis]
+        rows = [r for r in self.bookings() if von <= self.tax_date(r) <= bis]
         afa_items = {e["booking_id"]: e for e in self.equipment() if e["booking_id"] and (e["preis"] or 0) > self.GWG_GRENZE}
         afa_kat = self.one("SELECT name, kz FROM categories WHERE art='A' AND name LIKE 'Abschreibung%' LIMIT 1")
         afa_key = ("A", afa_kat["name"] if afa_kat else "Abschreibung (AfA)", afa_kat["kz"] if afa_kat else "9130")
@@ -1026,7 +1098,7 @@ class Database:
 
     # -- Aufträge
     def jobs(self, year=None, status=None, search=""):
-        sql = "SELECT j.* FROM jobs j LEFT JOIN contacts c ON c.id=j.contact_id WHERE 1=1"
+        sql = "SELECT j.* FROM jobs j LEFT JOIN contacts c ON c.id=j.contact_id WHERE 1=1" + self._priv("j.")
         args = []
         if year:
             sql += " AND substr(COALESCE(j.datum, j.erstellt),1,4)=?"
@@ -1166,10 +1238,27 @@ class Database:
                     details="hin & retour" if t["hin_zurueck"] else "", menge=round(km, 1), einheit="km", preis=satz,
                     _trip=t["id"])
 
-    def job_prefill_items(self, jid):
-        """Zusätzliche Rechnungspositionen aus dem Auftrag – nur wenn in den Einstellungen aktiviert."""
+    def job_billed_texts(self, jid, exclude_doc=None):
+        """Positionstexte, die schon auf einer (nicht stornierten) Rechnung dieses Auftrags stehen –
+        damit nichts doppelt verrechnet wird (z. B. Verlängerung oder Miete extra und nochmal in der Schlussrechnung)."""
+        out = set()
+        for d in self.job_documents(jid):
+            if d["typ"] != "Rechnung" or d["status"] == "Storniert" or d["id"] == exclude_doc:
+                continue
+            for i in self.document_items(d["id"]):
+                out.add((i["beschreibung"] or "").strip().lower())
+        return out
+
+    def job_prefill_items(self, jid, skip_billed=True):
+        """Zusätzliche Rechnungspositionen aus dem Auftrag – nur wenn in den Einstellungen aktiviert.
+        Schon verrechnete Fahrten, Mietgegenstände und Verlängerungen werden ausgelassen."""
         if self.setting("rechnung_vorbefuellen", "1") != "1":
             return []
+        billed = self.job_billed_texts(jid) if skip_billed else set()
+        out = self._job_prefill_raw(jid)
+        return [i for i in out if i.get("_trip") or i["beschreibung"].strip().lower() not in billed]
+
+    def _job_prefill_raw(self, jid):
         out = []
         for t in self.job_trips(jid):
             if not t["rechnung_id"]:
@@ -1197,15 +1286,53 @@ class Database:
             else:
                 aus += self.steuerlich(b)
         fahrt = sum(self.trip_km(t) * (t["satz"] or 0) for t in self.job_trips(jid))
-        offen = angebot = 0.0
+        offen = angebot = entwurf = verrechnet = 0.0
         for d in self.job_documents(jid):
             tot = self.document_total(d["id"])
-            if d["typ"] == "Rechnung" and self.effective_status(d) in ("Offen", "Überfällig", "Entwurf"):
-                offen += tot
-            elif d["typ"] == "Angebot" and d["status"] != "Abgelehnt":
-                angebot += tot
+            st = self.effective_status(d)
+            if d["typ"] == "Rechnung":
+                if st == "Entwurf":
+                    entwurf += tot
+                elif st != "Storniert":
+                    verrechnet += tot
+                    if st in ("Offen", "Überfällig", "Gesendet"):
+                        offen += max(self.doc_open_amount(d["id"]), 0.0)
+            elif d["typ"] == "Angebot" and d["status"] not in ("Abgelehnt", "Storniert"):
+                angebot = max(angebot, tot) if d["status"] != "Angenommen" else tot
         return {"einnahmen": ein, "ausgaben": aus, "fahrten": fahrt, "gewinn": ein - aus - fahrt,
-                "offen": offen, "angebot": angebot}
+                "offen": round(offen, 2), "angebot": angebot, "entwurf": round(entwurf, 2),
+                "verrechnet": round(verrechnet, 2)}
+
+    def status_suggestions(self, jid):
+        """Vorschläge für Status-Änderungen (werden nie automatisch gesetzt – nur angeboten).
+        Liefert [(Text, Art, Ziel-ID, neuer Status)]; Art = 'doc' oder 'job'."""
+        out = []
+        j = self.job(jid)
+        if not j:
+            return out
+        docs = self.job_documents(jid)
+        invoices = [d for d in docs if d["typ"] == "Rechnung" and d["status"] != "Storniert"]
+        offers = [d for d in docs if d["typ"] == "Angebot"]
+        for o in offers:
+            if o["status"] in ("Gesendet", "Offen", "Entwurf") and o["nummer"] and \
+                    (invoices or any(d["aus_angebot"] == o["id"] for d in docs if "aus_angebot" in d.keys())):
+                out.append((f"Angebot {o['nummer']} wurde verrechnet – auf „Angenommen“ setzen?", "doc", o["id"],
+                            "Angenommen"))
+        names = {x["name"]: x for x in self.job_statuses()}
+        phase = (names.get(j["status"]) or {}).get("phase", "offen") if names else "offen"
+        final = [d for d in invoices if d["status"] != "Entwurf"]
+        if final and all(self.effective_status(d) == "Bezahlt" for d in final) and phase != "fertig":
+            target = next((n for n, x in names.items() if x["phase"] == "fertig"), None)
+            if target:
+                out.append((f"Alle Rechnungen sind bezahlt – Auftrag auf „{target}“ setzen?", "job", jid, target))
+        elif any(o["status"] == "Angenommen" for o in offers) and j["status"] in ("Anfrage", "Angebot gesendet"):
+            target = next((n for n in ("Gebucht", "Bestätigt", "Zugesagt", "Fix") if n in names), None)
+            if target:
+                out.append((f"Angebot angenommen – Auftrag auf „{target}“ setzen?", "job", jid, target))
+        elif offers and j["status"] == "Anfrage" and any(o["nummer"] for o in offers) and "Angebot gesendet" in names:
+            out.append(("Angebot ist erstellt – Auftrag auf „Angebot gesendet“ setzen?", "job", jid,
+                        "Angebot gesendet"))
+        return out
 
     def job_label(self, j):
         if not j:
@@ -1318,9 +1445,11 @@ class Database:
 
     # -- Fahrtenbuch
     def trips(self, year=None):
+        p = self._priv()
         if year:
-            return self.q("SELECT * FROM trips WHERE substr(datum,1,4)=? ORDER BY datum DESC, id DESC", (str(year),))
-        return self.q("SELECT * FROM trips ORDER BY datum DESC, id DESC")
+            return self.q(f"SELECT * FROM trips WHERE substr(datum,1,4)=?{p} ORDER BY datum DESC, id DESC",
+                          (str(year),))
+        return self.q(f"SELECT * FROM trips WHERE 1=1{p} ORDER BY datum DESC, id DESC")
 
     @staticmethod
     def trip_km(t):
@@ -1434,6 +1563,9 @@ class Database:
     def save_document(self, d, items, did=None):
         cols = ["typ", "datum", "faellig", "contact_id", "empfaenger", "betreff", "einleitung", "schluss",
                 "lieferdatum", "anrede", "kundennummer", "vorlage_id"]
+        for opt in ("job_id", "rechnungsart"):       # nur setzen, wenn mitgegeben (sonst bleibt der Wert)
+            if opt in d and (d.get(opt) is not None or did):
+                cols.append(opt)
         vals = [d.get(c) for c in cols]
         if did:
             self.run(f"UPDATE documents SET {', '.join(c + '=?' for c in cols)} WHERE id=?", vals + [did])
