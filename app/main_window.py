@@ -306,6 +306,9 @@ class MainWindow(QMainWindow):
         self.resize(1400, 860)
 
         self.tabs = NavTabs()
+        from .dnd import NavSpring
+        self._nav_spring = NavSpring(self.tabs)
+        self.setAcceptDrops(True)          # Kontoauszug ins Fenster ziehen → Import
         # Seitenleiste
         side = QFrame()
         side.setObjectName("sidebar")
@@ -571,6 +574,22 @@ class MainWindow(QMainWindow):
             updater.check_on_start(self)
         except Exception:
             pass
+
+    # Kontoauszug / Belege irgendwo ins Fenster ziehen (wo kein anderes Ziel ist) → Import
+    def dragEnterEvent(self, ev):
+        from .dnd import IMPORT_ENDUNGEN, local_files
+        if ev.source() is None and any(f.lower().endswith(IMPORT_ENDUNGEN) for f in local_files(ev)):
+            ev.acceptProposedAction()
+
+    def dragMoveEvent(self, ev):
+        self.dragEnterEvent(ev)
+
+    def dropEvent(self, ev):
+        from .dnd import IMPORT_ENDUNGEN, local_files
+        files = [f for f in local_files(ev) if f.lower().endswith(IMPORT_ENDUNGEN)]
+        if files:
+            ev.acceptProposedAction()
+            self.import_any(files)
 
     def open_item(self, kind, rid, parent=None):
         """Verknüpften Eintrag öffnen (Doppelklick in Listen): contact / job / doc / booking / trip."""

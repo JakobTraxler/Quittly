@@ -141,6 +141,7 @@ class Filling:
         self.t.setSortingEnabled(False)
         self.t.blockSignals(True)
         self.t.setUpdatesEnabled(False)
+        self.t.clearSpans()
         self.t.setRowCount(0)
         self.t._fill_n = 0                  # add_row zählt mit – Zeilen werden blockweise angelegt (schneller)
         return self.t
@@ -152,7 +153,9 @@ class Filling:
             self.t._fill_n = None
         self.t.setUpdatesEnabled(True)
         self.t.blockSignals(False)
-        self.t.setSortingEnabled(True)
+        grouped = bool(getattr(self.t, "_grouped", False))
+        self.t.setSortingEnabled(not grouped)          # gruppiert: Reihenfolge = Monate
+        self.t.horizontalHeader().setSortIndicatorShown(not grouped)
         if not self.t.property("sized"):
             _apply_widths(self.t)
 
@@ -954,6 +957,10 @@ class BuchungenTab(QWidget):
         self.search.setMaximumWidth(300)
         bar.addWidget(self.search)
         lay.addLayout(bar)
+        from .listfilter import ListFilter
+        self.lf = ListFilter("buchungen", main.db, kunde_label="Alle Kontakte", kategorie=True)
+        self.lf.changed.connect(self.refresh)
+        lay.addWidget(self.lf)
         self.table = make_table(self.COLS, stretch_col=2)
         self.table._defaults[2] = 300
         self.table._defaults[3] = 170
@@ -968,6 +975,9 @@ class BuchungenTab(QWidget):
         self.table.viewport().setAcceptDrops(True)
         self.table.viewport().installEventFilter(self)
         self.table.clicked.connect(lambda idx: idx.column() == 4 and self.table.edit(idx))
+        from .dnd import enable_row_drag
+        enable_row_drag(self.table, "booking")
+        self.table.setDragDropMode(QAbstractItemView.DragDrop)
         self.table.sortItems(0, Qt.DescendingOrder)
         lay.addWidget(self.table)
         self.sum = QLabel()
@@ -1009,6 +1019,8 @@ class BuchungenTab(QWidget):
             saldo = float(db.setting("bank_anfangssaldo", "0") or 0)
         except ValueError:
             saldo = 0.0
+        self.lf.fill_contacts()
+        self.lf.fill_categories()
         allrows = sorted(db.bookings(), key=lambda r: (r["datum"], r["id"]))
         names = {r["id"]: db.contact_label(r) for r in db.contacts()}
         jobs = {j["id"]: j["titel"] or "(Auftrag)" for j in db.jobs()}
@@ -1022,7 +1034,7 @@ class BuchungenTab(QWidget):
         for b in allrows:
             if b["zahlungsart"] == "Bank":
                 saldo += b["betrag"] if b["art"] == "E" else -b["betrag"]
-            if year and not b["datum"].startswith(str(year)):
+            if year and db.tax_year(b) != year:
                 continue
             jahr.append(b)
             if (b["kat_name"] or "Nicht zugeordnet") == "Nicht zugeordnet":
@@ -1033,6 +1045,8 @@ class BuchungenTab(QWidget):
                 continue
             if q and q not in f"{b['beschreibung']} {b['notiz'] or ''} {names.get(b['contact_id'], '')}".lower():
                 continue
+            if not self.lf.match(b["datum"], b["contact_id"], kat=b["kategorie_id"]):
+                continue
             out.append(b)
         self.chips["offen"].setText(f"Noch zuordnen  {n_offen}" if n_offen else "Noch zuordnen")
         self.chips["offen"].setProperty("warn", bool(n_offen))
@@ -1041,30 +1055,63 @@ class BuchungenTab(QWidget):
             c.style().unpolish(c)
             c.style().polish(c)
         t = self.table
+        t._grouped = self.lf.grouped()
+        if t._grouped:
+            out.sort(key=lambda b: (b["datum"], b["id"]), reverse=True)
+
+        def month_sum(rows):
+            e_ = sum(b["betrag"] for b in rows if b["art"] == "E")
+            a_ = sum(b["betrag"] for b in rows if b["art"] == "A")
+            return f"+{eur(e_)}  /  −{eur(a_)}"
         with Filling(t):
-            for i, b in enumerate(out):
-                e = b["art"] == "E"
-                betrag = b["betrag"] if e else -b["betrag"]
-                tip = f"Privatanteil {int(b['privatanteil'])} %" if b["privatanteil"] else ""
-                items = [cell(iso_to_de(b["datum"]), data=b["id"], sort=(b["datum"], b["id"])),
-                         cell("💶 Bar" if b["zahlungsart"] == "Bar" else "Bank",
-                              color="#92400e" if b["zahlungsart"] == "Bar" else MUTED),
-                         cell(b["beschreibung"], bold=True), cell(names.get(b["contact_id"], ""), data=b["contact_id"]),
-                         cat_cell(b),
-                         cell(("+" if e else "−") + eur(b["betrag"]), True, sort=betrag, color=GREEN if e else RED,
-                              bold=True),
-                         belege_cell(b["n_belege"]), cell(jobs.get(b["job_id"], ""), color="#db2777",
-                                                          data=b["job_id"]),
-                         cell(", ".join(nummern.get(x, "") for x in alloc.get(b["id"], [b["invoice_id"]] if
-                                                                              b["invoice_id"] else [])),
-                              data=(alloc.get(b["id"]) or ([b["invoice_id"]] if b["invoice_id"] else [None]))[0]),
-                         cell(b["notiz"] or "")]
-                if tip:
-                    items[5].setToolTip(tip)
-                for c, it in enumerate(items):
-                    if c != 9:
-                        it.setFlags(it.flags() & ~Qt.ItemIsEditable)
-                add_row(t, items)
+            if t._grouped:
+                from .listfilter import add_group_row, month_label
+                last = None
+                for b in out:
+                    if b["datum"][:7] != last:
+                        last = b["datum"][:7]
+                        grp = [x for x in out if x["datum"][:7] == last]
+                        add_group_row(t, f"{month_label(b['datum'])}  ·  {len(grp)} Buchungen  ·  "
+                                         f"{month_sum(grp)}", add_row)
+                    self._add_booking_row(t, b, names, jobs, nummern, alloc)
+            else:
+                for b in out:
+                    self._add_booking_row(t, b, names, jobs, nummern, alloc)
+        self._after_fill(db, year, jahr, out, n_offen, saldo)
+
+    def _add_booking_row(self, t, b, names, jobs, nummern, alloc):
+        e = b["art"] == "E"
+        betrag = b["betrag"] if e else -b["betrag"]
+        tip = f"Privatanteil {int(b['privatanteil'])} %" if b["privatanteil"] else ""
+        items = [cell(iso_to_de(b["datum"]), data=b["id"], sort=(b["datum"], b["id"])),
+                 cell("💶 Bar" if b["zahlungsart"] == "Bar" else "Bank",
+                      color="#92400e" if b["zahlungsart"] == "Bar" else MUTED),
+                 cell(b["beschreibung"], bold=True), cell(names.get(b["contact_id"], ""), data=b["contact_id"]),
+                 cat_cell(b),
+                 cell(("+" if e else "−") + eur(b["betrag"]), True, sort=betrag, color=GREEN if e else RED,
+                      bold=True),
+                 belege_cell(b["n_belege"]), cell(jobs.get(b["job_id"], ""), color="#db2777",
+                                                  data=b["job_id"]),
+                 cell(", ".join(nummern.get(x, "") for x in alloc.get(b["id"], [b["invoice_id"]] if
+                                                                      b["invoice_id"] else [])),
+                      data=(alloc.get(b["id"]) or ([b["invoice_id"]] if b["invoice_id"] else [None]))[0]),
+                 cell(b["notiz"] or "")]
+        if tip:
+            items[5].setToolTip(tip)
+        if b["steuerjahr"] and int(b["steuerjahr"]) != int(b["datum"][:4]):
+            items[0].setText(items[0].text() + f"  → {b['steuerjahr']}")
+            items[0].setToolTip(f"Steuerlich im Jahr {b['steuerjahr']} (abweichend vom Zahlungsdatum)")
+        elif b["leistungsdatum"]:
+            items[0].setToolTip(f"Leistungsdatum: {iso_to_de(b['leistungsdatum'])}")
+        if b["privat"]:
+            items[2].setText("👓 " + items[2].text())
+            items[2].setToolTip("Privat – nur im Privatmodus sichtbar, nie in Steuer-Exporten")
+        for c, it in enumerate(items):
+            if c != 9:
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+        add_row(t, items)
+
+    def _after_fill(self, db, year, jahr, out, n_offen, saldo):
         # Kennzahlen (steuerlich – ohne Privat, mit Privatanteil)
         s = db.summary(year) if year else None
         if s:
@@ -1102,9 +1149,25 @@ class BuchungenTab(QWidget):
     def eventFilter(self, obj, ev):
         from PySide6.QtCore import QEvent
         if obj is self.table.viewport() and ev.type() in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
-            files = self._drop_files(ev)
+            from .dnd import payload
+            pl = payload(ev)
             row = self.table.rowAt(ev.position().toPoint().y())
-            if not files or row < 0:
+            if pl is not None:
+                if pl["kind"] != "doc" or row < 0 or not self.table.item(row, 0) or \
+                        self.table.item(row, 0).data(Qt.UserRole) is None:
+                    ev.ignore()
+                    return True
+                if ev.type() != QEvent.Drop:
+                    self.table.selectRow(row)
+                    ev.setDropAction(Qt.LinkAction)
+                    ev.accept()
+                    return True
+                ev.setDropAction(Qt.LinkAction)
+                ev.accept()
+                self.link_invoices(self.table.item(row, 0).data(Qt.UserRole), pl["ids"])
+                return True
+            files = self._drop_files(ev)
+            if not files or row < 0 or not self.table.item(row, 0) or self.table.item(row, 0).data(Qt.UserRole) is None:
                 return False
             if ev.type() != QEvent.Drop:
                 self.table.selectRow(row)
@@ -1112,6 +1175,18 @@ class BuchungenTab(QWidget):
                 return True
             bid = self.table.item(row, 0).data(Qt.UserRole)
             b = self.main.db.one("SELECT * FROM bookings WHERE id=?", (bid,))
+            # eigene Rechnungs-PDF (Name = Rechnungsnummer)? → als Zahlung zuordnen statt anhängen
+            inv = []
+            for f in list(files):
+                d = self.main.db.one("SELECT id FROM documents WHERE typ='Rechnung' AND nummer=?", (Path(f).stem,))
+                if d:
+                    inv.append(d["id"])
+                    files.remove(f)
+            ev.acceptProposedAction()
+            if inv and b["art"] == "E":
+                self.link_invoices(bid, inv)
+                if not files:
+                    return True
             for f in files:
                 self.main.db.add_attachment_file(bid, f)
             ev.acceptProposedAction()
@@ -1120,6 +1195,23 @@ class BuchungenTab(QWidget):
             self.main.changed()
             return True
         return super().eventFilter(obj, ev)
+
+    def link_invoices(self, bid, doc_ids):
+        """Rechnung(en) auf eine Buchung gezogen → Zahlung zuordnen (bei mehreren: verteilen)."""
+        db = self.main.db
+        b = db.one("SELECT * FROM bookings WHERE id=?", (bid,))
+        docs = [db.one("SELECT * FROM documents WHERE id=?", (i,)) for i in doc_ids]
+        docs = [d for d in docs if d and d["typ"] == "Rechnung"]
+        if not docs:
+            QMessageBox.information(self, "Nur Rechnungen", "Auf eine Buchung kann man Rechnungen ziehen – "
+                                    "die Zahlung wird dann zugeordnet.")
+            return
+        if b["art"] != "E" and QMessageBox.question(
+                self, "Ausgabe?", "Das ist eine Ausgabe. Trotzdem als Zahlung der Rechnung zuordnen?") != QMessageBox.Yes:
+            return
+        cur = {r["document_id"] for r in db.allocations(bid)}
+        D.AllocationDialog(db, bid, self, preselect=cur | {d["id"] for d in docs}).exec()
+        self.main.changed()
 
     def set_cat(self, bid, kat):
         self.main.db.set_category(bid, kat)
@@ -1246,7 +1338,31 @@ class _EquipTree(QTreeWidget):
         self.setDragDropMode(QAbstractItemView.InternalMove)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
 
+    def dragEnterEvent(self, ev):
+        if ev.mimeData().hasUrls() and ev.source() is None:
+            ev.acceptProposedAction()
+            return
+        super().dragEnterEvent(ev)
+
+    def dragMoveEvent(self, ev):
+        if ev.mimeData().hasUrls() and ev.source() is None:
+            it = self.itemAt(ev.position().toPoint())
+            if it is not None and it.data(0, EquipmentTab.EID):
+                self.setCurrentItem(it)
+                ev.acceptProposedAction()
+            else:
+                ev.ignore()
+            return
+        super().dragMoveEvent(ev)
+
     def dropEvent(self, ev):
+        if ev.mimeData().hasUrls() and ev.source() is None:
+            it = self.itemAt(ev.position().toPoint())
+            ev.acceptProposedAction()
+            if it is not None and it.data(0, EquipmentTab.EID):
+                self.tab.attach_files(it.data(0, EquipmentTab.EID),
+                                      [u.toLocalFile() for u in ev.mimeData().urls() if u.isLocalFile()])
+            return
         target = self.itemAt(ev.position().toPoint())
         moved = self.selectedItems()
         ev.ignore()                      # Qt soll nichts selbst umhängen – wir machen das über die Daten
@@ -1605,6 +1721,21 @@ class EquipmentTab(QWidget):
                 self.main.db.run("UPDATE equipment SET gruppe=? WHERE id=?", (self.current_group(), dlg.eid))
             self.main.changed()
 
+    def attach_files(self, eid, files):
+        db = self.main.db
+        e = db.one("SELECT * FROM equipment WHERE id=?", (eid,))
+        if not e or not files:
+            return
+        if not e["booking_id"]:
+            QMessageBox.information(self, "Keine Ausgabe", "Dieses Equipment wurde von Hand erfasst und hat keine "
+                                    "Ausgabe, an die der Beleg kommen könnte. Lege die Ausgabe unter Buchungen an "
+                                    "(Kategorie Equipment) – dann erscheint es hier mit Beleg.")
+            return
+        for f in files:
+            db.add_attachment_file(e["booking_id"], f)
+        self.main.statusBar().showMessage(f"{len(files)} Beleg(e) an „{e['name']}“ angehängt", 6000)
+        self.main.changed()
+
     def beleg(self):
         ids = self.selected_eids()
         if not ids:
@@ -1657,6 +1788,18 @@ class DocumentsTab(QWidget):
         self.filter.currentIndexChanged.connect(self.refresh)
         bar.addWidget(self.filter)
         lay.addLayout(bar)
+        from .listfilter import ListFilter
+        self.lf = ListFilter("rechnungen", main.db, kunde_typ=None,
+                             status=["Entwurf", "Offen", "Überfällig", "Bezahlt", "teilweise bezahlt", "Gesendet",
+                                     "Angenommen", "Abgelehnt", "Storniert"])
+        self.lf.changed.connect(self.refresh)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("🔍  Suchen (Nummer, Kunde, Betreff) …")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(280)
+        self.search.textChanged.connect(self.refresh)
+        self.lf.layout().addWidget(self.search)
+        lay.addWidget(self.lf)
         bar2 = QHBoxLayout()
         bar2.addWidget(button("🎨 Vorlagen …", self.templates, "ghost"))
         bar2.addWidget(button("⤓ Bestehende Rechnungen importieren …", self.import_pdfs, "ghost"))
@@ -1673,6 +1816,8 @@ class DocumentsTab(QWidget):
         self.table._defaults[9] = 160
         self.table.verticalHeader().setDefaultSectionSize(42)
         self.table.doubleClicked.connect(self.double)
+        from .dnd import enable_row_drag
+        enable_row_drag(self.table, "doc")
         self.table.sortItems(2, Qt.DescendingOrder)
         lay.addWidget(self.table)
         leg = QHBoxLayout()
@@ -1683,17 +1828,64 @@ class DocumentsTab(QWidget):
         leg.addStretch()
         leg.addWidget(hint("⤓ = importiert"))
         lay.addLayout(leg)
+        self.sum = QLabel()
+        self.sum.setAlignment(Qt.AlignRight)
+        self.sum.setObjectName("sumLabel")
+        lay.addWidget(self.sum)
 
     def refresh(self):
         db = self.main.db
+        year = self.main.year()
+        self.lf.fill_contacts()
         typ = {1: "Rechnung", 2: "Angebot"}.get(self.filter.currentIndex())
         names = {r["id"]: db.contact_label(r) for r in db.contacts()}
         jobs = {r["id"]: r["titel"] for r in db.q("SELECT id, titel FROM jobs")}
         paid = {r["document_id"]: r["s"] for r in db.q("SELECT document_id, SUM(betrag) s FROM payments "
                                                          "GROUP BY document_id")}
         t = self.table
+        q = self.search.text().strip().lower()
+        docs = []
+        for d in db.documents(typ):
+            if year and (d["datum"] or "")[:4] != str(year) and d["status"] not in ("Entwurf",):
+                continue
+            st = db.effective_status(d)
+            total = db.document_total(d["id"])
+            open_amt = (abs(total) - paid.get(d["id"], 0.0)) if d["typ"] == "Rechnung" else 0
+            st_f = "teilweise bezahlt" if d["typ"] == "Rechnung" and st in ("Offen", "Überfällig") and \
+                0.005 < open_amt < abs(total) - 0.005 else st
+            kunde = names.get(d["contact_id"]) or (d["empfaenger"] or "").split("\n")[0]
+            if not self.lf.match(d["datum"], d["contact_id"]):
+                continue
+            if self.lf.status is not None and self.lf.status.currentData() and \
+                    self.lf.status.currentData() not in (st, st_f):
+                continue
+            if q and q not in f"{d['nummer'] or ''} {kunde} {d['betreff'] or ''}".lower():
+                continue
+            docs.append(d)
+        t._grouped = self.lf.grouped()
+        if t._grouped:
+            docs.sort(key=lambda d: (d["datum"] or "", d["id"]), reverse=True)
+        sum_re = sum(db.document_total(d["id"]) for d in docs if d["typ"] == "Rechnung" and
+                     db.effective_status(d) not in ("Storniert", "Entwurf"))
+        sum_open = sum(max(abs(db.document_total(d["id"])) - paid.get(d["id"], 0.0), 0) for d in docs
+                       if d["typ"] == "Rechnung" and db.effective_status(d) in ("Offen", "Überfällig"))
+        sum_an = sum(db.document_total(d["id"]) for d in docs if d["typ"] == "Angebot" and
+                     d["status"] not in ("Abgelehnt", "Storniert"))
+        n_re = sum(1 for d in docs if d["typ"] == "Rechnung")
+        self.sum.setText(f"{len(docs)} Einträge  ·  Rechnungen ({n_re}): <b>{eur(sum_re)}</b>  ·  davon offen "
+                         f"<span style='color:#b45309'>{eur(sum_open)}</span>  ·  Angebote: {eur(sum_an)}"
+                         + ("  ·  Entwürfe aus allen Jahren werden angezeigt" if year else ""))
+        last_month = [None]
+        from .listfilter import add_group_row, month_label
         with Filling(t):
-            for d in db.documents(typ):
+            for d in docs:
+                if t._grouped and (d["datum"] or "")[:7] != last_month[0]:
+                    last_month[0] = (d["datum"] or "")[:7]
+                    grp = [x for x in docs if (x["datum"] or "")[:7] == last_month[0]]
+                    gs = sum(db.document_total(x["id"]) for x in grp if x["typ"] == "Rechnung"
+                             and x["status"] not in ("Storniert", "Entwurf"))
+                    add_group_row(t, f"{month_label(d['datum']) if d['datum'] else 'Ohne Datum'}  ·  {len(grp)} "
+                                     f"Einträge  ·  Rechnungen {eur(gs)}", add_row)
                 st = db.effective_status(d)
                 color = QColor(T.d(STATUS_FARBEN.get(st, "#ffffff")))
                 kunde = names.get(d["contact_id"]) or (d["empfaenger"] or "").split("\n")[0]
@@ -2154,9 +2346,21 @@ class TripsTab(QWidget):
         bar.addWidget(button("Duplizieren", self.duplicate))
         bar.addWidget(button("Löschen", self.delete, "danger"))
         bar.addStretch()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("🔍  Suchen (Zweck, Ort) …")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(260)
+        self.search.textChanged.connect(self.refresh)
+        bar.addWidget(self.search)
         lay.addLayout(bar)
+        from .listfilter import ListFilter
+        self.lf = ListFilter("fahrten", main.db, kunde_typ="Kunde")
+        self.lf.changed.connect(self.refresh)
+        lay.addWidget(self.lf)
         self.table = make_table(self.COLS)
         self.table.doubleClicked.connect(self.double)
+        from .dnd import enable_row_drag
+        enable_row_drag(self.table, "trip")
         self.table.sortItems(0, Qt.DescendingOrder)
         lay.addWidget(self.table)
         self.sum = QLabel()
@@ -2168,15 +2372,28 @@ class TripsTab(QWidget):
         db = self.main.db
         names = {r["id"]: db.contact_label(r) for r in db.contacts()}
         km_sum = eur_sum = 0.0
-        rows = db.trips(self.main.year())
+        self.lf.fill_contacts()
+        q = self.search.text().strip().lower()
+        rows = [tr for tr in db.trips(self.main.year()) if self.lf.match(tr["datum"], tr["contact_id"])
+                and (not q or q in f"{tr['zweck']} {tr['start']} {tr['ziel']} {tr['notiz'] or ''}".lower())]
         nummern = {d["id"]: d["nummer"] or "Entwurf" for d in db.q("SELECT id, nummer FROM documents")}
+        self.table._grouped = self.lf.grouped()
+        last = [None]
+        from .listfilter import add_group_row, month_label
         with Filling(self.table) as t:
             for tr in rows:
+                if t._grouped and tr["datum"][:7] != last[0]:
+                    last[0] = tr["datum"][:7]
+                    grp = [x for x in rows if x["datum"][:7] == last[0]]
+                    gkm = sum(db.trip_km(x) for x in grp)
+                    add_group_row(t, f"{month_label(tr['datum'])}  ·  {len(grp)} Fahrten  ·  "
+                                     f"{gkm:.0f} km  ·  {eur(sum(db.trip_amount(x) for x in grp))}", add_row)
                 km = db.trip_km(tr)
                 amount = db.trip_amount(tr)
                 km_sum += km
                 eur_sum += amount
-                add_row(t, [cell(iso_to_de(tr["datum"]), data=tr["id"], sort=tr["datum"]), cell(tr["zweck"], bold=True),
+                add_row(t, [cell(iso_to_de(tr["datum"]), data=tr["id"], sort=tr["datum"]),
+                            cell(("👓 " if tr["privat"] else "") + (tr["zweck"] or ""), bold=True),
                             cell(tr["start"]), cell(tr["ziel"]), cell(names.get(tr["contact_id"], ""), data=tr["contact_id"]),
                             cell(f"{km:.1f}".replace(".", ",") + (" (H+R)" if tr["hin_zurueck"] else ""), True, sort=km),
                             cell(eur(tr["satz"]), True, sort=tr["satz"]),

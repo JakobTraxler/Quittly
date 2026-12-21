@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QD
                                QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton,
-                               QVBoxLayout, QWidget)
+                               QVBoxLayout, QWidget, QAbstractItemView)
 
 from .tablekit import SORT as _SORT, SortItem  # Zahlen/Datum richtig sortieren
 from . import dialogs as D
@@ -80,13 +80,22 @@ class JobsTab(QWidget):
         self.search.textChanged.connect(self.refresh)
         bar.addWidget(self.search)
         lay.addLayout(bar)
+        from .listfilter import ListFilter
+        self.lf = ListFilter("auftraege", main.db, kunde_typ="Kunde")
+        self.lf.changed.connect(self.refresh)
+        lay.addWidget(self.lf)
         self.table = make_table(self.COLS)
         self.table._defaults.update({0: 92, 1: 180, 2: 150, 3: 120, 4: 168, 5: 96, 6: 245})
-        self.table.doubleClicked.connect(self.edit)
+        self.table.doubleClicked.connect(self.double)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._row_menu)
         self.table.viewport().installEventFilter(self)
         self.table.viewport().setMouseTracking(True)
+        from .dnd import enable_row_drag
+        enable_row_drag(self.table, "job")
+        self.table.setDragDropMode(QAbstractItemView.DragDrop)
+        self.table.setAcceptDrops(True)
+        self.table.viewport().setAcceptDrops(True)
         lay.addWidget(self.table, 1)
         self.sum = QLabel()
         self.sum.setObjectName("sumLabel")
@@ -146,18 +155,32 @@ class JobsTab(QWidget):
         db = self.main.db
         f = self.filter.currentText()
         order = [x["name"] for x in db.job_statuses()]
+        self.lf.fill_contacts()
+        year = self.main.year()
         if f == "Aktive Aufträge":
             rows = [j for j in db.jobs(search=self.search.text()) if db.job_open(j)]
             rows.sort(key=lambda j: j["datum"] or "9999")
         elif f == "Alle (Jahr)":
-            rows = db.jobs(self.main.year(), search=self.search.text())
+            rows = db.jobs(year, search=self.search.text())
         else:
-            rows = db.jobs(status=f, search=self.search.text())
+            rows = db.jobs(year, status=f, search=self.search.text())
+        rows = [j for j in rows if self.lf.match(j["datum"] or j["erstellt"], j["contact_id"])]
         names = {r["id"]: db.contact_label(r) for r in db.contacts()}
         today = datetime.now().date().isoformat()
         tot_gew = 0.0
+        self.table._grouped = self.lf.grouped()
+        if self.table._grouped:
+            rows = sorted(rows, key=lambda j: j["datum"] or j["erstellt"] or "", reverse=True)
+        last = [None]
+        from .listfilter import add_group_row, month_label
         with Filling(self.table) as t:
             for j in rows:
+                dkey = (j["datum"] or j["erstellt"] or "")[:7]
+                if t._grouped and dkey != last[0]:
+                    last[0] = dkey
+                    n = sum(1 for x in rows if (x["datum"] or x["erstellt"] or "")[:7] == dkey)
+                    add_group_row(t, f"{month_label(dkey + '-01') if dkey else 'Ohne Datum'}  ·  {n} Aufträge",
+                                  add_row)
                 s = db.job_summary(j["id"])
                 tot_gew += s["gewinn"]
                 n_dirs = len(db.folders(job_id=j["id"]))
@@ -165,7 +188,8 @@ class JobsTab(QWidget):
                 docs = db.job_documents(j["id"])
                 r = add_row(t, [
                     cell(iso_to_de(j["datum"]) if j["datum"] else "—", data=j["id"], sort=j["datum"] or "9999"),
-                    cell(j["titel"] or "(ohne Titel)", bold=True), cell(names.get(j["contact_id"], "")),
+                    cell(("👓 " if j["privat"] else "") + (j["titel"] or "(ohne Titel)"), bold=True),
+                    cell(names.get(j["contact_id"], ""), data=j["contact_id"]),
                     cell(j["ort"]), cell("", sort=order.index(j["status"])
                                                          if j["status"] in order else 99),
                     cell(iso_to_de(j["liefertermin"]) if j["liefertermin"] else "", sort=j["liefertermin"] or "",
@@ -183,7 +207,9 @@ class JobsTab(QWidget):
                     t.setCellWidget(r, 6, self.doc_chips(docs))
                 t.setCellWidget(r, 4, status_combo(db, j["status"],
                                                    lambda st, jid=j["id"]: self.set_status(jid, st)))
-        self.sum.setText(f"{len(rows)} Aufträge  ·  Gewinn: <b>{eur(tot_gew)}</b>")
+        umsatz = sum(db.job_summary(j["id"])["verrechnet"] for j in rows)
+        self.sum.setText(f"{len(rows)} Aufträge  ·  verrechnet {eur(umsatz)}  ·  Gewinn: <b>{eur(tot_gew)}</b>"
+                         + ("  ·  aktive Aufträge aus allen Jahren" if f == "Aktive Aufträge" and year else ""))
 
     # Klick aufs Ordnersymbol in der Spalte „Auftrag“ öffnet den verknüpften Ordner direkt
     def _on_folder_icon(self, pos):
@@ -198,6 +224,8 @@ class JobsTab(QWidget):
 
     def eventFilter(self, obj, ev):
         from PySide6.QtCore import QEvent
+        if obj is self.table.viewport() and ev.type() in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
+            return self._drop(ev)
         if obj is self.table.viewport():
             if ev.type() == QEvent.MouseMove:
                 obj.setCursor(Qt.PointingHandCursor if self._on_folder_icon(ev.position().toPoint()) is not None
@@ -208,6 +236,46 @@ class JobsTab(QWidget):
                     self.open_job_folders(self.table.item(row, 0).data(Qt.UserRole))
                     return True
         return super().eventFilter(obj, ev)
+
+    def _drop(self, ev):
+        """Buchung/Fahrt/Rechnung auf einen Auftrag ziehen = verknüpfen; Dateien = in den Auftragsordner kopieren."""
+        from PySide6.QtCore import QEvent
+        from . import dnd
+        pl = dnd.payload(ev)
+        files = dnd.local_files(ev) if ev.source() is None else []
+        if (pl is None or pl["kind"] == "job") and not files:
+            ev.ignore()
+            return True
+        row = self.table.rowAt(ev.position().toPoint().y())
+        it = self.table.item(row, 0) if row >= 0 else None
+        jid = it.data(Qt.UserRole) if it else None
+        if not jid:
+            ev.ignore()
+            return True
+        if ev.type() != QEvent.Drop:
+            self.table.selectRow(row)
+            ev.setDropAction(Qt.LinkAction if pl else Qt.CopyAction)
+            ev.accept()
+            return True
+        ev.setDropAction(Qt.LinkAction if pl else Qt.CopyAction)
+        ev.accept()
+        db = self.main.db
+        j = db.job(jid)
+        if pl:
+            n = dnd.link_to_job(db, pl["kind"], pl["ids"], jid)
+            self.main.statusBar().showMessage(f"{n} Eintrag/Einträge mit „{j['titel'] or 'Auftrag'}“ verknüpft", 6000)
+        else:
+            target, internal = dnd.job_target_folder(db, jid)
+            try:
+                out = dnd.copy_into(files, target)
+            except OSError as e:
+                QMessageBox.warning(self, "Kopieren nicht möglich", str(e))
+                return True
+            if internal and not any(Path(f["pfad"]) == target for f in db.folders(job_id=jid)):
+                db.add_folder(str(target), "Dateien", job_id=jid)
+            self.main.statusBar().showMessage(f"{len(out)} Datei(en) nach „{target}“ kopiert", 8000)
+        self.main.changed()
+        return True
 
     def open_job_folders(self, jid):
         fs = self.main.db.folders(job_id=jid)
@@ -258,6 +326,12 @@ class JobsTab(QWidget):
             self.refresh()
         if dlg.jid:
             self.ensure_visible(dlg.jid)
+
+    def double(self, idx):
+        it = self.table.item(idx.row(), idx.column())
+        if idx.column() == 2 and it and it.data(Qt.UserRole):
+            return self.main.open_item("contact", it.data(Qt.UserRole), self)
+        self.edit()
 
     def edit(self, *_):
         jid = selected_id(self.table)
@@ -693,8 +767,21 @@ class JobDialog(QDialog):
         dr.addWidget(QLabel("Beginn"))
         dr.addWidget(self.zeit)
         left.addRow("Datum", dr)
+        self.conflict = QLabel()
+        self.conflict.setObjectName("hint")
+        self.conflict.setWordWrap(True)
+        self.conflict.setVisible(False)
+        left.addRow("", self.conflict)
+        self.datum.dateChanged.connect(self.check_conflict)
+        self.has_date.toggled.connect(self.check_conflict)
         self.ort = QLineEdit(j.get("ort") or "")
         self.ort.setPlaceholderText("Adresse oder Location")
+        from PySide6.QtWidgets import QCompleter
+        _oc = QCompleter([r["ort"] for r in db.q("SELECT ort, COUNT(*) n FROM jobs WHERE ort<>'' GROUP BY ort "
+                                                 "ORDER BY n DESC LIMIT 300")], self)
+        _oc.setCaseSensitivity(Qt.CaseInsensitive)
+        _oc.setFilterMode(Qt.MatchContains)
+        self.ort.setCompleter(_oc)
         orow = QHBoxLayout()
         orow.setSpacing(6)
         orow.addWidget(self.ort, 1)
@@ -715,6 +802,10 @@ class JobDialog(QDialog):
         left.addRow("Ansprechpartner", self.ap)
         self.ap.setPlaceholderText("vor Ort (z. B. Trauzeuge, Wirt)")
         left.addRow("Telefon", self.tel)
+        self.job_sugg = D.SuggestRow()
+        left.addRow("", self.job_sugg)
+        self.kunde.currentIndexChanged.connect(self.job_suggestions)
+        self.ort.editingFinished.connect(self.job_suggestions)
         # Zeiten: Aufbau – (Beginn) – Ende – Abbau
         zr = QHBoxLayout()
         self.t_aufbau, self.t_ende, self.t_abbau = (QLineEdit(ex.get(k) or "") for k in ("aufbau", "ende", "abbau"))
@@ -927,6 +1018,8 @@ class JobDialog(QDialog):
             "Speichern", self.save_close, "Abbrechen", self.reject, "#db2777"))
         self.tabs.currentChanged.connect(self.tab_changed)
         self.refresh_links()
+        self.check_conflict()
+        self.job_suggestions()
 
     # ------------------------------------------------ Speichern
     def data(self):
@@ -1113,6 +1206,40 @@ class JobDialog(QDialog):
         self.refresh_suggestions()
         n = len(fs) + len(docs) + len(books) + len(trips)
         self.tabs.setTabText(self.tabs.indexOf(self.pg_links), f"Verknüpft ({n})" if n else "Verknüpft")
+
+    def check_conflict(self, *_):
+        if not self.has_date.isChecked():
+            self.conflict.setVisible(False)
+            return
+        d = self.datum.date().toString("yyyy-MM-dd")
+        others = [x for x in self.db.q("SELECT id, titel, status FROM jobs WHERE datum=? AND id<>?",
+                                       (d, self.jid or 0))
+                  if (self.db.job_status_info(x["status"]) or {}).get("phase") != "fertig" or x["status"] != "Abgesagt"]
+        others = [x for x in others if x["status"] != "Abgesagt"]
+        if others:
+            self.conflict.setText("⚠ An diesem Tag gibt es schon: " + ", ".join(f"„{x['titel'] or 'Auftrag'}“"
+                                                                              for x in others[:3]))
+            self.conflict.setStyleSheet("color:#b45309")
+        self.conflict.setVisible(bool(others))
+
+    def job_suggestions(self, *_):
+        items = []
+        cid = self.kunde.currentData()
+        if cid:
+            c = self.db.one("SELECT * FROM contacts WHERE id=?", (cid,))
+            if c and not self.ap.text().strip():
+                person = (c["name"] or "").strip() if (c["firma"] or "").strip() else ""
+                if person:
+                    items.append((f"Ansprechpartner: {person}", lambda _=False, p=person, t=c["telefon"]:
+                                  (self.ap.setText(p), (not self.tel.text().strip() and t) and self.tel.setText(t))))
+                elif c["telefon"] and not self.tel.text().strip():
+                    items.append((f"Telefon: {c['telefon']}", lambda _=False, t=c["telefon"]: self.tel.setText(t)))
+            last = self.db.one("SELECT ort FROM jobs WHERE contact_id=? AND ort<>'' AND id<>? ORDER BY datum DESC "
+                               "LIMIT 1", (cid, self.jid or 0))
+            if last and not self.ort.text().strip() and not self.ort_kunde.isChecked():
+                items.append((f"Ort wie letztes Mal: {last['ort'][:30]}", lambda _=False, o=last["ort"]:
+                              self.ort.setText(o)))
+        self.job_sugg.set_items(items)
 
     def refresh_suggestions(self):
         while self.sugg_lay.count():

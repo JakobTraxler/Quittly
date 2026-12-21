@@ -275,6 +275,24 @@ DEFAULT_JOB_STATUS = [
     {"name": "Abgeschlossen", "farbe": "#a7f3d0", "phase": "fertig"},
     {"name": "Abgesagt", "farbe": "#f3f4f6", "phase": "fertig"},
 ]
+# Häufige österreichische Postleitzahlen (Rest kommt aus den eigenen Kontakten)
+PLZ_AT = {"1010": "Wien", "1020": "Wien", "1030": "Wien", "1040": "Wien", "1050": "Wien", "1060": "Wien",
+          "1070": "Wien", "1080": "Wien", "1090": "Wien", "1100": "Wien", "1110": "Wien", "1120": "Wien",
+          "1130": "Wien", "1140": "Wien", "1150": "Wien", "1160": "Wien", "1170": "Wien", "1180": "Wien",
+          "1190": "Wien", "1200": "Wien", "1210": "Wien", "1220": "Wien", "1230": "Wien",
+          "4020": "Linz", "4030": "Linz", "4040": "Linz", "4050": "Traun", "4060": "Leonding", "4061": "Pasching",
+          "4070": "Eferding", "4100": "Ottensheim", "4150": "Rohrbach-Berg", "4160": "Aigen-Schlägl",
+          "4170": "Haslach an der Mühl", "4190": "Bad Leonfelden", "4201": "Gramastetten", "4210": "Gallneukirchen",
+          "4222": "St. Georgen an der Gusen", "4240": "Freistadt", "4300": "St. Valentin", "4310": "Mauthausen",
+          "4320": "Perg", "4400": "Steyr", "4407": "Steyr-Gleink", "4470": "Enns", "4481": "Asten",
+          "4490": "St. Florian", "4502": "St. Marien", "4600": "Wels", "4614": "Marchtrenk", "4623": "Gunskirchen",
+          "4650": "Lambach", "4690": "Schwanenstadt", "4710": "Grieskirchen", "4780": "Schärding",
+          "4800": "Attnang-Puchheim", "4810": "Gmunden", "4820": "Bad Ischl", "4840": "Vöcklabruck",
+          "4860": "Lenzing", "4910": "Ried im Innkreis", "5020": "Salzburg", "5280": "Braunau am Inn",
+          "6020": "Innsbruck", "8010": "Graz", "8020": "Graz", "9020": "Klagenfurt", "9500": "Villach",
+          "3100": "St. Pölten", "3300": "Amstetten", "2700": "Wiener Neustadt", "7000": "Eisenstadt",
+          "6900": "Bregenz"}
+
 JOB_PHASEN = [("offen", "läuft (Liefertermin wird überwacht)"), ("geliefert", "geliefert (nur noch abrechnen)"),
               ("fertig", "abgeschlossen (nicht mehr bei den aktiven)")]
 JOB_ARTEN = ["Hochzeit", "Business / Portrait", "Event", "Produkt", "Familie / Baby", "Immobilie", "Sonstiges"]
@@ -606,10 +624,39 @@ class Database:
             if old:
                 data = dict({c: old[c] or "" for c in ("rechtsform", "kontaktart", "anrede")}, **data)
         vals = [data.get(c, "") or "" for c in cols]
+        for opt in ("zahlungsziel", "privat"):              # Zahlen/None – nur wenn mitgegeben
+            if opt in data:
+                cols.append(opt)
+                vals.append(data[opt] or None if opt == "zahlungsziel" else int(data[opt] or 0))
         if cid:
             self.run(f"UPDATE contacts SET {', '.join(c + '=?' for c in cols)} WHERE id=?", vals + [cid])
             return cid
         return self.run(f"INSERT INTO contacts({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})", vals)
+
+    def plz_ort(self, plz):
+        """Ort zu einer PLZ aus den eigenen Kontakten/Aufträgen (häufigster Treffer)."""
+        plz = (plz or "").strip()
+        if len(plz) < 4:
+            return None
+        r = self.one("SELECT ort, COUNT(*) n FROM contacts WHERE plz=? AND ort<>'' GROUP BY ort ORDER BY n DESC "
+                     "LIMIT 1", (plz,))
+        if r:
+            return r["ort"]
+        return PLZ_AT.get(plz)
+
+    def similar_contacts(self, name, firma="", email="", exclude=None):
+        """Mögliche Duplikate (gleicher Name/Firma oder gleiche E-Mail)."""
+        out = []
+        for c in self.contacts():
+            if c["id"] == exclude or c["typ"] == "Eigene":
+                continue
+            if email and (c["email"] or "").strip().lower() == email.strip().lower():
+                out.append(c)
+            elif name and (c["name"] or "").strip().lower() == name.strip().lower() and len(name) > 2:
+                out.append(c)
+            elif firma and (c["firma"] or "").strip().lower() == firma.strip().lower() and len(firma) > 2:
+                out.append(c)
+        return out
 
     @staticmethod
     def contact_label(r):

@@ -259,13 +259,13 @@ class BookingDialog(QDialog):
                                    f"innerhalb von 15 Tagen zählen steuerlich zum Jahr, zu dem sie gehören. "
                                    f"<a href='sj'>Steuerjahr auf {other} setzen</a>")
             self.hint_jahr.setTextFormat(Qt.RichText)
-            try:
-                self.hint_jahr.linkActivated.disconnect()
-            except (RuntimeError, TypeError):
-                pass
-            self.hint_jahr.linkActivated.connect(lambda *_: (self.more.setVisible(True),
-                                                             self.sj.setCurrentIndex(self.sj.findData(other)),
-                                                             self.hint_jahr.setVisible(False)))
+            self._sj_other = other
+            if not getattr(self, "_sj_linked", False):
+                self._sj_linked = True
+                self.hint_jahr.linkActivated.connect(lambda *_: (self.more.setVisible(True),
+                                                                 self.sj.setCurrentIndex(
+                                                                     self.sj.findData(self._sj_other)),
+                                                                 self.hint_jahr.setVisible(False)))
             self.hint_jahr.setVisible(True)
         else:
             self.hint_jahr.setVisible(False)
@@ -275,8 +275,7 @@ class BookingDialog(QDialog):
         items = []
         cid = self.kontakt.currentData()
         kat = self.kategorie.currentData()
-        kat_unset = not kat or (self.kategorie.currentText() or "").startswith("Nicht zugeordnet")
-        if kat_unset:
+        if True:
             row = None
             txt = self.beschreibung.text().strip()
             if cid:
@@ -287,7 +286,7 @@ class BookingDialog(QDialog):
                 row = db.one("SELECT b.kategorie_id k, c.name n, COUNT(*) z FROM bookings b JOIN categories c "
                              "ON c.id=b.kategorie_id WHERE b.beschreibung=? AND b.art=? AND c.name<>'Nicht zugeordnet' "
                              "GROUP BY b.kategorie_id ORDER BY z DESC LIMIT 1", (txt, art))
-            if row:
+            if row and row["k"] != kat:
                 items.append((f"Kategorie: {row['n']}",
                               lambda _=False, k=row["k"]: self.kategorie.setCurrentIndex(self.kategorie.findData(k))))
         if cid and not self.job.currentData():
@@ -628,6 +627,24 @@ class ContactDialog(QDialog):
         self.nr_hint.setVisible(False)
         if "kundennummer" in self.edits:
             f.addRow("", self.nr_hint)
+        self.zz = QSpinBox()
+        self.zz.setRange(0, 365)
+        self.zz.setSuffix(" Tage")
+        self.zz.setSpecialValueText("Standard (aus der Vorlage)")
+        self.zz.setValue(int(c["zahlungsziel"] or 0) if c and "zahlungsziel" in c.keys() else 0)
+        if not own:
+            f.addRow("Zahlungsziel", self.zz)
+        self.dup_hint = QLabel()
+        self.dup_hint.setWordWrap(True)
+        self.dup_hint.setStyleSheet(f"color:{T.d('#b45309')}")
+        self.dup_hint.setVisible(False)
+        f.addRow("", self.dup_hint)
+        if "plz" in self.edits and "ort" in self.edits:
+            self.edits["plz"].editingFinished.connect(self.fill_ort)
+        for w in (self.vorname, self.nachname, self.firma, self.ansprech):
+            w.editingFinished.connect(self.check_dup)
+        if "email" in self.edits:
+            self.edits["email"].editingFinished.connect(self.check_dup)
         self.notiz = QPlainTextEdit(c["notiz"] if c else "")
         self.notiz.setMaximumHeight(80)
         f.addRow("Notiz", self.notiz)
@@ -650,6 +667,26 @@ class ContactDialog(QDialog):
             self.nachname.setText(n)
         if art == "organisation" and not self.ansprech.text():
             self.ansprech.setText(f"{self.vorname.text()} {self.nachname.text()}".strip())
+
+    def fill_ort(self):
+        if self.edits["ort"].text().strip():
+            return
+        o = self.db.plz_ort(self.edits["plz"].text())
+        if o:
+            self.edits["ort"].setText(o)
+
+    def check_dup(self):
+        if self.own:
+            return
+        name = (f"{self.vorname.text().strip()} {self.nachname.text().strip()}".strip() if self.art == "person"
+                else self.ansprech.text().strip())
+        firma = self.firma.text().strip() if self.art == "organisation" else ""
+        sim = self.db.similar_contacts(name, firma, self.edits.get("email").text() if "email" in self.edits else "",
+                                       exclude=self.cid)
+        self.dup_hint.setText(("⚠ Gibt es schon: " + ", ".join(f"„{self.db.contact_label(x)}“ ({x['typ']})"
+                                                            for x in sim[:3])
+                               + " – vielleicht doppelt?") if sim else "")
+        self.dup_hint.setVisible(bool(sim))
 
     def check_number(self, *_):
         t = self.db.customer_number_taken(self.edits["kundennummer"].text(), self.cid)
@@ -682,6 +719,8 @@ class ContactDialog(QDialog):
         if data["typ"] == "Lieferant" and not data.get("kundennummer"):
             data["kundennummer"] = self.db.next_customer_number("Lieferant")
         data["notiz"] = self.notiz.toPlainText().strip()
+        if not self.own:
+            data["zahlungsziel"] = self.zz.value() or None
         if self.cid:
             old = self.db.one("SELECT * FROM contacts WHERE id=?", (self.cid,))
             for k in old.keys():
@@ -795,6 +834,9 @@ class DocumentDialog(QDialog):
         self.btn_folders.setMenu(self.folder_menu)
         jr.addWidget(self.btn_folders)
         f2.addRow("Auftrag", jr)
+        self.doc_sugg = SuggestRow()
+        f2.addRow("", self.doc_sugg)
+        self.job_cb.currentIndexChanged.connect(self.doc_suggestions)
         f2.addRow("Anrede", self.anrede)
         self.einl = QPlainTextEdit(d["einleitung"] if d else tpl.get("einleitung", ""))
         self.einl.setMaximumHeight(55)
@@ -816,6 +858,15 @@ class DocumentDialog(QDialog):
             self.add_row(it["beschreibung"], it["details"], it["menge"], it["einheit"], it["preis"])
         if not items:
             self.add_row("", "", 1, "Pauschal", 0)
+        # Positionen per Ziehen umsortieren
+        if not self.readonly:
+            self.table.setDragEnabled(True)
+            self.table.setAcceptDrops(True)
+            self.table.viewport().setAcceptDrops(True)
+            self.table.setDragDropMode(QAbstractItemView.DragDrop)
+            self.table.setDropIndicatorShown(True)
+            self.table.viewport().installEventFilter(self)
+            self.table.setToolTip("Positionen lassen sich mit der Maus an eine andere Stelle ziehen")
         fl.addWidget(self.table, 1)
         pr = QHBoxLayout()
         self.btn_add = QPushButton("+ Position")
@@ -1003,6 +1054,57 @@ class DocumentDialog(QDialog):
             block += "\nÖsterreich"
         self.empf.setPlainText(block)
         self.kdnr.setText(c["kundennummer"] or "")
+        days = self.db.payment_days(cid)
+        if days and not self.readonly:
+            self.tage = int(days)
+            self.faellig.setDate(self.datum.date().addDays(self.tage))
+        self.doc_suggestions()
+
+    def doc_suggestions(self, *_):
+        """Vorschläge: passenden Auftrag wählen, Positionen aus dem Auftrag übernehmen."""
+        if self.readonly or not hasattr(self, "doc_sugg"):
+            return
+        db = self.db
+        items = []
+        jid = self.job_cb.currentData()
+        cid = self.kunde.currentData()
+        if not jid and cid:
+            for j in db.q("SELECT id, titel FROM jobs WHERE contact_id=? ORDER BY COALESCE(datum, erstellt) DESC "
+                          "LIMIT 2", (cid,)):
+                items.append((f"Auftrag: {j['titel'] or 'ohne Titel'}",
+                              lambda _=False, i=j["id"]: self.job_cb.setCurrentIndex(self.job_cb.findData(i))))
+        if jid and self.typ == "Rechnung":
+            empty = self.table.rowCount() == 0 or all(not (self.table.item(r, 0) and self.table.item(r, 0).text())
+                                                      for r in range(self.table.rowCount()))
+            items.append(("Positionen aus dem Auftrag übernehmen" if empty else "Positionen aus dem Auftrag ergänzen",
+                          lambda _=False: self.fill_from_job(jid)))
+        self.doc_sugg.set_items(items)
+
+    def fill_from_job(self, jid):
+        from .jobs import _anzahlung_items, _dedupe, _offer_items
+        _o, items = _offer_items(self.db, jid)
+        items += self.db.job_prefill_items(jid)
+        items, skipped = _dedupe(self.db, jid, items)
+        items += _anzahlung_items(self.db, jid, exclude_doc=self.did)
+        have = {(self.table.item(r, 0).text() if self.table.item(r, 0) else "").strip().lower()
+                for r in range(self.table.rowCount())}
+        items = [i for i in items if i["beschreibung"].strip().lower() not in have]
+        if self.table.rowCount() == 1 and not (self.table.item(0, 0) and self.table.item(0, 0).text()):
+            self.table.setRowCount(0)
+        for it in items:
+            self.add_row(it["beschreibung"], it.get("details", ""), it["menge"], it["einheit"], it["preis"])
+            if it.get("_trip"):
+                self._pending_trips.append(it["_trip"])
+        self.recalc()
+        if not self.kunde.currentData():
+            j = self.db.job(jid)
+            if j and j["contact_id"]:
+                self.kunde.setCurrentIndex(max(self.kunde.findData(j["contact_id"]), 0))
+        msg = f"{len(items)} Position(en) übernommen." if items else "Nichts Neues zum Übernehmen."
+        if skipped:
+            msg += "\nSchon auf einer anderen Rechnung: " + ", ".join(skipped)
+        self.doc_sugg.set_items([])
+        QMessageBox.information(self, "Aus dem Auftrag", msg)
 
     def new_customer(self):
         dlg = ContactDialog(self.db, typ="Kunde", parent=self)
@@ -1054,6 +1156,37 @@ class DocumentDialog(QDialog):
         if r >= 0:
             self.table.removeRow(r)
             self.recalc()
+
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+        if hasattr(self, "table") and obj is self.table.viewport() and ev.type() in (
+                QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
+            if ev.source() is not self.table:
+                return False
+            if ev.type() != QEvent.Drop:
+                ev.setDropAction(Qt.MoveAction)
+                ev.accept()
+                return True
+            src = self.table.currentRow()
+            idx = self.table.indexAt(ev.position().toPoint())
+            dst = idx.row() if idx.isValid() else self.table.rowCount() - 1
+            if idx.isValid():
+                rect = self.table.visualRect(idx)
+                if ev.position().y() > rect.center().y() and dst < src:
+                    dst += 1
+                elif ev.position().y() < rect.center().y() and dst > src:
+                    dst -= 1
+            ev.setDropAction(Qt.IgnoreAction)
+            ev.accept()
+            if src >= 0 and dst != src and 0 <= dst < self.table.rowCount():
+                it = self.items_raw()[src]
+                self.table.removeRow(src)
+                self.add_row(it["beschreibung"], it["details"], it["menge_txt"], it["einheit"], it["preis_txt"],
+                             at=dst)
+                self.table.selectRow(dst)
+                self.recalc()
+            return True
+        return super().eventFilter(obj, ev)
 
     def move_row(self, delta):
         r = self.table.currentRow()
@@ -3012,7 +3145,9 @@ class TripDialog(QDialog):
         gm.clicked.connect(self.open_gmaps)
         rr.addWidget(gm)
         rr.addStretch()
+        self.trip_sugg = SuggestRow()
         f.addRow("Datum", self.datum)
+        f.addRow("", self.trip_sugg)
         f.addRow("Von", self.start)
         nr = QHBoxLayout()
         nr.setSpacing(6)
@@ -3042,11 +3177,93 @@ class TripDialog(QDialog):
         cl.addWidget(self.map)
         body.addWidget(card, 1)
         outer.addWidget(dialog_footer([], "Speichern", self.save, "Abbrechen", self.reject, "#0891B2"))
+        # Ziel-Vervollständigung aus früheren Fahrten
+        from PySide6.QtWidgets import QCompleter
+        prev = [r["ziel"] for r in db.q("SELECT ziel, COUNT(*) n FROM trips WHERE ziel<>'' GROUP BY ziel "
+                                        "ORDER BY n DESC LIMIT 300")]
+        for w in (self.ziel, self.start):
+            c = QCompleter(prev, self)
+            c.setCaseSensitivity(Qt.CaseInsensitive)
+            c.setFilterMode(Qt.MatchContains)
+            w.setCompleter(c)
+        zc = QCompleter([r["zweck"] for r in db.q("SELECT DISTINCT zweck FROM trips WHERE zweck<>'' LIMIT 300")], self)
+        zc.setCaseSensitivity(Qt.CaseInsensitive)
+        zc.setFilterMode(Qt.MatchContains)
+        self.zweck.setCompleter(zc)
+        self._is_new = not t
+        self.job.currentIndexChanged.connect(self.trip_suggestions)
+        self.trip_suggestions()
         self.calc()
         if t and (t["start"] or "").strip() and (t["ziel"] or "").strip():
             QTimer.singleShot(150, lambda: self.calc_route(take_km=False))
         elif not t and ziel and self.start.text().strip():
             QTimer.singleShot(150, lambda: self.calc_route(take_km=not km))
+
+    def trip_suggestions(self, *_):
+        db = self.db
+        items = []
+        jid = self.job.currentData()
+        if jid:
+            j = db.job(jid)
+            if j:
+                items.append(("Aus Auftrag übernehmen", lambda _=False, j=j: self.take_job(j)))
+        if self._is_new and not jid:
+            for r in db.q("SELECT * FROM trips ORDER BY datum DESC, id DESC LIMIT 30"):
+                if len(items) >= 3:
+                    break
+                if r["ziel"] and all(r["ziel"] not in x[0] for x in items):
+                    items.append((f"Wie {iso_to_de(r['datum'])}: {r['ziel'][:28]}",
+                                  lambda _=False, r=r: self.take_trip(r)))
+        if self.tid:
+            items.append(("Rückfahrt anlegen", self.return_trip))
+        self.trip_sugg.set_items(items)
+
+    def take_job(self, j):
+        if j["datum"]:
+            y, m, d = map(int, j["datum"][:10].split("-"))
+            self.datum.setDate(QDate(y, m, d))
+        if not self.zweck.text().strip():
+            self.zweck.setText(j["titel"] or "")
+        if j["contact_id"]:
+            i = self.kontakt.findData(j["contact_id"])
+            if i >= 0:
+                self.kontakt.setCurrentIndex(i)
+        ort = (j["ort"] or "").strip()
+        if not ort and j["contact_id"]:
+            c = self.db.one("SELECT * FROM contacts WHERE id=?", (j["contact_id"],))
+            if c:
+                ort = ", ".join(x for x in ((c["strasse"] or "").strip(), f"{c['plz'] or ''} {c['ort'] or ''}".strip())
+                                if x)
+        if ort:
+            self.ziel.setText(ort)
+            if self.start.text().strip():
+                self.calc_route()
+
+    def take_trip(self, r):
+        self.start.setText(r["start"] or self.start.text())
+        self.ziel.setText(r["ziel"] or "")
+        self.km.setValue(r["km"] or 0)
+        self.hz.setChecked(bool(r["hin_zurueck"]))
+        if not self.zweck.text().strip():
+            self.zweck.setText(r["zweck"] or "")
+        if r["contact_id"]:
+            i = self.kontakt.findData(r["contact_id"])
+            if i >= 0:
+                self.kontakt.setCurrentIndex(i)
+
+    def return_trip(self):
+        """Rückfahrt als eigene Fahrt (z. B. wenn Hin- und Rückfahrt an verschiedenen Tagen waren)."""
+        t = self.db.one("SELECT * FROM trips WHERE id=?", (self.tid,))
+        if not t:
+            return
+        new = self.db.run("INSERT INTO trips(datum,start,ziel,zweck,contact_id,km,hin_zurueck,satz,notiz,job_id) "
+                          "VALUES(?,?,?,?,?,?,0,?,?,?)",
+                          (t["datum"], t["ziel"], t["start"], t["zweck"], t["contact_id"], t["km"], t["satz"],
+                           "Rückfahrt", t["job_id"]))
+        if t["hin_zurueck"]:
+            self.hz.setChecked(False)
+        self.save()
+        TripDialog(self.db, new, self.parent()).exec()
 
     def open_gmaps(self):
         from urllib.parse import urlencode
