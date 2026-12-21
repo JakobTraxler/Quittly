@@ -1010,6 +1010,14 @@ class JobDialog(QDialog):
         self.tabs.addTab(pg, "Packliste")
         self.pack_count()
 
+        # ---------------- Kalkulation & Zeiten
+        from .kalkulation import JobCalcTab
+        from .timer import JobTimerTab
+        self.calc_tab = JobCalcTab(self)
+        self.tabs.addTab(self.calc_tab, "Kalkulation")
+        self.timer_tab = JobTimerTab(self)
+        self.tabs.addTab(self.timer_tab, "⏱ Zeiten")
+
         # ---------------- Knöpfe (einheitlich: Zusatz links, Abbrechen + Speichern rechts)
         lay.addWidget(D.dialog_footer(
             [button("📄 Auftragsmappe …", self.export_mappe),
@@ -1047,6 +1055,8 @@ class JobDialog(QDialog):
         self.jid = self.db.save_job(self.data(), self.jid)
         self.setWindowTitle(f"Auftrag – {self.titel.text().strip()}")
         self.head.set_text(self.titel.text().strip())
+        if hasattr(self, "calc_tab"):
+            self.calc_tab.autosave()
         return True
 
     def ensure_saved(self):
@@ -1206,6 +1216,18 @@ class JobDialog(QDialog):
         self.refresh_suggestions()
         n = len(fs) + len(docs) + len(books) + len(trips)
         self.tabs.setTabText(self.tabs.indexOf(self.pg_links), f"Verknüpft ({n})" if n else "Verknüpft")
+
+    def planned_hours(self):
+        return self.calc_tab.planned_hours() if hasattr(self, "calc_tab") else 0
+
+    def effective_rate(self, hours):
+        """Tatsächlicher Stundenlohn: (Preis laut Kalkulation bzw. verrechnet − Sachkosten) / erfasste Stunden."""
+        if not hours or not hasattr(self, "calc_tab"):
+            return None
+        t = self.calc_tab.total()
+        s = self.db.job_summary(self.jid) if self.jid else {}
+        preis = s.get("verrechnet") or t["gesamt"]
+        return (preis - t["sachkosten"]) / hours if preis else None
 
     def check_conflict(self, *_):
         if not self.has_date.isChecked():

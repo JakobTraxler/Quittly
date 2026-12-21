@@ -2215,8 +2215,15 @@ class ProductsTab(QWidget):
     def __init__(self, main):
         super().__init__()
         self.main = main
-        lay = QVBoxLayout(self)
-        lay.addWidget(header("Produkte & Leistungen", "In der Rechnung über „+ Aus Produkten“ mit einem Klick einfügen."))
+        outer = QVBoxLayout(self)
+        outer.addWidget(header("Produkte & Preise", "Produkte und Leistungen für Rechnungen, Kalkulations-Vorlagen und "
+                                                    "dein Stundensatz."))
+        self.inner = QTabWidget()
+        outer.addWidget(self.inner, 1)
+        pg = QWidget()
+        lay = QVBoxLayout(pg)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.addWidget(hint("In der Rechnung über „+ Aus Produkten“ mit einem Klick einfügen."))
         bar = QHBoxLayout()
         bar.addWidget(button("+ Neues Produkt", self.new, "primary"))
         bar.addWidget(button("Bearbeiten", self.edit))
@@ -2226,8 +2233,14 @@ class ProductsTab(QWidget):
         self.table = make_table(["Name", "Details (2. Zeile)", "Preisart", "Preis"])
         self.table.doubleClicked.connect(self.edit)
         lay.addWidget(self.table)
+        self.inner.addTab(pg, "Produkte")
+        from .kalkulation import KalkulationPage
+        self.kalk = KalkulationPage(main)
+        self.inner.addTab(self.kalk, "Kalkulation && Stundensatz")
 
     def refresh(self):
+        if hasattr(self, "kalk"):
+            self.kalk.refresh()
         with Filling(self.table) as t:
             for p in self.main.db.products():
                 add_row(t, [cell(p["name"], data=p["id"], bold=True), cell(p["details"]), cell(p["einheit"]),

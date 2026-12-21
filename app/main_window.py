@@ -226,7 +226,7 @@ QCheckBox { spacing: 6px; }
 
 NAV = [("uebersicht", "Übersicht", "#E74011"), ("auftraege", "Aufträge", "#db2777"),
        ("rechnung", "Rechnungen & Angebote", "#E74011"), ("kontakte", "Kontakte", "#E74011"),
-       ("produkte", "Produkte", "#E74011"),
+       ("produkte", "Produkte & Preise", "#E74011"),
        ("buchungen", "Buchungen", "#2563eb"), ("fahrten", "Fahrtenbuch", "#0891b2"),
        ("equipment", "Equipment", "#7c3aed"),
        ("dokumente", "Dokumente", "#0f766e"),
@@ -411,6 +411,9 @@ class MainWindow(QMainWindow):
         hl.addWidget(self.tabs.stack, 1)
         self.setCentralWidget(central)
         self.statusBar().showMessage(f"Daten: {self.db.data_dir}")
+        from .timer import StatusTimer
+        self.timer_widget = StatusTimer(self)
+        self.statusBar().addPermanentWidget(self.timer_widget)
 
         self.apply_branding()
         self.update_save_tip()

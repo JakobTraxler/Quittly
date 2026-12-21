@@ -29,7 +29,7 @@ HOTKEYS = [
     ("g_auftraege", "Ctrl+2", "Gehe zu: Aufträge", "", "Bereiche"),
     ("g_rechnung", "Ctrl+3", "Gehe zu: Rechnungen & Angebote", "", "Bereiche"),
     ("g_kontakte", "Ctrl+4", "Gehe zu: Kontakte", "", "Bereiche"),
-    ("g_produkte", "Ctrl+5", "Gehe zu: Produkte", "", "Bereiche"),
+    ("g_produkte", "Ctrl+5", "Gehe zu: Produkte & Preise", "", "Bereiche"),
     ("g_buchungen", "Ctrl+6", "Gehe zu: Buchungen", "", "Bereiche"),
     ("g_fahrten", "Ctrl+7", "Gehe zu: Fahrtenbuch", "", "Bereiche"),
     ("g_equipment", "Ctrl+8", "Gehe zu: Equipment", "", "Bereiche"),
