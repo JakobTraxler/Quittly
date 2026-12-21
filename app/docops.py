@@ -381,6 +381,11 @@ def render_job_folder(db, jid, teile):
                 ["Ansprechpartner vor Ort", " ".join(x for x in (j["ansprechpartner"], j["telefon"]) if x)],
                 ["Status", j["status"] or ""],
                 ["Liefertermin", iso_to_de(j["liefertermin"]) if j["liefertermin"] else ""]]
+        fv = ex.get("felder") or {}
+        for key, label, art in db.branche_felder():
+            v = fv.get(key)
+            if v not in (None, "", 0, 0.0):
+                rows.append([label, (f"{v:g}" if isinstance(v, float) else str(v))])
         blocks += [("h", "Allgemein"), ("table", [50.0, 120.0], [r for r in rows if r[1]])]
     if "ablauf" in teile and ex.get("ablauf"):
         blocks += [("h", "Ablaufplan"), ("table", [24.0, 70.0, 76.0],

@@ -804,6 +804,12 @@ class JobDialog(QDialog):
         left.addRow("Telefon", self.tel)
         self.job_sugg = D.SuggestRow()
         left.addRow("", self.job_sugg)
+        self.priv = QCheckBox("👓 Privat – nur im Privatmodus sichtbar")
+        self.priv.setChecked(bool(j.get("privat")) or (not jid and db.include_private))
+        if db.include_private or j.get("privat"):
+            left.addRow("", self.priv)
+        else:
+            self.priv.setVisible(False)
         self.kunde.currentIndexChanged.connect(self.job_suggestions)
         self.ort.editingFinished.connect(self.job_suggestions)
         # Zeiten: Aufbau – (Beginn) – Ende – Abbau
@@ -1010,6 +1016,36 @@ class JobDialog(QDialog):
         self.tabs.addTab(pg, "Packliste")
         self.pack_count()
 
+        # ---------------- Felder der Branche (z. B. DJ: Lautstärke, Sperrstunde)
+        from .core import BRANCHEN_THEMA
+        self.bf = {}
+        felder = db.branche_felder()
+        if felder:
+            pgb = QWidget()
+            fb = QFormLayout(pgb)
+            fb.setContentsMargins(0, 12, 0, 0)
+            vals = (self.ex.get("felder") or {})
+            for key, label, art in felder:
+                if art == "lang":
+                    w = QPlainTextEdit(str(vals.get(key, "")))
+                    w.setMaximumHeight(90)
+                elif art == "zahl":
+                    w = QDoubleSpinBox()
+                    w.setRange(0, 100000)
+                    w.setDecimals(1)
+                    try:
+                        w.setValue(float(vals.get(key) or 0))
+                    except (TypeError, ValueError):
+                        pass
+                else:
+                    w = QLineEdit(str(vals.get(key, "")))
+                fb.addRow(label, w)
+                self.bf[key] = w
+            fb.addRow("", hint("Welche Felder hier stehen, richtet sich nach deiner Branche (Einstellungen → Firma). "
+                               "Felder anderer Branchen lassen sich dort zusätzlich einblenden."))
+            emo = BRANCHEN_THEMA.get(db.branche(), {}).get("emoji", "")
+            self.tabs.addTab(pgb, f"{emo} {db.branche()}".strip().replace("&", "&&"))
+
         # ---------------- Kalkulation & Zeiten
         from .kalkulation import JobCalcTab
         from .timer import JobTimerTab
@@ -1042,7 +1078,7 @@ class JobDialog(QDialog):
                     anzahlung=int(self.anz.isChecked()), bilder=self.bilder.value(),
                     galerie=self.galerie.text().strip(), notiz=self.notiz.toPlainText().strip(),
                     packliste=json.dumps(packs, ensure_ascii=False),
-                    extra=json.dumps(self.extra_data(), ensure_ascii=False))
+                    extra=json.dumps(self.extra_data(), ensure_ascii=False), privat=int(self.priv.isChecked()))
 
     def save(self, quiet=False):
         if not self.titel.text().strip():
@@ -1681,6 +1717,12 @@ class JobDialog(QDialog):
             w.setPlaceholderText(ph)
             form.addRow(label, w)
             self.loc[key] = w
+        # Lautstärke & Sperrstunde nur für Musik-Branchen (oder wenn schon etwas drinsteht)
+        musik = {"DJ", "Musiker / Band"} & ({self.db.branche()} |
+                                            set((self.db.setting("branche_extra") or "").split("|")))
+        for key in ("loc_laerm", "loc_sperrstunde"):
+            if not musik and not self.loc[key].text().strip():
+                f2.setRowVisible(self.loc[key], False)
         g.addLayout(f1, 0, 0)
         g.addLayout(f2, 0, 1)
         g.setColumnStretch(0, 1)
@@ -1841,6 +1883,12 @@ class JobDialog(QDialog):
         d["ort_kunde"] = self.ort_kunde.isChecked()
         d["galerie_pw"] = self.galerie_pw.text().strip()
         d["loc_fotos"] = self.loc_photo_paths()
+        if getattr(self, "bf", None):
+            fv = dict(d.get("felder") or {})
+            for k, w in self.bf.items():
+                fv[k] = (w.toPlainText().strip() if isinstance(w, QPlainTextEdit) else
+                         w.value() if isinstance(w, QDoubleSpinBox) else w.text().strip())
+            d["felder"] = fv
         return d
 
     # ------------------------------------------------ Ort / Karte / Galerie

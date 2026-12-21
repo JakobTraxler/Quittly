@@ -351,6 +351,52 @@ BRANCHEN_LISTEN["DJ"]["equipmentgruppen"] = ["Audio", "Licht & Effekte", "Contro
 BRANCHEN_LISTEN["Videograf"]["equipmentgruppen"] = ["Kamera", "Objektive", "Audio", "Licht", "Stabilisierung & Drohne",
                                                    "IT & Software", "Sonstiges"]
 BRANCHEN_LISTEN["Sonstiges"]["equipmentgruppen"] = ["Geräte", "IT & Software", "Zubehör", "Sonstiges"]
+# weitere Branchen (0.16)
+BRANCHEN_LISTEN["Handwerk"] = {
+    "auftragsart": ["Reparatur", "Montage", "Wartung", "Neubau / Umbau", "Notdienst", "Beratung", "Sonstiges"],
+    "einheiten": ["Pauschal", "Std", "Stk", "m", "m²", "lfm", "kg", "km", "Tag"],
+    "packvorlagen": {"Baustelle": ["Werkzeugkoffer", "Akkuschrauber + Akkus", "Messgeräte", "Material laut Liste",
+                                   "Schutzausrüstung", "Abdeckfolie", "Kabeltrommel", "Arbeitsbericht-Formular"]},
+    "equipmentgruppen": ["Werkzeug", "Maschinen", "Fahrzeug", "Messgeräte", "IT & Software", "Sonstiges"]}
+BRANCHEN_LISTEN["Grafik & Design"] = {
+    "auftragsart": ["Logo / Branding", "Website", "Print", "Social Media", "Illustration", "Sonstiges"],
+    "einheiten": ["Pauschal", "Std", "Stk", "Korrekturschleife", "Tag"],
+    "packvorlagen": {"Kundentermin": ["Laptop", "Tablet + Stift", "Moodboard", "Farbmuster", "Präsentation"]},
+    "equipmentgruppen": ["Computer", "Software", "Tablet", "Drucker & Papier", "Sonstiges"]}
+BRANCHEN_LISTEN["Musiker / Band"] = {
+    "auftragsart": ["Hochzeit", "Konzert", "Firmenfeier", "Kirche / Trauung", "Unterricht", "Studio", "Sonstiges"],
+    "einheiten": ["Pauschal", "Std", "Set", "Stk", "km", "Tag"],
+    "packvorlagen": {"Gig": ["Instrumente", "Stimmgerät", "Ersatzsaiten", "Kabel", "PA / Monitor", "Mikrofone",
+                             "Notenständer + Noten", "Setlist ausgedruckt", "Mehrfachsteckdose"]},
+    "equipmentgruppen": ["Instrumente", "PA & Audio", "Mikrofone", "Kabel & Zubehör", "Transport", "Sonstiges"]}
+BRANCHEN = ["Fotograf", "Videograf", "DJ", "Musiker / Band", "Handwerk", "Grafik & Design", "Sonstiges"]
+
+# Branchen-Theme: Symbole und eigene Felder im Auftrag (gespeichert in jobs.extra["felder"])
+BRANCHEN_THEMA = {
+    "Fotograf": {"equipment": "equipment", "auftraege": "auftraege", "emoji": "📷"},
+    "Videograf": {"equipment": "video", "auftraege": "auftraege", "emoji": "🎥"},
+    "DJ": {"equipment": "lautsprecher", "auftraege": "musik", "emoji": "🔊"},
+    "Musiker / Band": {"equipment": "musik", "auftraege": "musik", "emoji": "🎸"},
+    "Handwerk": {"equipment": "werkzeug", "auftraege": "werkzeug", "emoji": "🔧"},
+    "Grafik & Design": {"equipment": "laptop", "auftraege": "pinsel", "emoji": "🎨"},
+    "Sonstiges": {"equipment": "box", "auftraege": "auftraege", "emoji": "💼"},
+}
+BRANCHEN_FELDER = {   # (Schlüssel, Bezeichnung, Art: text | lang | zahl)
+    "Fotograf": [("shotliste", "Shotliste / Wunschmotive", "lang"), ("bildstil", "Bildstil / Look", "text"),
+                 ("nutzungsrechte", "Nutzungsrechte", "text")],
+    "Videograf": [("filmlaenge", "Filmlänge", "text"), ("musik", "Musikwunsch", "text"),
+                  ("drohne", "Drohne erlaubt / Genehmigung", "text"), ("abgabeformat", "Abgabeformat", "text")],
+    "DJ": [("gaeste", "Gästeanzahl", "zahl"), ("moderation", "Moderation / Ansagen", "lang"),
+           ("dresscode", "Dresscode", "text")],
+    "Musiker / Band": [("setlist", "Setlist / Wunschlieder", "lang"), ("besetzung", "Besetzung", "text"),
+                       ("buehne", "Bühne / Strom", "text")],
+    "Handwerk": [("baustelle", "Baustelle / Zugang", "text"), ("material", "Material", "lang"),
+                 ("arbeitsstunden", "Geschätzte Arbeitsstunden", "zahl")],
+    "Grafik & Design": [("formate", "Formate / Größen", "text"), ("korrekturen", "Korrekturschleifen", "zahl"),
+                        ("farben", "Farben / CI", "text")],
+    "Sonstiges": [],
+}
+
 RECHTSFORMEN = ["Einzelunternehmen", "e.U.", "OG", "KG", "GmbH", "FlexCo", "GmbH & Co KG", "AG", "Verein", "Sonstige"]
 ICON_AUSWAHL = ["uebersicht", "auftraege", "rechnung", "kontakte", "produkte", "buchungen", "fahrten", "auto",
                 "equipment", "werkzeug", "laptop", "lautsprecher", "musik", "video", "pinsel", "box", "koffer",
@@ -368,6 +414,12 @@ FRAGEBOGEN = {
 }
 FRAGEBOGEN["Videograf"] = FRAGEBOGEN["Fotograf"]
 FRAGEBOGEN["Sonstiges"] = FRAGEBOGEN["Fotograf"]
+FRAGEBOGEN["Musiker / Band"] = FRAGEBOGEN["DJ"]
+FRAGEBOGEN["Handwerk"] = ["Wo genau ist der Einsatzort (Adresse, Stockwerk, Zufahrt)?", "Was soll gemacht werden?",
+                          "Gibt es Fotos oder Pläne?", "Wann ist der Zugang möglich?", "Wer ist vor Ort erreichbar?"]
+FRAGEBOGEN["Grafik & Design"] = ["Wofür wird das Design verwendet?", "Gibt es bestehende Farben/Schriften (CI)?",
+                                 "Welche Formate werden gebraucht?", "Beispiele, die dir gefallen:",
+                                 "Bis wann wird es gebraucht?"]
 
 JOB_EXTRA_DEFAULT = {"aufbau": "", "beginn": "", "ende": "", "abbau": "", "verl_std": 0.0, "verl_satz": 0.0,
                      "ablauf": [], "must": "", "dont": "", "eroeffnung": "", "wuensche": "",
@@ -1192,7 +1244,7 @@ class Database:
         return self.one("SELECT * FROM jobs WHERE id=?", (jid,))
 
     JOB_COLS = ["titel", "contact_id", "art", "datum", "zeit", "ort", "ansprechpartner", "telefon", "status",
-                "liefertermin", "anzahlung", "bilder", "galerie", "notiz", "packliste", "extra"]
+                "liefertermin", "anzahlung", "bilder", "galerie", "notiz", "packliste", "extra", "privat"]
 
     def job_extra(self, j):
         """Zusatzfelder eines Auftrags (Zeiten, Ablauf, Wünsche, Location, Verleih) als dict."""
@@ -1207,6 +1259,18 @@ class Database:
     def branche(self):
         b = self.setting("branche", "Fotograf")
         return b if b in BRANCHEN_LISTEN else "Fotograf"
+
+    def branche_felder(self):
+        """Felder im Auftrag: die der eigenen Branche plus zusätzlich eingeblendete anderer Branchen."""
+        own = self.branche()
+        extra = [x for x in (self.setting("branche_extra") or "").split("|") if x in BRANCHEN_FELDER and x != own]
+        out, seen = [], set()
+        for br in [own] + extra:
+            for f in BRANCHEN_FELDER.get(br, []):
+                if f[0] not in seen:
+                    seen.add(f[0])
+                    out.append(f)
+        return out
 
     def liste(self, key):
         raw = self.setting(f"liste_{key}", "")
@@ -1269,9 +1333,9 @@ class Database:
         return self.q("SELECT b.*, c.name AS kat_name, "
                       "(SELECT COUNT(*) FROM attachments a WHERE a.booking_id=b.id) AS n_belege "
                       "FROM bookings b LEFT JOIN categories c ON c.id=b.kategorie_id "
-                      "WHERE b.job_id=? OR b.invoice_id IN (SELECT id FROM documents WHERE job_id=?) "
+                      "WHERE (b.job_id=? OR b.invoice_id IN (SELECT id FROM documents WHERE job_id=?) "
                       "OR b.id IN (SELECT p.booking_id FROM payments p JOIN documents d ON d.id=p.document_id "
-                      "WHERE d.job_id=?) ORDER BY b.datum", (jid, jid, jid))
+                      "WHERE d.job_id=?))" + self._priv("b.") + " ORDER BY b.datum", (jid, jid, jid))
 
     def job_trips(self, jid):
         return self.q("SELECT * FROM trips WHERE job_id=? ORDER BY datum", (jid,))
@@ -1463,7 +1527,8 @@ class Database:
         sql = ("SELECT COALESCE(NULLIF(b.contact_id,0), d.contact_id) cid, SUM(b.betrag) summe, COUNT(*) anzahl "
                "FROM bookings b LEFT JOIN categories c ON c.id=b.kategorie_id "
                "LEFT JOIN documents d ON d.id=b.invoice_id "
-               "WHERE b.art='E' AND COALESCE(c.name,'') NOT LIKE 'Privat%' AND COALESCE(c.name,'') NOT LIKE 'Storno%'")
+               "WHERE b.art='E' AND COALESCE(c.name,'') NOT LIKE 'Privat%' AND COALESCE(c.name,'') NOT LIKE 'Storno%'"
+               + self._priv("b."))
         args = []
         if year:
             sql += " AND substr(b.datum,1,4)=?"

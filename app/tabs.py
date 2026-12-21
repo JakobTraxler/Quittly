@@ -2575,8 +2575,21 @@ class SettingsTab(QWidget):
         lr.addWidget(button("Kategorien …", lambda: self.tabs.setCurrentIndex(3)))
         lr.addStretch()
         fbr.addRow("Listen anpassen", lr)
-        fbr.addRow("", hint("Die Branche bestimmt die Vorschläge (z. B. Auftragsarten, Packlisten, Fragebogen). "
-                            "Jede Liste kannst du auch direkt im Dropdown über „Anpassen …“ ändern."))
+        fbr.addRow("", hint("Die Branche bestimmt die Vorschläge (z. B. Auftragsarten, Packlisten, Fragebogen), die "
+                            "Symbole im Menü und die zusätzlichen Felder im Auftrag. Jede Liste kannst du auch direkt "
+                            "im Dropdown über „Anpassen …“ ändern."))
+        from .core import BRANCHEN_FELDER
+        xr = QHBoxLayout()
+        self.br_extra = {}
+        for br in BRANCHEN:
+            if not BRANCHEN_FELDER.get(br):
+                continue
+            cb = QCheckBox(br)
+            cb.toggled.connect(self.save_branche_extra)
+            self.br_extra[br] = cb
+            xr.addWidget(cb)
+        xr.addStretch()
+        fbr.addRow("Felder anderer Branchen\nzusätzlich einblenden", xr)
         pl.addWidget(gbr)
         pl.addStretch()
         self.tabs.addTab(pg, "Firma")
@@ -3044,7 +3057,12 @@ class SettingsTab(QWidget):
             return
         db.apply_branche(b)
         self.refresh()
-        self.main.statusBar().showMessage(f"Branche: {b} – Vorschläge ergänzt", 6000)
+        self.main.apply_nav_colors()
+        self.main.statusBar().showMessage(f"Branche: {b} – Vorschläge, Symbole und Auftragsfelder angepasst", 6000)
+
+    def save_branche_extra(self, *_):
+        sel = [br for br, cb in self.br_extra.items() if cb.isChecked()]
+        self.main.db.set_setting("branche_extra", "|".join(sel))
 
     AGB_VORLAGE = ("# Leistungsumfang\nDer Umfang der Leistung ergibt sich aus dem Angebot. Zusätzliche Leistungen "
                    "werden gesondert vereinbart und verrechnet.\n\n"
@@ -3163,6 +3181,12 @@ class SettingsTab(QWidget):
         db = self.main.db
         o = db.own_contact()
         self.branche.setCurrentText(db.branche())
+        _ex = (db.setting("branche_extra") or "").split("|")
+        for _br, _cb in self.br_extra.items():
+            _cb.blockSignals(True)
+            _cb.setChecked(_br in _ex)
+            _cb.setVisible(_br != db.branche())
+            _cb.blockSignals(False)
         self.agb_text.setPlainText(db.setting("agb_text") or "")
         self.agb_titel.setText(db.setting("agb_titel") or "")
         self.agb_on.setChecked(db.setting("agb_angebot", "1") == "1")

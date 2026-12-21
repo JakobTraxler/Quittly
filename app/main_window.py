@@ -323,6 +323,12 @@ class MainWindow(QMainWindow):
         self.brand.setObjectName("brand")
         br.addWidget(self.brand_icon)
         br.addWidget(self.brand, 1)
+        # Logo/Name anklicken → Privatmodus 👓 ein/aus
+        for w in (self.brand_icon, self.brand):
+            w.setCursor(Qt.PointingHandCursor)
+            w.setToolTip("Klick: Privatmodus 👓 ein/aus\n(zeigt zusätzlich private Einnahmen/Ausgaben – nie in der "
+                         "Steuer)")
+            w.mousePressEvent = lambda e: e.button() == Qt.LeftButton and self.toggle_private()
         self.save_btn = QToolButton()
         self.save_btn.setObjectName("saveBtn")
         self.save_btn.setIcon(icon("speichern", T.accent(), 20))
@@ -578,6 +584,37 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    # ------------------------------------------------------------ Privatmodus 👓
+    def toggle_private(self):
+        from PySide6.QtCore import QSettings
+        st = QSettings("Quittly", "Quittly")
+        if not self.db.include_private and st.value("privatmodus/erklaert", "0") != "1":
+            QMessageBox.information(
+                self, "Privatmodus 👓",
+                "Im Privatmodus siehst du zusätzlich deine privaten Einnahmen und Ausgaben (und private Fahrten/"
+                "Aufträge). Alle Summen – auch die Kleinunternehmer-Grenze – zeigen dann Privat + Unternehmen.\n\n"
+                "Was du im Privatmodus neu einträgst, wird automatisch als privat markiert.\n\n"
+                "Private Einträge kommen nie in die Gewinn-/Verlustrechnung, die E1a oder andere Steuer-Exporte. "
+                "Rechnungen, Angebote und der Bankimport gehören immer zum Unternehmen.\n\n"
+                "Zurück: wieder auf das Logo klicken.")
+            st.setValue("privatmodus/erklaert", "1")
+        self.db.include_private = not self.db.include_private
+        self.apply_private_look()
+        self.changed()
+
+    def apply_private_look(self):
+        on = self.db.include_private
+        side = self.findChild(QFrame, "sidebar")
+        if side is not None:
+            side.setStyleSheet(f"QFrame#sidebar {{ background: {T.d('#f5f3ff')}; border-right: 3px solid #7c3aed; }}"
+                               if on else "")
+        firma = self.db.setting("firmenname")
+        self.brand_sub.setText("👓 Privatmodus – Privat + Unternehmen" if on else
+                               (firma or "Einnahmen · Ausgaben · Rechnungen"))
+        self.brand_sub.setStyleSheet("color:#7c3aed; font-weight:600" if on else "")
+        self.statusBar().showMessage("👓 Privatmodus: private Einträge werden mitgezeigt" if on else
+                                     "Unternehmensmodus: nur betriebliche Einträge", 6000)
+
     # Kontoauszug / Belege irgendwo ins Fenster ziehen (wo kein anderes Ziel ist) → Import
     def dragEnterEvent(self, ev):
         from .dnd import IMPORT_ENDUNGEN, local_files
@@ -635,8 +672,12 @@ class MainWindow(QMainWindow):
         return T.c(next((c for k, _n, c in NAV if k == key), T.BASE))
 
     def nav_icon(self, key):
-        """Symbol eines Bereichs: eigene Wahl aus der config, sonst Standard."""
-        return (self.config.get("nav_icons") or {}).get(key) or key
+        """Symbol eines Bereichs: eigene Wahl aus der config, sonst passend zur Branche, sonst Standard."""
+        from .core import BRANCHEN_THEMA
+        own = (self.config.get("nav_icons") or {}).get(key)
+        if own:
+            return own
+        return BRANCHEN_THEMA.get(self.db.branche(), {}).get(key) or key
 
     def apply_nav_colors(self):
         for i, (key, _n, _c) in enumerate(NAV):

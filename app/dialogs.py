@@ -166,9 +166,9 @@ class BookingDialog(QDialog):
         mf.addRow("", self._hint("Abweichend vom Zahlungsdatum – bitte nur, wenn du sicher bist (z. B. regelmäßige "
                                  "Zahlung innerhalb von 15 Tagen um den Jahreswechsel). Im Zweifel Steuerberater fragen."))
         self.priv = QCheckBox("👓 Privat – nur im Privatmodus sichtbar, nie in Steuer-Exporten")
-        self.priv.setChecked(bool(d.get("privat")))
+        self.priv.setChecked(bool(d.get("privat")) if b else bool(d.get("privat", db.include_private)))
         mf.addRow("", self.priv)
-        self.more.setVisible(bool(d.get("leistungsdatum") or d.get("steuerjahr") or d.get("privat")))
+        self.more.setVisible(bool(d.get("leistungsdatum") or d.get("steuerjahr") or self.priv.isChecked()))
         self.more_btn.setText(("▾" if self.more.isVisible() else "▸") + " Mehr (Leistungsdatum, Steuerjahr, privat)")
         self.more_btn.clicked.connect(self._toggle_more)
         f.addRow(self.more)
@@ -3166,6 +3166,12 @@ class TripDialog(QDialog):
         f.addRow("Kilometergeld", self.satz)
         f.addRow("Auftrag", self.job)
         f.addRow("Notiz", self.notiz)
+        self.priv = QCheckBox("👓 Privat – zählt nicht als Betriebsausgabe")
+        self.priv.setChecked(bool(t["privat"]) if t else db.include_private)
+        if db.include_private or (t and t["privat"]):
+            f.addRow("", self.priv)
+        else:
+            self.priv.setVisible(False)
         f.addRow("Absetzbar", self.result)
         body.addWidget(left)
         card = QFrame()
@@ -3342,12 +3348,12 @@ class TripDialog(QDialog):
             self._zweck_ok = True
         vals = [self.datum.date().toString("yyyy-MM-dd"), self.start.text().strip(), self.ziel.text().strip(),
                 self.zweck.text().strip(), self.kontakt.currentData(), self.km.value(), int(self.hz.isChecked()),
-                self.satz.value(), self.notiz.text().strip()]
-        cols = "datum,start,ziel,zweck,contact_id,km,hin_zurueck,satz,notiz"
+                self.satz.value(), self.notiz.text().strip(), int(self.priv.isChecked())]
+        cols = "datum,start,ziel,zweck,contact_id,km,hin_zurueck,satz,notiz,privat"
         if self.tid:
             self.db.run(f"UPDATE trips SET {', '.join(c + '=?' for c in cols.split(','))} WHERE id=?", vals + [self.tid])
         else:
-            self.tid = self.db.run(f"INSERT INTO trips({cols}) VALUES({','.join('?' * 9)})", vals)
+            self.tid = self.db.run(f"INSERT INTO trips({cols}) VALUES({','.join('?' * 10)})", vals)
         self.db.set_job("trips", self.tid, self.job.currentData())
         if self.start.text().strip():
             self.db.set_setting("fahrt_start", self.start.text().strip())
@@ -4632,9 +4638,9 @@ class GlobalSearchDialog(QDialog):
                       "OR ort LIKE ? OR kundennummer LIKE ? OR telefon LIKE ?) LIMIT 15", (like,) * 6):
             res.append(("👤", f"{db.contact_label(c)}", f"{c['typ']} · {c['ort'] or ''} {c['email'] or ''}",
                         ("contact", c["id"])))
-        for j in db.q("SELECT j.* FROM jobs j LEFT JOIN contacts c ON c.id=j.contact_id WHERE j.titel LIKE ? "
-                      "OR j.ort LIKE ? OR j.notiz LIKE ? OR c.name LIKE ? OR c.firma LIKE ? "
-                      "ORDER BY j.datum DESC LIMIT 15", (like,) * 5):
+        for j in db.q("SELECT j.* FROM jobs j LEFT JOIN contacts c ON c.id=j.contact_id WHERE (j.titel LIKE ? "
+                      "OR j.ort LIKE ? OR j.notiz LIKE ? OR c.name LIKE ? OR c.firma LIKE ?)" + db._priv("j.") +
+                      " ORDER BY j.datum DESC LIMIT 15", (like,) * 5):
             res.append(("💼", j["titel"] or "(Auftrag)", f"Auftrag · {iso_to_de(j['datum']) if j['datum'] else ''} · "
                                                          f"{j['status'] or ''}", ("job", j["id"])))
         for d in db.q("SELECT * FROM documents WHERE nummer LIKE ? OR betreff LIKE ? OR empfaenger LIKE ? "
@@ -4650,8 +4656,8 @@ class GlobalSearchDialog(QDialog):
             args = (like, like, val)
         except ValueError:
             pass
-        for b in db.q(f"SELECT * FROM bookings WHERE beschreibung LIKE ? OR notiz LIKE ?{extra} "
-                      "ORDER BY datum DESC LIMIT 25", args):
+        for b in db.q(f"SELECT * FROM bookings WHERE (beschreibung LIKE ? OR notiz LIKE ?{extra})" + db._priv() +
+                      " ORDER BY datum DESC LIMIT 25", args):
             res.append(("↕", f"{'+' if b['art'] == 'E' else '−'}{eur(b['betrag'])}  {b['beschreibung'] or ''}",
                         f"Buchung · {iso_to_de(b['datum'])}", ("book", b["id"])))
         for icon_, title, sub, key in res:
