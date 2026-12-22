@@ -249,6 +249,7 @@ class NavTabs(QWidget):
         self.nav.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.stack = QStackedWidget()
         self.stack.setObjectName("content")
+        self.stack.setMinimumWidth(780)      # darf neben dem Browser schmal werden (sonst wächst das Fenster)
         self.nav.currentRowChanged.connect(self._changed)
 
         self.rows = []              # Zeile im Menü → Seitenindex (None = Gruppenüberschrift)

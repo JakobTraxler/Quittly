@@ -3,6 +3,18 @@ Neue Version: oben einen Eintrag ergänzen und core.VERSION anpassen."""
 import html
 
 VERSIONEN = [
+    ("0.16.3", "Dezember 2026", "Browser-Tabs, zuklappbare Leiste und E-Mails im Browser", {
+        "Mail & Browser": [
+            'E-Mails ohne Mailprogramm: Rechnungen, Angebote, Mahnungen und Nachrichten an Kontakte lassen sich im Browser rechts öffnen – bei Outlook und Gmail mit Empfänger, Betreff und Text. Das PDF liegt bereit: „Anfügen“ klicken oder hineinziehen. Auswahl im E-Mail-Fenster oder unter Einstellungen → Rechnungen & Texte',
+            'Neue Tabs in der Leiste rechts: „+“ oder Strg+T, mit Adresszeile (auch zum Suchen); Strg+W schließt. Links lassen sich mit Strg+Klick, mittlerer Maustaste oder Rechtsklick in einem neuen Tab öffnen',
+            'Deine Postfächer bleiben links als feste Tabs; hinzufügen und entfernen über „⋯“',
+            'Leiste auf- und zuklappen: Klick auf den schmalen Streifen am linken Rand oder Strg+M – geöffnete Seiten bleiben erhalten',
+        ],
+        "Fehler behoben": [
+            'Meldung „MailPage object has no attribute view“: Anmeldefenster und Links, die ein neues Fenster öffnen, funktionieren wieder',
+            'Das Hauptfenster lässt sich jetzt deutlich schmäler machen und passt mit offener Leiste auf kleinere Bildschirme',
+        ],
+    }),
     ("0.16.2", "Dezember 2026", "Neues Gesicht, Kundenakte, Auftragskalender und Nachkalkulation", {
         "Aussehen & Bedienung": [
             'Neues Programm-Icon: der Adler – Icon und Schriftzug „Quittly“ nehmen im Programm die Farbe deines Farbschemas an',

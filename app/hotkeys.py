@@ -17,7 +17,7 @@ HOTKEYS = [
     ("aktualisieren", "F5", "Aktualisieren", "Lädt die Listen neu (z. B. nach Änderungen in Ordnern).",
      "Allgemein"),
     ("importieren", "Ctrl+I", "Importieren …", "Öffnet den Import (Kontoauszug, Belege, sevdesk …).", "Allgemein"),
-    ("mail", "Ctrl+M", "Mail-Seitenleiste ein/aus", "Dein Webmail rechts neben Quittly.", "Allgemein"),
+    ("mail", "Ctrl+M", "Browser/Mail öffnen, auf- und zuklappen", "Dein Webmail und Browser-Tabs rechts neben Quittly.", "Allgemein"),
     ("privat", "Ctrl+Shift+P", "Privatmodus ein/aus", "Wie ein Klick auf das Logo.", "Allgemein"),
     ("sichern", "Ctrl+S", "Sicherung erstellen",
      "Im Hauptfenster: Sicherungs-ZIP mit allen Daten und Belegen erstellen.", "Allgemein"),

@@ -1,15 +1,19 @@
 """Mail-Seitenleiste: dein Webmail (Outlook, GMX, web.de, Mail deiner Domain …) rechts neben Quittly –
-mehrere Postfächer als Reiter, angemeldet bleiben, Anhänge landen in einer Liste, aus der man sie direkt auf
+mehrere Postfächer als feste Reiter, dazu freie Browser-Tabs, angemeldet bleiben, Anhänge landen in einer Liste, aus der man sie direkt auf
 Buchungen oder Aufträge ziehen kann. Gmail lässt die Anmeldung in eingebauten Browsern meist nicht zu."""
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QSettings, QStandardPaths, Qt, QUrl
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDockWidget, QFormLayout, QHBoxLayout, QInputDialog,
+from PySide6.QtCore import QMimeData, QSettings, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDockWidget, QFormLayout, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
-                               QTabWidget, QToolButton, QVBoxLayout, QWidget, QComboBox)
+                               QTabWidget, QToolButton, QVBoxLayout, QWidget, QComboBox, QSizePolicy)
+from PySide6.QtGui import QKeySequence, QShortcut
 
+from . import theme as T
 from .icons import icon
+
+HANDLE = 16                      # Breite des Streifens zum Auf-/Zuklappen
 
 VORLAGEN = [("Outlook.com / Hotmail", "https://outlook.live.com/mail/"),
             ("Outlook (Microsoft 365 / Firma)", "https://outlook.office.com/mail/"),
@@ -99,38 +103,193 @@ class AddDialog(QDialog):
         return {"name": self.name.text().strip() or "Mail", "url": url}
 
 
-def _page_class():
-    """QWebEnginePage, die Popups (z. B. Microsoft-Anmeldung) im selben Profil öffnet – sonst gehen die Anmelde-
-    Cookies verloren („contextID … did not have a matching cookie“)."""
+def to_url(text):
+    """Eingabe der Adresszeile → Adresse oder Google-Suche."""
+    t = (text or "").strip()
+    if not t:
+        return QUrl()
+    if "://" in t or t.startswith("about:"):
+        return QUrl(t)
+    host = t.split("/")[0]
+    if " " not in t and ("." in host.strip(".") or host.split(":")[0] == "localhost"):
+        return QUrl("https://" + t)
+    from urllib.parse import quote_plus
+    return QUrl("https://www.google.com/search?q=" + quote_plus(t))
+
+
+_MENU = {"Back": "Zurück", "Forward": "Vor", "Reload": "Neu laden", "Stop": "Stopp", "Cut": "Ausschneiden", "Copy": "Kopieren",
+         "Paste": "Einfügen", "Undo": "Rückgängig", "Redo": "Wiederholen", "Select all": "Alles markieren",
+         "Paste and match style": "Ohne Formatierung einfügen", "Open link in new tab": "Link in neuem Tab öffnen",
+         "Open link in new window": "Link in neuem Fenster öffnen", "Open link in this window": "Link hier öffnen",
+         "Copy link address": "Link-Adresse kopieren", "Save link": "Link speichern", "Save image": "Bild speichern",
+         "Copy image": "Bild kopieren", "Copy image address": "Bild-Adresse kopieren", "Save page": "Seite speichern",
+         "View page source": "Seitenquelltext anzeigen"}
+
+
+def compose_url(konto, to, betreff, text):
+    """Adresse, mit der das Webmail eine fertig ausgefüllte neue Mail öffnet (None = Anbieter kann das nicht)."""
+    from urllib.parse import quote, urlsplit
+    host = (urlsplit(konto).hostname or "").lower()
+    q = [quote(x or "", safe="") for x in (to, betreff, (text or "").replace("\r\n", "\n").replace("\n", "\r\n"))]
+    if host.endswith("outlook.live.com") or host.endswith("hotmail.com"):
+        u = "https://outlook.live.com/mail/0/deeplink/compose?to={}&subject={}&body={}"
+    elif host.endswith(("outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft")):
+        u = "https://outlook.office.com/mail/deeplink/compose?to={}&subject={}&body={}"
+    elif host.endswith("mail.google.com"):
+        u = "https://mail.google.com/mail/?view=cm&fs=1&to={}&su={}&body={}"
+    else:
+        return None
+    return u.format(*q)
+
+
+class _ComposeBar(QFrame):
+    """Streifen über der Seite, solange eine Mail aus Quittly vorbereitet ist: PDF zum Ziehen, Texte zum Kopieren."""
+
+    def __init__(self, panel):
+        super().__init__()
+        self.panel = panel
+        self.setObjectName("infoCard")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(6)
+        top = QHBoxLayout()
+        self.lbl = QLabel()
+        self.lbl.setWordWrap(True)
+        self.lbl.setTextFormat(Qt.RichText)
+        top.addWidget(self.lbl, 1)
+        x = QToolButton()
+        x.setIcon(icon("schliessen", "#6b7280", 14))
+        x.setToolTip("Hinweis schließen")
+        x.clicked.connect(self.done)
+        top.addWidget(x, 0, Qt.AlignTop)
+        lay.addLayout(top)
+        self.pdf = _Files()
+        self.pdf.setMaximumHeight(38)
+        self.pdf.setToolTip("In die Mail ziehen, um das PDF anzuhängen")
+        self.pdf.itemDoubleClicked.connect(lambda it: panel.open_file(it.data(Qt.UserRole)))
+        lay.addWidget(self.pdf)
+        row = QHBoxLayout()
+        for name, key in (("Empfänger kopieren", "to"), ("Betreff kopieren", "betreff"), ("Text kopieren", "text")):
+            b = QPushButton(name)
+            b.clicked.connect(lambda _=0, k=key, n=name: self.copy(k, n))
+            row.addWidget(b)
+        row.addStretch()
+        lay.addLayout(row)
+        self.mail = None
+        self.hide()
+
+    def copy(self, key, name):
+        QApplication.clipboard().setText(self.mail[key] or "")
+        self.panel.main.statusBar().showMessage(name.replace(" kopieren", " kopiert – mit Strg+V einfügen"), 4000)
+
+    def start(self, mail, fertig):
+        import html
+        self.mail = mail
+        t = f"<b>E-Mail an {html.escape(mail['to'] or '…')}</b><br>"
+        t += ("Empfänger, Betreff und Text sollten schon eingetragen sein. " if fertig else
+              "Bitte eine neue Mail öffnen und Empfänger, Betreff und Text mit den Knöpfen kopieren. ")
+        self.pdf.clear()
+        self.pdf.setVisible(bool(mail["pdf"]))
+        if mail["pdf"]:
+            t += ("Dann in der Mail auf „Anfügen“ → „Diesen Computer durchsuchen“ klicken – Quittly nimmt automatisch "
+                  "dieses PDF. Oder das PDF hier in die Mail ziehen:")
+            it = QListWidgetItem(icon("clip", "#6b7280", 16), Path(mail["pdf"]).name)
+            it.setData(Qt.UserRole, str(mail["pdf"]))
+            self.pdf.addItem(it)
+        self.lbl.setText(t)
+        self.show()
+
+    def done(self):
+        self.mail = None
+        self.hide()
+
+    def take_pdf(self):
+        """PDF für die Dateiauswahl der Mailseite – nur beim ersten Mal, danach kommt die normale Auswahl."""
+        if not self.mail or not self.mail["pdf"] or self.mail.get("genommen") or not Path(self.mail["pdf"]).exists():
+            return None
+        self.mail["genommen"] = True
+        self.panel.main.statusBar().showMessage(f"{Path(self.mail['pdf']).name} angehängt", 6000)
+        return str(self.mail["pdf"])
+
+
+def _web_classes():
+    """Seite + Ansicht. Alles läuft im selben Profil – sonst gehen die Anmelde-Cookies verloren
+    („contextID … did not have a matching cookie“)."""
     from PySide6.QtWebEngineCore import QWebEnginePage
+    from PySide6.QtWebEngineWidgets import QWebEngineView
 
     class MailPage(QWebEnginePage):
         popups = []
+        panel = None
 
-        def createWindow(self, _type):
-            from PySide6.QtWebEngineWidgets import QWebEngineView
-            view = QWebEngineView()
+        def chooseFiles(self, mode, alt, typen):
+            """„Anfügen“ in der vorbereiteten Mail: gleich das PDF nehmen, statt es suchen zu lassen."""
+            p = self.panel
+            nur_bild = bool(typen) and all(t.startswith("image/") for t in typen)
+            if p is not None and not nur_bild and p.compose_view is not None and p.compose_view.page() is self:
+                pdf = p.cbar.take_pdf()
+                if pdf:
+                    return [pdf]
+            return super().chooseFiles(mode, alt, typen)
+
+        def createWindow(self, typ):
+            T_ = QWebEnginePage.WebWindowType
+            if self.panel is not None and typ in (T_.WebBrowserTab, T_.WebBrowserBackgroundTab):
+                return self.panel.new_tab(vorne=typ == T_.WebBrowserTab).page()
+            # kleine Fenster (z. B. Microsoft-Anmeldung) bleiben eigene Fenster
+            view = WebView()
             page = MailPage(self.profile(), view)
+            page.panel = self.panel
             view.setPage(page)
-            dlg = QDialog(self.view().window() if self.view() else None)
+            opener = QWebEngineView.forPage(self)          # Page.view() gibt es in Qt 6 nicht
+            dlg = QDialog(opener.window() if opener else None)
+            dlg.setAttribute(Qt.WA_DeleteOnClose)
             dlg.setWindowTitle("Anmeldung")
+            page.titleChanged.connect(lambda t: dlg.setWindowTitle(t or "Anmeldung"))
             dlg.resize(560, 720)
             lay = QVBoxLayout(dlg)
             lay.setContentsMargins(0, 0, 0, 0)
             lay.addWidget(view)
             page.windowCloseRequested.connect(dlg.close)
-            dlg.finished.connect(lambda *_: (MailPage.popups.remove(dlg) if dlg in MailPage.popups else None,
-                                             self.triggerAction(QWebEnginePage.Reload)))
+            dlg.finished.connect(lambda *_: MailPage.popups.remove(dlg) if dlg in MailPage.popups else None)
             MailPage.popups.append(dlg)
             dlg.show()
             return page
-    return MailPage
+
+    class WebView(QWebEngineView):
+        def contextMenuEvent(self, e):
+            m = self.createStandardContextMenu()
+            for a in m.actions():
+                a.setText(_MENU.get(a.text().replace("&", ""), a.text()))
+            m.setAttribute(Qt.WA_DeleteOnClose)
+            m.popup(e.globalPos())
+    return MailPage, WebView
+
+
+class _Handle(QToolButton):
+    """Schmaler Streifen am linken Rand: ein Klick klappt den Browser zu bzw. wieder auf."""
+
+    def __init__(self, fn):
+        super().__init__()
+        self.setFixedWidth(HANDLE)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAutoRaise(True)
+        self.setStyleSheet(f"QToolButton {{ border:none; border-radius:4px; background:{T.d('#eef0f3')}; "
+                           f"color:{T.d('#6b7280')}; font-size:15px; font-weight:700; padding:0; }}"
+                           f"QToolButton:hover {{ background:{T.accent()}; color:#ffffff; }}")
+        self.clicked.connect(fn)
+
+    def show_state(self, zu):
+        self.setText("‹" if zu else "›")
+        self.setToolTip("Browser aufklappen (Strg+M)" if zu else "Browser zuklappen (Strg+M)")
 
 
 class MailPanel(QWidget):
     def __init__(self, main):
         super().__init__()
         self.main = main
+        self.dock, self.zu = None, False
         from PySide6.QtWebEngineCore import QWebEngineProfile
         base = Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation) or Path.home()) / "mailprofil"
         base.mkdir(parents=True, exist_ok=True)
@@ -146,37 +305,79 @@ class MailPanel(QWidget):
         st.setAttribute(QWebEngineSettings.JavascriptCanOpenWindows, True)
         st.setAttribute(QWebEngineSettings.LocalStorageEnabled, True)
         self.profile.downloadRequested.connect(self.on_download)
-        lay = QVBoxLayout(self)
+        self.Page, self.View = _web_classes()
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(4)
+        self.handle = _Handle(self.toggle_fold)
+        self.handle.show_state(False)
+        outer.addWidget(self.handle)
+        self.body = QWidget()
+        self.body.setMinimumWidth(340)
+        outer.addWidget(self.body, 1)
+        lay = QVBoxLayout(self.body)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
         bar = QHBoxLayout()
-        bar.setContentsMargins(4, 4, 4, 0)
-        add = QPushButton("+ Postfach")
-        add.clicked.connect(self.add_account)
-        bar.addWidget(add)
-        for text, tip, fn in (("⟲", "Neu laden", lambda: self.view() and self.view().reload()),
-                              ("←", "Zurück", lambda: self.view() and self.view().back())):
+        bar.setContentsMargins(0, 4, 4, 0)
+        bar.setSpacing(4)
+
+        small = "QToolButton { padding: 0; font-size: 15px; } QToolButton::menu-indicator { image: none; }"
+
+        def tool(text, tip, fn, ic=None):
             b = QToolButton()
             b.setText(text)
+            if ic:
+                b.setIcon(icon(ic, "#6b7280", 16))
             b.setToolTip(tip)
+            b.setFixedSize(30, 32)
+            b.setStyleSheet(small)
             b.clicked.connect(fn)
             bar.addWidget(b)
-        bar.addStretch()
+            return b
+        self.b_back = tool("←", "Zurück", lambda: self.view() and self.view().back())
+        self.b_fwd = tool("→", "Vor", lambda: self.view() and self.view().forward())
+        tool("⟲", "Neu laden", lambda: self.view() and self.view().reload())
+        self.addr = QLineEdit()
+        self.addr.setPlaceholderText("Adresse eingeben oder suchen")
+        self.addr.returnPressed.connect(self.go)
+        bar.addWidget(self.addr, 1)
+        tool("+", "Neuer Tab (Strg+T)", lambda: self.new_tab(leer=True))
         rs = QToolButton()
         rs.setText("⋯")
+        rs.setFixedSize(30, 32)
+        rs.setStyleSheet(small)
         rs.setPopupMode(QToolButton.InstantPopup)
         rm = QMenu(rs)
-        rm.addAction("Anmeldung zurücksetzen (Cookies löschen)", self.reset_login)
+        rm.addAction("+ Postfach hinzufügen …", self.add_account)
+        self.a_rm = rm.addAction("Dieses Postfach entfernen …", lambda: self.remove_account(self.tabs.currentIndex()))
+        rm.addSeparator()
         rm.addAction("Im normalen Browser öffnen", self.open_external)
+        rm.addAction("Anmeldung zurücksetzen (Cookies löschen)", self.reset_login)
+        rm.aboutToShow.connect(lambda: self.a_rm.setEnabled(self.tabs.currentIndex() < len(accounts())))
         rs.setMenu(rm)
         bar.addWidget(rs)
         lay.addLayout(bar)
+        self.compose_view = None
+        self.cbar = _ComposeBar(self)
+        lay.addWidget(self.cbar)
         self.tabs = QTabWidget()
         self.tabs.setTabsClosable(True)
-        self.tabs.tabCloseRequested.connect(self.remove_account)
+        self.tabs.tabCloseRequested.connect(self.close_tab)
+        self.tabs.currentChanged.connect(self._sync)
         self.tabs.setDocumentMode(True)
+        self.tabs.setUsesScrollButtons(True)
+        tb = self.tabs.tabBar()
+        tb.setElideMode(Qt.ElideRight)
+        tb.setExpanding(False)
+        tb.setStyleSheet("QTabBar::tab { min-width: 70px; max-width: 170px; margin-right: 12px; }")
         lay.addWidget(self.tabs, 1)
-        lab = QLabel("Anhänge (hierher geladen – auf Buchung/Auftrag ziehen):")
+        for key, fn in (("Ctrl+T", lambda: self.new_tab(leer=True)), ("Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex())),
+                        ("Ctrl+L", self._focus_addr)):
+            sc = QShortcut(QKeySequence(key), self)
+            sc.setContext(Qt.WidgetWithChildrenShortcut)
+            sc.activated.connect(fn)
+        self.files_lbl = lab = QLabel("Anhänge (hierher geladen – auf Buchung/Auftrag ziehen):")
         lab.setObjectName("hint")
         lay.addWidget(lab)
         self.files = _Files()
@@ -186,40 +387,171 @@ class MailPanel(QWidget):
         lay.addWidget(self.files)
         for f in sorted(download_dir().glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)[:15]:
             self._add_file(f, top=False)
-        self.empty = QLabel("Noch kein Postfach – „+ Postfach“ (z. B. Outlook, GMX, Mail deiner Domain).")
-        self.empty.setWordWrap(True)
-        self.empty.setAlignment(Qt.AlignCenter)
-        self.empty.setObjectName("hint")
+        for x in (self.files, self.files_lbl):
+            x.setVisible(self.files.count() > 0)      # ohne Anhänge mehr Platz für die Seite
+        self.empty = QWidget()
+        el = QVBoxLayout(self.empty)
+        el.addStretch()
+        t = QLabel("Noch kein Postfach. Füge deines hinzu (z. B. Outlook, GMX, Mail deiner Domain) oder öffne mit „+“ "
+                   "einen Tab.")
+        t.setWordWrap(True)
+        t.setAlignment(Qt.AlignCenter)
+        t.setObjectName("hint")
+        el.addWidget(t)
+        add = QPushButton("+ Postfach hinzufügen …")
+        add.clicked.connect(self.add_account)
+        el.addWidget(add, 0, Qt.AlignCenter)
+        el.addStretch()
+        self.n_fix = 0
         self.load_accounts()
 
-    # ------------------------------------------------------------ Postfächer
-    def view(self):
-        return self.tabs.currentWidget() if self.tabs.count() and hasattr(self.tabs.currentWidget(), "reload") else None
+    # ------------------------------------------------------------ Auf- und Zuklappen
+    def toggle_fold(self):
+        self.fold(not self.zu)
 
-    def load_accounts(self):
-        from PySide6.QtWebEngineWidgets import QWebEngineView
-        Page = _page_class()
-        self.tabs.clear()
+    def fold(self, zu):
+        d = self.dock
+        if d is None or zu == self.zu or (zu and d.isFloating()):
+            return
+        if zu:
+            _st().setValue("mail/breite", d.width())
+        self.zu = zu
+        self.body.setVisible(not zu)
+        self.handle.show_state(zu)
+        if zu:
+            self._title = QWidget()
+            d.setTitleBarWidget(self._title)       # im Streifen ist kein Platz für die Titelleiste
+            d.setMinimumWidth(HANDLE)
+            d.setMaximumWidth(HANDLE)
+        else:
+            d.setTitleBarWidget(None)
+            d.setMinimumWidth(0)
+            d.setMaximumWidth(16777215)
+            self.main.resizeDocks([d], [max(int(_st().value("mail/breite", 520)), 300)], Qt.Horizontal)
+        _st().setValue("mail/zu", "1" if zu else "0")
+
+    # ------------------------------------------------------------ Tabs
+    def view(self):
+        w = self.tabs.currentWidget()
+        return w if w is not None and hasattr(w, "reload") else None
+
+    def _make_view(self):
+        v = self.View()
+        p = self.Page(self.profile, v)
+        p.panel = self
+        v.setPage(p)
+        v.urlChanged.connect(lambda *_: v is self.view() and self._sync())
+        return v
+
+    def new_tab(self, url=None, vorne=True, leer=False):
+        v = self._make_view()
+        i = self.tabs.addTab(v, "Neuer Tab")
+
+        def title(t):
+            k = self.tabs.indexOf(v)
+            if k >= 0:
+                self.tabs.setTabText(k, (t or "Neuer Tab").replace("&", "&&"))
+                self.tabs.setTabToolTip(k, t)
+        v.titleChanged.connect(title)
+        v.iconChanged.connect(lambda ic: self.tabs.indexOf(v) >= 0 and self.tabs.setTabIcon(self.tabs.indexOf(v), ic))
+        v.page().windowCloseRequested.connect(lambda: self.close_tab(self.tabs.indexOf(v)))
+        if url:
+            v.setUrl(QUrl(url))
+        if vorne:
+            self.tabs.setCurrentIndex(i)
+        if leer:
+            self._focus_addr()
+        return v
+
+    def close_tab(self, i):
+        if i < self.n_fix or i >= self.tabs.count():       # Postfächer bleiben (entfernen über ⋯)
+            return
+        w = self.tabs.widget(i)
+        if w is self.compose_view:
+            self.compose_view = None
+            self.cbar.done()
+        self.tabs.removeTab(i)
+        w.deleteLater()
+
+    # ------------------------------------------------------------ Mail aus Quittly
+    def compose(self, to, betreff, text, pdf=None):
+        """Neue Mail im Webmail vorbereiten. False, wenn kein Postfach eingerichtet wurde."""
+        if not accounts():
+            self.add_account()
+            if not accounts():
+                return False
         acc = accounts()
-        for a in acc:
-            v = QWebEngineView()
-            v.setPage(Page(self.profile, v))
-            v.setUrl(QUrl(a["url"]))
-            self.tabs.addTab(v, a["name"])
-        if not acc:
-            self.tabs.addTab(self.empty, "Mail")
-            self.tabs.tabBar().setTabButton(0, self.tabs.tabBar().ButtonPosition.RightSide, None)
+        i = self.tabs.currentIndex()
+        if i >= len(acc):
+            i = int(_st().value("mail/letztes", 0) or 0)
+        i = i if 0 <= i < len(acc) else 0
+        _st().setValue("mail/letztes", i)
+        url = compose_url(acc[i]["url"], to, betreff, text)
+        if url:
+            v = self.new_tab()
+            v.setUrl(QUrl.fromEncoded(url.encode()))
+        else:
+            self.tabs.setCurrentIndex(i)
+            v = self.tabs.widget(i)
+        self.compose_view = v
+        self.cbar.start(dict(to=to or "", betreff=betreff or "", text=text or "", pdf=pdf), bool(url))
+        return True
+
+    def _focus_addr(self):
+        self.addr.setFocus()
+        self.addr.selectAll()
+
+    def go(self):
+        url = to_url(self.addr.text())
+        if url.isEmpty():
+            return
+        v = self.view() or self.new_tab()
+        v.setUrl(url)
+        v.setFocus()
+
+    def _sync(self, *_):
+        v = self.view()
+        u = v.url().toString() if v else ""
+        self.addr.setText("" if u == "about:blank" else u)
+        self.addr.setCursorPosition(0)
+        self.b_back.setEnabled(bool(v and v.history().canGoBack()))
+        self.b_fwd.setEnabled(bool(v and v.history().canGoForward()))
+
+    # ------------------------------------------------------------ Postfächer (feste Tabs links)
+    def load_accounts(self):
+        if self.compose_view is not None and self.tabs.indexOf(self.compose_view) < self.n_fix:
+            self.compose_view = None
+            self.cbar.done()
+        for i in range(self.n_fix - 1, -1, -1):
+            w = self.tabs.widget(i)
+            self.tabs.removeTab(i)
+            if w is not self.empty:
+                w.deleteLater()
+        acc = accounts()
+        if acc:
+            for i, a in enumerate(acc):
+                v = self._make_view()
+                v.setUrl(QUrl(a["url"]))
+                self.tabs.insertTab(i, v, icon("mail", "#6b7280", 16), a["name"].replace("&", "&&"))
+        else:
+            self.tabs.insertTab(0, self.empty, icon("mail", "#6b7280", 16), "Mail")
+        self.n_fix = max(len(acc), 1)
+        tb = self.tabs.tabBar()
+        for i in range(self.n_fix):
+            for side in (tb.ButtonPosition.RightSide, tb.ButtonPosition.LeftSide):
+                tb.setTabButton(i, side, None)
+        self.tabs.setCurrentIndex(0)
 
     def add_account(self):
         d = AddDialog(self)
         if d.exec() and d.value()["url"]:
             save_accounts(accounts() + [d.value()])
             self.load_accounts()
-            self.tabs.setCurrentIndex(self.tabs.count() - 1)
+            self.tabs.setCurrentIndex(self.n_fix - 1)
 
     def remove_account(self, i):
         acc = accounts()
-        if i >= len(acc):
+        if not 0 <= i < len(acc):
             return
         if QMessageBox.question(self, "Postfach entfernen", f"„{acc[i]['name']}“ aus der Seitenleiste entfernen?"
                                 ) == QMessageBox.Yes:
@@ -238,7 +570,7 @@ class MailPanel(QWidget):
     def open_external(self):
         from PySide6.QtGui import QDesktopServices
         v = self.view()
-        if v:
+        if v and v.url().toString() not in ("", "about:blank"):
             QDesktopServices.openUrl(v.url())
 
     # ------------------------------------------------------------ Anhänge
@@ -259,6 +591,8 @@ class MailPanel(QWidget):
         it.setToolTip(str(path))
         if top:
             self.files.insertItem(0, it)
+            self.files.show()
+            self.files_lbl.show()
             self.main.statusBar().showMessage(f"Anhang gespeichert: {Path(path).name} – in der Mail-Leiste unten "
                                               "auf eine Buchung oder einen Auftrag ziehen", 8000)
         else:
@@ -281,8 +615,25 @@ class MailPanel(QWidget):
         open_file(p)
 
 
+def compose(main, to, betreff, text, pdf=None):
+    """E-Mail im Browser rechts vorbereiten (öffnet bzw. klappt ihn bei Bedarf auf)."""
+    dock = getattr(main, "_mail_dock", None)
+    if dock is None or not dock.isVisible() or dock.widget().zu:
+        toggle(main)
+        dock = getattr(main, "_mail_dock", None)
+    if dock is None or not dock.widget().compose(to, betreff, text, pdf):
+        return False
+
+    def offen():               # solange ein Fenster davor offen ist, ist der Browser gesperrt
+        if QApplication.activeModalWidget() is not None:
+            QMessageBox.information(QApplication.activeModalWidget(), "E-Mail vorbereitet", "Die E-Mail wartet rechts im "
+                                    "Browser. Schließe dieses Fenster, um sie dort abzuschicken.")
+    QTimer.singleShot(400, main, offen)
+    return True
+
+
 def toggle(main):
-    """Seitenleiste ein-/ausblenden (wird beim ersten Mal erzeugt – die Browser-Komponente lädt erst dann)."""
+    """Seitenleiste öffnen, auf- oder zuklappen (wird beim ersten Mal erzeugt – die Browser-Komponente lädt erst dann)."""
     dock = getattr(main, "_mail_dock", None)
     if dock is None:
         try:
@@ -297,8 +648,17 @@ def toggle(main):
                          QDockWidget.DockWidgetFloatable)
         main.addDockWidget(Qt.RightDockWidgetArea, dock)
         main.resizeDocks([dock], [int(_st().value("mail/breite", 520))], Qt.Horizontal)
-        dock.visibilityChanged.connect(lambda vis: vis or _st().setValue("mail/breite", dock.width()))
+        panel.dock = dock
+        dock.visibilityChanged.connect(lambda vis: vis or panel.zu or _st().setValue("mail/breite", dock.width()))
+        dock.topLevelChanged.connect(lambda frei: panel.handle.setVisible(not frei))
         main._mail_dock = dock
         dock.show()
         return
-    dock.setVisible(not dock.isVisible())
+    panel = dock.widget()
+    if not dock.isVisible():            # über das X geschlossen → wieder offen zeigen
+        dock.show()
+        panel.fold(False)
+    elif dock.isFloating():
+        dock.hide()
+    else:
+        panel.toggle_fold()

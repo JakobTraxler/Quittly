@@ -161,21 +161,39 @@ def mail_edit_first(db, d, reminder=False):
     return db.setting(f"mail_bearbeiten_{mail_kind(d, reminder)}", "0") == "1"
 
 
-def send_mail(db, d, attachment=None, reminder=False, to=None, betreff=None, text=None):
+def send_mail(db, d, attachment=None, reminder=False, to=None, betreff=None, text=None, weg=None):
     """Öffnet einen fertigen E-Mail-Entwurf mit PDF im Anhang. Gibt eine Beschreibung zurück."""
     f = Path(attachment) if attachment else pdf_file(db, d)
     to = customer_email(db, d) if to is None else to
     b0, t0 = mail_texts(db, d, reminder)
     betreff = b0 if betreff is None else betreff
     text = t0 if text is None else text
-    return open_mail(to, betreff, text, f, d["nummer"] or "Entwurf")
+    return open_mail(to, betreff, text, f, d["nummer"] or "Entwurf", weg)
 
 
-def open_mail(to, betreff, text, attachment=None, name="Quittly"):
+def mail_weg():
+    """„programm“ (Outlook, Apple Mail …) oder „browser“ (Webmail rechts in Quittly) – gilt für diesen Computer."""
+    from PySide6.QtCore import QSettings
+    return "browser" if QSettings("Quittly", "Quittly").value("mail/weg", "programm") == "browser" else "programm"
+
+
+def set_mail_weg(weg):
+    from PySide6.QtCore import QSettings
+    QSettings("Quittly", "Quittly").setValue("mail/weg", weg)
+
+
+def open_mail(to, betreff, text, attachment=None, name="Quittly", weg=None):
     """Der eine Weg für alle E-Mails aus Quittly (Rechnungen, Kontakte, Galerie, Fragebogen, Auftragsmappe):
-    Entwurf in Outlook → Apple Mail → Standard-Mailprogramm. Gibt den Namen des Programms zurück."""
+    Entwurf in Outlook → Apple Mail → Standard-Mailprogramm oder im Browser rechts in Quittly (weg „browser“).
+    Gibt den Namen des Programms zurück."""
     to = to or ""
     f = Path(attachment) if attachment else None
+    if (weg or mail_weg()) == "browser":
+        from . import mailpanel
+        from .kundenakte import main_window
+        main = main_window()
+        if main is not None:
+            return "Browser" if mailpanel.compose(main, to, betreff, text, f) else "abgebrochen"
     if sys.platform == "win32":             # klassisches Outlook (falls installiert)
         try:
             import win32com.client  # pywin32

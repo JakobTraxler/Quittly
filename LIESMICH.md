@@ -22,6 +22,16 @@ Mahnungen, Equipment (AfA), Fahrtenbuch, Jahresabschluss.
 Gleicher Programmcode. Auf einem Mac Python 3.13 (python.org) installieren und im Terminal `bash build_mac.sh`
 ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffnen“ (nicht signiert).
 
+## Neu in Version 0.16.3
+
+- **Browser-Tabs** in der Mail-Leiste: „+“ (Strg+T) öffnet einen Tab mit Adresszeile, Strg+W schließt ihn. Postfächer sind feste
+  Tabs links; hinzufügen/entfernen über „⋯“.
+- **E-Mails im Browser statt im Mailprogramm:** im E-Mail-Fenster „Im Browser rechts öffnen“ oder fest unter Einstellungen →
+  Rechnungen & Texte → „E-Mails öffnen“. Bei Outlook und Gmail sind die Felder ausgefüllt; bei anderen Anbietern gibt es
+  Knöpfe zum Kopieren. Das PDF nimmt Quittly beim Klick auf „Anfügen“ automatisch.
+- **Zuklappen:** schmaler Streifen am linken Rand der Leiste oder Strg+M.
+- **Behoben:** Fehlermeldung, wenn eine Seite ein neues Fenster öffnen wollte (z. B. die Anmeldung).
+
 ## Neu in Version 0.16.2
 
 - **Neues Icon:** der Adler. Icon und Schriftzug färben sich im Programm mit dem Farbschema mit; Desktop-Symbol und

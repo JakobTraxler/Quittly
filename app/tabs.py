@@ -2969,8 +2969,13 @@ class SettingsTab(QWidget):
         pl.addWidget(g2b)
 
         # --- E-Mail (gleiche Seite: alle Texte an einem Ort)
-        ga = QGroupBox("E-Mail: Anrede")
+        ga = QGroupBox("E-Mail: Versand && Anrede")
         fa = QFormLayout(ga)
+        self.mail_weg = QComboBox()
+        self.mail_weg.addItem("im Mailprogramm (Outlook, Apple Mail …)", "programm")
+        self.mail_weg.addItem("im Browser rechts in Quittly (Webmail)", "browser")
+        self.mail_weg.activated.connect(lambda *_: docops.set_mail_weg(self.mail_weg.currentData()))
+        fa.addRow("E-Mails öffnen", self.mail_weg)
         self.anr_person, self.anr_firma = QLineEdit(), QLineEdit()
         self.anr_person.setPlaceholderText("z. B. Guten Tag {kunde}, / Hallo {kunde_vorname},")
         fa.addRow("Kunde mit Namen", self.anr_person)
@@ -3765,6 +3770,7 @@ class SettingsTab(QWidget):
         self._mail_buf = {k: (db.setting(f"mail_betreff_{k}"),
                               (db.setting(f"mail_text_{k}") or "").replace("\\n", "\n"),
                               db.setting(f"mail_bearbeiten_{k}", "0") == "1") for k in ("rechnung", "angebot", "mahnung")}
+        self.mail_weg.setCurrentIndex(max(self.mail_weg.findData(docops.mail_weg()), 0))
         self.anr_person.setText(db.setting("mail_anrede_person"))
         self.anr_firma.setText(db.setting("mail_anrede_firma"))
         self._mail_cur = None

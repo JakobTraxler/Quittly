@@ -480,15 +480,23 @@ class MailDialog(QDialog):
         f.addRow("", self.save_c)
         bb = QDialogButtonBox(QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
-        ok = bb.addButton("Im Mailprogramm öffnen", QDialogButtonBox.AcceptRole)
-        ok.setIcon(icon("mail", "#ffffff", 16))
-        ok.setObjectName("primary")
-        bb.accepted.connect(self.go)
+        # zwei Wege – der zuletzt benutzte ist hervorgehoben
+        for weg, name, ic in (("programm", "Im Mailprogramm öffnen", "mail"), ("browser", "Im Browser rechts öffnen", "system")):
+            haupt = weg == docops.mail_weg()
+            b = bb.addButton(name, QDialogButtonBox.ActionRole)
+            b.setIcon(icon(ic, "#ffffff" if haupt else "#374151", 16))
+            b.setToolTip("Outlook, Apple Mail oder dein Standard-Mailprogramm" if weg == "programm" else
+                         "Dein Webmail in Quittly – kein Mailprogramm nötig")
+            if haupt:
+                b.setObjectName("primary")
+                b.setDefault(True)
+            b.clicked.connect(lambda _=0, w=weg: self.go(w))
         bb.rejected.connect(self.reject)
         f.addRow(bb)
 
-    def go(self):
+    def go(self, weg):
         from . import docops
+        docops.set_mail_weg(weg)
         if self.save_c.isChecked():
             vals = docops.mail_values(self.db, self.d, self.reminder)
             tpl, betr = self.text.toPlainText(), self.betreff.text()
@@ -499,7 +507,7 @@ class MailDialog(QDialog):
             self.db.set_setting(f"mail_text_{self.kind}", tpl)
             self.db.set_setting(f"mail_betreff_{self.kind}", betr)
         docops.send_mail(self.db, self.d, attachment=self.attachment, reminder=self.reminder,
-                         to=self.to.text().strip(), betreff=self.betreff.text(), text=self.text.toPlainText())
+                         to=self.to.text().strip(), betreff=self.betreff.text(), text=self.text.toPlainText(), weg=weg)
         self.accept()
 
 
@@ -510,7 +518,7 @@ def send_document_mail(db, d, parent, attachment=None, reminder=False):
         return MailDialog(db, d, attachment, reminder, parent).exec()
     if not docops.customer_email(db, d):
         QMessageBox.information(parent, "Keine E-Mail-Adresse",
-                                "Beim Kunden ist keine E-Mail-Adresse hinterlegt – du kannst sie im E-Mail-Programm "
+                                "Beim Kunden ist keine E-Mail-Adresse hinterlegt – du kannst sie in der E-Mail "
                                 "eintragen (oder beim Kontakt ergänzen).")
     docops.send_mail(db, d, attachment=attachment, reminder=reminder)
     return True

@@ -10,7 +10,7 @@ from pathlib import Path
 APP_NAME = "Quittly"
 APP_TITLE = "Quittly"
 OLD_APP_NAMES = ("Belegwerk", "FotoBuchhaltung")
-VERSION = "0.16.2"
+VERSION = "0.16.3"
 
 
 # ---------------------------------------------------------------- Hilfen

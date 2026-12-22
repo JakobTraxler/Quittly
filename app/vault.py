@@ -144,9 +144,11 @@ class VaultPage(QWidget):
         # 1) einrichten
         setup = QWidget()
         sl = QFormLayout(setup)
-        sl.addRow(QLabel("<h3>Passwort-Tresor einrichten</h3>Für deine Geschäfts-Zugänge (Instagram, E-Mail, "
+        intro = QLabel("<h3>Passwort-Tresor einrichten</h3>Für deine Geschäfts-Zugänge (Instagram, E-Mail, "
                          "Galerie, Shop …). Alles wird mit einem <b>Master-Passwort</b> verschlüsselt – auch in "
-                         "Sicherungen und im OneDrive ist es ohne dieses Passwort nicht lesbar."))
+                         "Sicherungen und im OneDrive ist es ohne dieses Passwort nicht lesbar.")
+        intro.setWordWrap(True)
+        sl.addRow(intro)
         warn = QLabel("<b>Wichtig:</b> Vergisst du das Master-Passwort, sind die Einträge weg – niemand kann sie "
                       "wiederherstellen. Für sehr viele Passwörter ist ein eigener Passwort-Manager (z. B. Bitwarden) "
                       "die bessere Wahl.")
