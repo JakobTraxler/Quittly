@@ -14,6 +14,52 @@ def _contacts(db):
     return {r["id"]: db.contact_label(r) for r in db.contacts()}
 
 
+def _sheet_equipment(db, wb, eq, year, fill, font):
+    """Anlagenverzeichnis (Restwert zum Ende des Jahres)."""
+    if not eq:
+        return
+    money = '#,##0.00 "€"'
+    w = wb.create_sheet("Equipment")
+    w.append(["Bezeichnung", "Kaufdatum", "Anschaffung", "Nutzungsdauer", f"Abschreibung {year}" if year else "Abschreibung",
+              "Restwert", "Verkauft am", "Verkaufspreis", "Seriennummer", "Notiz"])
+    for c in w[1]:
+        c.fill, c.font = fill, font
+    for e in eq:
+        plan = db.afa_plan(e) if e["booking_id"] else {}
+        w.append([e["name"], iso_to_de(e["kaufdatum"]), e["preis"], e["nutzungsdauer"],
+                  plan.get(int(year), 0.0) if year else sum(plan.values()),
+                  db.restwert(e, year) if e["booking_id"] else e["preis"],
+                  iso_to_de(e["ausgeschieden_am"]) if e["ausgeschieden_am"] else "", e["verkaufspreis"] or None,
+                  e["seriennummer"], e["notiz"] or ("nur Inventar, nicht abgesetzt" if not e["booking_id"] else "")])
+        for col in (3, 5, 6, 8):
+            w.cell(w.max_row, col).number_format = money
+    for col, width in zip("ABCDEFGHIJ", (40, 12, 14, 14, 18, 14, 12, 14, 20, 40)):
+        w.column_dimensions[col].width = width
+    w.freeze_panes = "A2"
+
+
+def _sheet_trips(db, wb, trips, fill, font):
+    if not trips:
+        return
+    money = '#,##0.00 "€"'
+    w = wb.create_sheet("Fahrtenbuch")
+    w.append(["Datum", "Zweck", "Von", "Nach", "km gesamt", "€/km", "Betrag"])
+    for c in w[1]:
+        c.fill, c.font = fill, font
+    for t in sorted(trips, key=lambda t: t["datum"]):
+        w.append([iso_to_de(t["datum"]), t["zweck"], t["start"], t["ziel"], db.trip_km(t), t["satz"], db.trip_amount(t)])
+        w.cell(w.max_row, 7).number_format = money
+    n = w.max_row
+    w.append(["", "Summe", "", "", f"=SUM(E2:E{n})", "", f"=SUM(G2:G{n})"])
+    w.cell(w.max_row, 7).number_format = money
+    from openpyxl.styles import Font
+    for c in w[w.max_row]:
+        c.font = Font(bold=True)
+    for col, width in zip("ABCDEFG", (12, 40, 30, 30, 12, 8, 14)):
+        w.column_dimensions[col].width = width
+    w.freeze_panes = "A2"
+
+
 def export_excel(db, year, path):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -92,31 +138,8 @@ def export_excel(db, year, path):
         for row in w.iter_rows(min_row=2):
             for c in row:
                 c.alignment = Alignment(vertical="top")
-    eq = db.equipment()
-    if eq:
-        w = wb.create_sheet("Equipment")
-        w.append(["Bezeichnung", "Kaufdatum", "Anschaffung", "Nutzungsdauer", "Restwert", "Seriennummer", "Notiz"])
-        for c in w[1]:
-            c.fill, c.font = head_fill, head_font
-        for e in eq:
-            w.append([e["name"], iso_to_de(e["kaufdatum"]), e["preis"], e["nutzungsdauer"],
-                      db.restwert(e, year) if e["booking_id"] else e["preis"], e["seriennummer"], e["notiz"]])
-            for col in (3, 5):
-                w.cell(w.max_row, col).number_format = money
-        for i, width in enumerate([40, 12, 14, 14, 14, 20, 40], 1):
-            w.column_dimensions[get_column_letter(i)].width = width
-    trips = db.trips(year)
-    if trips:
-        w = wb.create_sheet("Fahrtenbuch")
-        w.append(["Datum", "Zweck", "Von", "Nach", "km gesamt", "€/km", "Betrag"])
-        for c in w[1]:
-            c.fill, c.font = head_fill, head_font
-        for t in sorted(trips, key=lambda t: t["datum"]):
-            w.append([iso_to_de(t["datum"]), t["zweck"], t["start"], t["ziel"], db.trip_km(t), t["satz"],
-                      db.trip_amount(t)])
-            w.cell(w.max_row, 7).number_format = money
-        for i, width in enumerate([12, 40, 30, 30, 12, 8, 14], 1):
-            w.column_dimensions[get_column_letter(i)].width = width
+    _sheet_equipment(db, wb, db.equipment(), year, head_fill, head_font)
+    _sheet_trips(db, wb, db.trips(year), head_fill, head_font)
     wb.save(path)
 
 
@@ -213,20 +236,25 @@ def export_pdf(db, year, path):
     doc.print_(w)
 
 
-def export_belege_zip(db, year, path):
-    n = 0
+def export_belege_zip(db, year, path, von=None, bis=None):
+    """Alle Belege + Rechnungs-PDFs eines Jahres bzw. eines Zeitraums (von/bis)."""
+    n, names = 0, set()
+    rows = db.period_summary(von, bis)["rows"] if von else db.bookings(year=year)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        for r in db.bookings(year=year):
+        for r in rows:
             for a in db.attachments(r["id"]):
                 f = db.data_dir / a["pfad"]
-                if f.exists():
+                if f.exists() and a["pfad"] not in names:
                     z.write(f, a["pfad"])
+                    names.add(a["pfad"])
                     n += 1
         for d in db.documents():
-            if d["pdf_pfad"] and (not year or (d["datum"] or "").startswith(str(year))):
+            dat = d["datum"] or ""
+            if d["pdf_pfad"] and (von <= dat <= bis if von else (not year or dat.startswith(str(year)))):
                 f = db.data_dir / d["pdf_pfad"]
-                if f.exists() and d["pdf_pfad"] not in z.namelist():
+                if f.exists() and d["pdf_pfad"] not in names:
                     z.write(f, d["pdf_pfad"])
+                    names.add(d["pdf_pfad"])
                     n += 1
     return n
 
@@ -307,16 +335,22 @@ def export_eur_excel(db, von, bis, path):
     ws.column_dimensions["C"].width = 14
     ws.column_dimensions["D"].width = 16
     w2 = wb.create_sheet("Buchungen")
-    w2.append(["Datum", "Art", "Beschreibung", "Kontakt", "Kategorie", "KZ", "Betrag", "Privatanteil %", "Belege"])
-    for c in range(1, 10):
+    w2.append(["Datum", "Art", "Beschreibung", "Kontakt", "Kategorie", "KZ", "Betrag", "Privatanteil %", "Belege",
+               "Zahlungsart", "Notiz"])
+    for c in range(1, 12):
         w2.cell(1, c).fill, w2.cell(1, c).font = fill, hf
     for r in sorted(s["rows"], key=lambda r: r["datum"]):
         w2.append([_de(r["datum"]), "Einnahme" if r["art"] == "E" else "Ausgabe", r["beschreibung"],
                    names.get(r["contact_id"], ""), r["kat_name"] or "", r["kat_kz"] or "",
-                   r["betrag"] if r["art"] == "E" else -r["betrag"], r["privatanteil"] or 0, r["n_belege"]])
+                   r["betrag"] if r["art"] == "E" else -r["betrag"], r["privatanteil"] or 0, r["n_belege"],
+                   r["zahlungsart"], r["notiz"] or ""])
         w2.cell(w2.max_row, 7).number_format = money
-    for col, w in zip("ABCDEFGHI", (12, 10, 46, 26, 34, 8, 14, 14, 8)):
+    for col, w in zip("ABCDEFGHIJK", (12, 10, 46, 26, 34, 8, 14, 14, 8, 12, 50)):
         w2.column_dimensions[col].width = w
+    w2.freeze_panes = "A2"
+    jahr = int(bis[:4])
+    _sheet_equipment(db, wb, [e for e in db.equipment() if (e["kaufdatum"] or "") <= bis], jahr, fill, hf)
+    _sheet_trips(db, wb, [t for t in db.trips() if von <= t["datum"] <= bis], fill, hf)
     wb.save(path)
     return path
 

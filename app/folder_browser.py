@@ -113,7 +113,7 @@ class FolderBrowser(QWidget):
         for fid, name, pfad in roots:
             p = Path(pfad)
             ok = p.exists()
-            it = QTreeWidgetItem([f"{name or p.name}" + ("" if ok else "  ⚠ nicht verbunden")])
+            it = QTreeWidgetItem([f"{name or p.name}" + ("" if ok else "  – nicht verbunden")])
             it.setData(0, Qt.UserRole, str(p))
             it.setData(0, Qt.UserRole + 1, fid)
             it.setIcon(0, icon("ordner", "#db2777" if ok else "#9ca3af", 18))

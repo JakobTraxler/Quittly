@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QComboBox, QDateTimeEdit, QDialog, QDialogButtonB
                                QVBoxLayout, QWidget, QAbstractItemView, QHeaderView)
 
 from .core import eur, iso_to_de
+from .icons import icon, push
 
 TAETIGKEITEN = ["Shooting", "Bildbearbeitung", "Vorbereitung", "Besprechung", "Fahrt", "Aufbau / Abbau",
                 "Videoschnitt", "Sonstiges"]
@@ -151,7 +152,7 @@ def invoice_items(db, jid, satz):
 
 # ---------------------------------------------------------------- Statusleiste
 class StatusTimer(QWidget):
-    """⏱ Hochzeit Huber 1:23:45  ⏸ ⏹ – unten rechts im Hauptfenster, solange ein Timer läuft oder pausiert ist."""
+    """Uhr-Icon · Hochzeit Huber 1:23:45 · Pause · Stopp – unten rechts im Hauptfenster, solange ein Timer läuft oder pausiert ist."""
 
     def __init__(self, main):
         super().__init__()
@@ -162,12 +163,13 @@ class StatusTimer(QWidget):
         self.lbl = QPushButton()
         self.lbl.setObjectName("timerChip")
         self.lbl.setCursor(Qt.PointingHandCursor)
+        self.lbl.setIcon(icon("uhr", "#6b7280", 16))
         self.lbl.setToolTip("Auftrag öffnen")
         self.lbl.clicked.connect(self.open_job)
         self.pp = QToolButton()
         self.pp.clicked.connect(self.toggle)
         self.st = QToolButton()
-        self.st.setText("⏹")
+        self.st.setIcon(icon("stopp", "#dc2626", 16))
         self.st.setToolTip("Stoppen und speichern")
         self.st.clicked.connect(self.stop)
         for w in (self.lbl, self.pp, self.st):
@@ -202,8 +204,8 @@ class StatusTimer(QWidget):
         run = bool(st.get("start"))
         t = total(db, st["job_id"])
         act = f" · {st['taetigkeit']}" if st.get("taetigkeit") else ""
-        self.lbl.setText(f"⏱ {(j['titel'] or 'Auftrag')[:28]}{act}  {fmt(t)}" + ("" if run else "  (Pause)"))
-        self.pp.setText("⏸" if run else "▶")
+        self.lbl.setText(f"{(j['titel'] or 'Auftrag')[:28]}{act}  {fmt(t)}" + ("" if run else "  (Pause)"))
+        self.pp.setIcon(icon("pause" if run else "start", "#374151", 16))
         self.pp.setToolTip("Pause" if run else "Weiter")
 
     def toggle(self):
@@ -322,10 +324,10 @@ class JobTimerTab(QWidget):
         self.act.setMinimumWidth(190)
         self.act.currentTextChanged.connect(self._act_changed)
         top.addWidget(self.act)
-        self.b_start = QPushButton("▶ Start")
+        self.b_start = push("start", "Start", "#ffffff")
         self.b_start.setObjectName("primary")
-        self.b_pause = QPushButton("⏸ Pause")
-        self.b_stop = QPushButton("⏹ Stopp")
+        self.b_pause = push("pause", "Pause")
+        self.b_stop = push("stopp", "Stopp", "#dc2626")
         self.b_start.clicked.connect(self.on_start)
         self.b_pause.clicked.connect(self.on_pause)
         self.b_stop.clicked.connect(self.on_stop)
@@ -410,11 +412,11 @@ class JobTimerTab(QWidget):
         st = state(self.db)
         mine = st.get("job_id") == self.jid
         run = mine and bool(st.get("start"))
-        self.big.setText((fmt(session(self.db)) + ("" if run else "  ⏸")) if mine else fmt(0))
+        self.big.setText((fmt(session(self.db)) + ("" if run else "  Pause")) if mine else fmt(0))
         self.big.setStyleSheet("font-size:30px; font-weight:700; font-family:Consolas, Menlo, monospace; color:"
                                + ("#16a34a" if run else "#6b7280"))
         self.b_start.setEnabled(not run)
-        self.b_start.setText("▶ Weiter" if mine and not run else "▶ Start")
+        self.b_start.setText(" Weiter" if mine and not run else " Start")
         self.b_pause.setEnabled(run)
         self.b_stop.setEnabled(mine)
         tot = total(self.db, self.jid)
@@ -437,7 +439,7 @@ class JobTimerTab(QWidget):
             en = datetime.fromisoformat(e["ende"]) if e["ende"] else None
             vals = [iso_to_de(e["start"][:10]) if e["start"] else "", s.strftime("%H:%M") if s else "",
                     en.strftime("%H:%M") if en else "", fmt(e["sekunden"], short=True),
-                    (e["taetigkeit"] or "") + ("  ✓ verrechnet" if e["verrechnet"] else ""),
+                    (e["taetigkeit"] or "") + ("  (verrechnet)" if e["verrechnet"] else ""),
                     eur(e["sekunden"] / 3600 * rate_for(self.db, e["taetigkeit"])), e["notiz"] or ""]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)

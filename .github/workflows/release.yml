@@ -43,7 +43,7 @@ jobs:
       - name: Programm bauen
         run: >
           pyinstaller --noconfirm --windowed --name Quittly --icon app\assets\icon.ico
-          --add-data "app\assets\fonts;app\assets\fonts" --add-data "app\assets\icon.png;app\assets"
+          --add-data "app\assets\fonts;app\assets\fonts" --add-data "app\assets\icon.png;app\assets" --add-data "app\assets\adler.png;app\assets"
           --add-data "app\assets\icon.ico;app\assets" --add-data "app\assets\leaflet;app\assets\leaflet" main.py
       - name: Installer (Inno Setup)
         shell: pwsh

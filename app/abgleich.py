@@ -1,4 +1,5 @@
 """Zahlungsabgleich: Rechnungen mit Bankumsätzen verknüpfen (keine Doppelzählung) + Aufräumen."""
+import json
 import re
 
 from .core import iso_to_de
@@ -45,7 +46,8 @@ def score(db, d, b, total=None):
 def candidates(db, d):
     """Unverknüpfte Bank-Eingänge, sortiert nach Passgenauigkeit."""
     total = db.document_total(d["id"])
-    rows = db.q("SELECT * FROM bookings WHERE art=? AND invoice_id IS NULL AND bank_ref IS NOT NULL",
+    rows = db.q("SELECT * FROM bookings WHERE art=? AND invoice_id IS NULL AND bank_ref IS NOT NULL "
+                "AND bank_ref NOT LIKE 'wiederkehrend:%' AND bank_ref NOT LIKE 'verkauf:%'",
                 ("A" if total < 0 else "E",))
     out = [(score(db, d, b, total), b) for b in rows]
     return sorted([x for x in out if x[0] > 0], key=lambda x: (-x[0], x[1]["datum"]))
@@ -151,6 +153,87 @@ def proposals(db):
     return list(_cache["val"])
 
 
+ART_ZAHLUNG = ("Zahlung zuordnen", "Sammelzahlung zuordnen")
+ART_DOPPELT = "Doppelte Buchung zusammenführen"
+
+
+def open_proposals(db):
+    """Vorschläge, die nach einem Import gezeigt werden (Zahlungen und doppelte Buchungen)."""
+    return [p for p in proposals(db) if p["art"] in ART_ZAHLUNG + (ART_DOPPELT,)]
+
+
+def _words(t):
+    return {w for w in re.findall(r"[a-zäöüß0-9]{4,}", (t or "").lower())
+            if w not in ("gmbh", "monatlich", "zahlung", "rechnung", "verkauf", "abos")}
+
+
+def double_proposals(db):
+    """Von Quittly angelegte Buchung (Abo, Equipment-Verkauf) und derselbe Umsatz aus dem Bankimport."""
+    from datetime import date
+    out, used = [], set()
+    own = db.q("SELECT * FROM bookings WHERE (bank_ref LIKE 'wiederkehrend:%' OR bank_ref LIKE 'verkauf:%')"
+               " ORDER BY datum")
+    if not own:
+        return out
+    bank = db.q("SELECT * FROM bookings WHERE bank_ref IS NOT NULL AND bank_ref NOT LIKE 'wiederkehrend:%' "
+                "AND bank_ref NOT LIKE 'verkauf:%'")
+    nein = set(json.loads(db.setting("nicht_doppelt") or "[]"))
+    for a in own:
+        best = None
+        for b in bank:
+            if f"{a['id']}-{b['id']}" in nein or b["id"] in used or b["art"] != a["art"] or abs(b["betrag"] - a["betrag"]) > 0.005:
+                continue
+            try:
+                tage = abs((date.fromisoformat(b["datum"]) - date.fromisoformat(a["datum"])).days)
+            except ValueError:
+                continue
+            if tage > 10:
+                continue
+            name = bool(_words(a["beschreibung"]) & _words((b["beschreibung"] or "") + " " + (b["notiz"] or "")))
+            if not name and a["zahlungsart"] != "Bank":
+                continue
+            if best is None or (name, -tage) > best[0]:
+                best = ((name, -tage), b)
+        if not best:
+            continue
+        b, sicher = best[1], best[0][0]
+        used.add(b["id"])
+        out.append(dict(art=ART_DOPPELT, booking_id=b["id"], nummern=f"doppelt mit „{a['beschreibung']}“", sicher=sicher,
+                        text=f"„{a['beschreibung']}“ ({iso_to_de(a['datum'])}) ↔ Bank {iso_to_de(b['datum'])}: "
+                             f"{b['beschreibung']}",
+                        detail="Der Bankumsatz bleibt, die selbst angelegte Buchung wird entfernt",
+                        apply=lambda a=a, b=b: merge_double(db, a, b),
+                        ablehnen=lambda a=a, b=b: not_double(db, a["id"], b["id"])))
+    return out
+
+
+def not_double(db, a, b):
+    """Merken: diese zwei Buchungen gehören nicht zusammen (Vorschlag kommt nicht wieder)."""
+    db.set_setting("nicht_doppelt", json.dumps(json.loads(db.setting("nicht_doppelt") or "[]") + [f"{a}-{b}"]))
+
+
+def merge_double(db, a, b):
+    """a (von Quittly angelegt) in b (Bankumsatz) aufgehen lassen: Kategorie, Kontakt, Auftrag, Belege übernehmen."""
+    a = db.one("SELECT * FROM bookings WHERE id=?", (a["id"],))
+    b = db.one("SELECT * FROM bookings WHERE id=?", (b["id"],))
+    if not a or not b:
+        return
+    k = db.one("SELECT name FROM categories WHERE id=?", (b["kategorie_id"],)) if b["kategorie_id"] else None
+    kat = a["kategorie_id"] if a["kategorie_id"] and (not k or k["name"] == "Nicht zugeordnet") else b["kategorie_id"]
+    notiz = "\n".join(x for x in (b["notiz"], a["notiz"] if a["notiz"] != "wiederkehrend" else "") if x)
+    db.run("UPDATE bookings SET kategorie_id=?, contact_id=COALESCE(contact_id,?), job_id=COALESCE(job_id,?), "
+           "privatanteil=CASE WHEN COALESCE(privatanteil,0)=0 THEN ? ELSE privatanteil END, "
+           "steuerjahr=COALESCE(steuerjahr,?), leistungsdatum=COALESCE(leistungsdatum,?), notiz=? WHERE id=?",
+           (kat, a["contact_id"], a["job_id"], a["privatanteil"] or 0, a["steuerjahr"], a["leistungsdatum"], notiz, b["id"]))
+    db.run("UPDATE attachments SET booking_id=? WHERE booking_id=?", (b["id"], a["id"]))
+    db.run("UPDATE equipment SET verkauf_buchung=? WHERE verkauf_buchung=?", (b["id"], a["id"]))
+    if db.one("SELECT 1 FROM equipment WHERE booking_id=?", (a["id"],)) and \
+            not db.one("SELECT 1 FROM equipment WHERE booking_id=?", (b["id"],)):
+        db.run("UPDATE equipment SET booking_id=? WHERE booking_id=?", (b["id"], a["id"]))
+    db.delete_booking(a["id"])
+    db.sync_equipment(b["id"])
+
+
 def _proposals(db):
     """Vorschläge für den Abgleich-Dialog. Liste von dicts (art, text, apply)."""
     out = []
@@ -177,6 +260,7 @@ def _proposals(db):
                         sicher=sc >= 5, booking_id=b["id"], nummern=d["nummer"],
                         apply=lambda d=d, b=b: link_payment(db, d, b)))
     out += multi_proposals(db, docs, linked, used)
+    out += double_proposals(db)
     for b in db.q("SELECT * FROM bookings WHERE bank_ref IS NOT NULL AND ABS(betrag) < 0.005"):
         out.append(dict(art="0-€-Infozeile löschen", text=f"{iso_to_de(b['datum'])}: {(b['beschreibung'] or '')[:90]}",
                         detail="Info der Bank, kein Geldfluss", sicher=True,

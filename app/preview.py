@@ -17,6 +17,8 @@ from PySide6.QtGui import QImage, QImageReader, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QScrollArea, QStackedWidget, QTextBrowser,
                                QVBoxLayout, QWidget)
 
+from .icons import push
+
 BILD = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp", ".gif", ".heic", ".heif", ".avif", ".jfif"}
 RAW = {".cr2", ".cr3", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".raf", ".orf", ".rw2", ".dng", ".pef", ".srw",
        ".3fr", ".iiq", ".x3f", ".erf", ".kdc", ".mos", ".mrw", ".rwl"}
@@ -31,11 +33,6 @@ AUDIO = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
 MAX_ROWS = 300
 MAX_COLS = 40
 ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 6.0, 8.0]
-
-
-def can_preview(path):
-    ext = Path(path).suffix.lower()
-    return ext == ".pdf" or ext in BILD | RAW | TABELLE | WORD | FOLIEN | TEXT | VIDEO | AUDIO
 
 
 # ---------------------------------------------------------------- RAW: eingebettetes JPEG
@@ -115,7 +112,7 @@ def xlsx_html(path):
     out = [_css()]
     try:
         for ws in wb.worksheets[:8]:
-            out.append(f"<h3>📄 {html.escape(ws.title)}</h3><table>")
+            out.append(f"<h3>{html.escape(ws.title)}</h3><table>")
             rows = 0
             for row in ws.iter_rows(values_only=True):
                 if rows >= MAX_ROWS:
@@ -693,10 +690,10 @@ class FilePreview(QWidget):
         player.setVideoOutput(vw)
         player.setSource(QUrl.fromLocalFile(str(path)))
         ctl = QHBoxLayout()
-        play = QPushButton("▶ Abspielen")
-        play.clicked.connect(lambda: (player.pause(), play.setText("▶ Abspielen"))
+        play = push("start", "Abspielen")
+        play.clicked.connect(lambda: (player.pause(), play.setText("Abspielen"))
                              if player.playbackState() == QMediaPlayer.PlayingState
-                             else (player.play(), play.setText("⏸ Pause")))
+                             else (player.play(), play.setText("Pause")))
         ctl.addWidget(play)
         ctl.addStretch()
         lay.addWidget(vw, 1)

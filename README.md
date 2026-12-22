@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="110" alt="Quittly">
+
 # Quittly
 
 **Einfache Buchhaltung für Kleinunternehmer in Österreich** – gemacht für Fotograf:innen, DJs, Handwerk und alle,
@@ -6,7 +8,7 @@ Equipment und der Export für die Steuererklärung (E1a / EÜR) – lokal auf de
 
 ![Übersicht](docs/screenshots/uebersicht.png)
 
-## ⬇️ Download
+## Download
 
 Die neueste Version gibt es unter **[Releases](../../releases/latest)**:
 
@@ -22,7 +24,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 > **Erster Start:** Windows zeigt eventuell „Unbekannter Herausgeber“ → *Weitere Informationen → Trotzdem ausführen*.
 > Am Mac die App beim ersten Mal per Rechtsklick → *Öffnen* starten.
 
-## ✨ Was Quittly kann
+## Was Quittly kann
 
 **Buchhaltung**
 - Einnahmen & Ausgaben mit Kategorien nach dem österreichischen E1a-Formular, Belege (PDF/Foto) direkt anhängen –
@@ -38,6 +40,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Angebot → Anzahlung → Schlussrechnung mit einem Klick
 
 **Aufträge**
+- Liste oder Monatskalender mit Terminen und Lieferterminen; Kundenakte mit Umsatz, offenen Beträgen und Aufträgen
 - Alles zu einem Shooting oder Gig an einem Ort: Ablaufplan, Wünsche, Location & Technik (mit Fotos), Packliste,
   verknüpfte Ordner, Rechnungen, Buchungen und Fahrten – mit Vorschau
 - Auftragsmappe als PDF fürs Handy, Galerie-Link mit Passwort
@@ -60,15 +63,17 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Vorschläge mit einem Klick (Kategorie, Auftrag, Ansprechpartner, letzte Ziele …) – nichts wird ungefragt ausgefüllt
 - Drag & Drop: Belege auf Buchungen, Rechnungen auf Zahlungen, Buchungen/Fahrten auf Aufträge, Kontoauszug ins Fenster
 - Vorschau für PDF, Bilder, RAW-Dateien, Excel, Word, Videos – mit Zoom
-- 👓 Privatmodus (Klick aufs Logo): private Einnahmen/Ausgaben mitsehen – nie in der Steuer
-- ✉ Mail-Seitenleiste mit deinem Webmail und 🔑 verschlüsselter Passwort-Tresor
+- Privatmodus (Klick aufs Logo): private Einnahmen/Ausgaben mitsehen – nie in der Steuer
+- Mail-Seitenleiste mit deinem Webmail und verschlüsselter Passwort-Tresor
 - Branchen-Theme für Fotograf:innen, Videograf:innen, DJs, Musiker:innen, Handwerk und Grafik
 - Automatische Sicherungen, alles in einem Ordner (z. B. OneDrive)
 
-## 📸 Screenshots
+## Screenshots
 
 | | |
 |---|---|
+| ![Kundenakte](docs/screenshots/kundenakte.png) | ![Auftragskalender](docs/screenshots/kalender.png) |
+| **Kundenakte** | **Auftragskalender** |
 | ![Buchungen](docs/screenshots/buchungen.png) | ![Buchungen dunkel](docs/screenshots/buchungen-dunkel.png) |
 | **Buchungen** – Kategorie per Klick, Belege, Bankabgleich | **Dunkles Design** |
 | ![Rechnungen](docs/screenshots/rechnungen.png) | ![Auftrag](docs/screenshots/auftrag.png) |
@@ -84,7 +89,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 
 *(Screenshots mit Beispieldaten)*
 
-## 🚀 Erste Schritte
+## Erste Schritte
 
 1. **Installieren** und Quittly starten.
 2. **Datenordner wählen** – am besten in OneDrive/iCloud, dann hast du automatisch eine Kopie in der Cloud.
@@ -96,7 +101,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 
 Schon bei sevdesk? Quittly kann den sevdesk-Export (Buchungsstapel + Belege) übernehmen.
 
-## 🔒 Deine Daten
+## Deine Daten
 
 Alle Daten (Buchungen, Rechnungen, Belege, Sicherungen) liegen **nur lokal** in deinem Datenordner.
 Quittly hat kein Konto und keinen Server. Ins Internet geht es nur für die Karte im Fahrtenbuch
@@ -104,7 +109,7 @@ Quittly hat kein Konto und keinen Server. Ins Internet geht es nur für die Kart
 
 > Quittly ersetzt keine Steuerberatung. Bitte prüfe die Zahlen vor der Abgabe.
 
-## 🛠 Selbst bauen
+## Selbst bauen
 
 - Windows: `build.bat` · Mac: `bash build_mac.sh`
 - Neue Version veröffentlichen: Versionsnummer in `app/core.py` erhöhen und auf `main` hochladen →

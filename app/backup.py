@@ -229,7 +229,28 @@ class BackupManager:
                 names = z.namelist()
                 if "daten.db" not in names:
                     raise ValueError("Diese ZIP-Datei ist keine Quittly-Sicherung (daten.db fehlt).")
-                z.testzip()
+                kaputt = "Diese Sicherung ist beschädigt ({}) und wurde nicht eingespielt. Deine aktuellen Daten " \
+                         "sind unverändert. Bitte eine andere Sicherung wählen."
+                try:
+                    bad = z.testzip()
+                except Exception as e:  # noqa: BLE001 – z. B. fehlerhafte Komprimierung
+                    raise ValueError(kaputt.format("Datei lässt sich nicht entpacken")) from e
+                if bad:
+                    raise ValueError(kaputt.format(f"Fehler in „{bad}“"))
+                check = tmp / "pruefung.db"
+                check.write_bytes(z.read("daten.db"))
+                con = None
+                try:
+                    con = sqlite3.connect(check)
+                    ok = con.execute("PRAGMA quick_check").fetchone()[0] == "ok" and \
+                        con.execute("SELECT 1 FROM sqlite_master WHERE name='bookings'").fetchone()
+                except sqlite3.DatabaseError:
+                    ok = False
+                finally:
+                    if con is not None:
+                        con.close()
+                if not ok:
+                    raise ValueError(kaputt.format("Datenbank nicht lesbar"))
             if self.has_data():
                 self._safety_backup()
             data_dir = self.db.data_dir

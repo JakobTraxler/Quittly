@@ -168,48 +168,50 @@ def send_mail(db, d, attachment=None, reminder=False, to=None, betreff=None, tex
     b0, t0 = mail_texts(db, d, reminder)
     betreff = b0 if betreff is None else betreff
     text = t0 if text is None else text
-    return mail_with_attachment(f, to, betreff, text, d["nummer"] or "Entwurf")
+    return open_mail(to, betreff, text, f, d["nummer"] or "Entwurf")
 
 
-def mail_with_attachment(f, to, betreff, text, name="Quittly"):
-    """E-Mail-Entwurf mit Datei im Anhang: Outlook → Apple Mail → .eml im Standard-Mailprogramm."""
-    f = Path(f)
+def open_mail(to, betreff, text, attachment=None, name="Quittly"):
+    """Der eine Weg für alle E-Mails aus Quittly (Rechnungen, Kontakte, Galerie, Fragebogen, Auftragsmappe):
+    Entwurf in Outlook → Apple Mail → Standard-Mailprogramm. Gibt den Namen des Programms zurück."""
     to = to or ""
-    # 1. Klassisches Outlook (falls installiert)
-    if sys.platform == "win32":
+    f = Path(attachment) if attachment else None
+    if sys.platform == "win32":             # klassisches Outlook (falls installiert)
         try:
-            import win32com.client  # noqa: F401  (pywin32)
-            ol = win32com.client.Dispatch("Outlook.Application")
-            m = ol.CreateItem(0)
-            m.To = to
-            m.Subject = betreff
-            m.Body = text
-            m.Attachments.Add(str(f))
+            import win32com.client  # pywin32
+            m = win32com.client.Dispatch("Outlook.Application").CreateItem(0)
+            m.To, m.Subject, m.Body = to, betreff, text
+            if f:
+                m.Attachments.Add(str(f))
             m.Display()
             return "Outlook"
         except Exception:
             pass
-    # 1b. Mac: Entwurf direkt in Apple Mail (mit Anhang, bearbeitbar)
-    if sys.platform == "darwin":
+    if sys.platform == "darwin":            # Entwurf direkt in Apple Mail
         try:
             import subprocess
 
             def q(x):
                 return '"' + (x or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
-            script = (f'tell application "Mail"\n'
-                      f'  set m to make new outgoing message with properties {{subject:{q(betreff)}, '
-                      f'content:{q(text)} & return & return, visible:true}}\n'
+            body = f"{q(text)} & return & return" if f else q(text)
+            script = (f'tell application "Mail"\n  set m to make new outgoing message with properties '
+                      f'{{subject:{q(betreff)}, content:{body}, visible:true}}\n'
                       + (f'  tell m to make new to recipient at end of to recipients with properties '
                          f'{{address:{q(to)}}}\n' if to else "")
-                      + f'  tell content of m to make new attachment with properties {{file name:(POSIX file '
-                        f'{q(str(f))}) as alias}} at after the last paragraph\n'
-                      f'  activate\nend tell')
+                      + (f'  tell content of m to make new attachment with properties {{file name:(POSIX file '
+                         f'{q(str(f))}) as alias}} at after the last paragraph\n' if f else "")
+                      + '  activate\nend tell')
             subprocess.run(["osascript", "-e", script], check=True, timeout=30)
             return "Apple Mail"
         except Exception:
             pass
-    # 2. Entwurf als .eml – öffnet sich im Standard-Mailprogramm
-    msg = EmailMessage()
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    if not f:
+        from urllib.parse import quote
+        QDesktopServices.openUrl(QUrl(f"mailto:{quote(to)}?subject={quote(betreff)}&body={quote(text)}"))
+        return "Mailprogramm"
+    msg = EmailMessage()                    # mit Anhang: Entwurf als .eml
     msg["To"] = to
     msg["Subject"] = betreff
     msg["X-Unsent"] = "1"
@@ -217,10 +219,20 @@ def mail_with_attachment(f, to, betreff, text, name="Quittly"):
     msg.add_attachment(f.read_bytes(), maintype="application", subtype="pdf", filename=f.name)
     eml = Path(tempfile.gettempdir()) / f"{name}.eml"
     eml.write_bytes(bytes(msg))
-    from PySide6.QtCore import QUrl
-    from PySide6.QtGui import QDesktopServices
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(eml)))
-    return "eml"
+    return "Mailprogramm"
+
+
+def contact_mail(db, c):
+    """Leerer Entwurf an einen Kontakt – mit der Anrede aus den Einstellungen und deinem Namen."""
+    own = db.own_contact()
+    person = (c["name"] or "").strip()
+    firma = db.setting("firmenname") or own["firma"] or ""
+    vorname = person.split()[0] if person else (c["firma"] or "")
+    anrede = _replace(db.setting("mail_anrede_person") if person else db.setting("mail_anrede_firma"),
+                      {"{kunde}": person or c["firma"] or "", "{kunde_vorname}": vorname})
+    gruss = "\n".join(x for x in dict.fromkeys((own["name"] or "", firma)) if x)
+    return open_mail(c["email"], "", f"{anrede}\n\n\n\nMit freundlichen Grüßen\n{gruss}")
 
 
 # ---------------------------------------------------------------- Mahnungen
@@ -301,38 +313,6 @@ def fragebogen_text(db, j, c):
             + f"\n\nDanke dir und liebe Grüße\n{own['name'] or ''}")
     firm = db.setting("firmenname") or own["firma"] or own["name"] or ""
     return f"Ein paar Fragen zu „{j['titel'] or 'deinem Termin'}“" + (f" – {firm}" if firm else ""), text
-
-
-def send_plain_mail(to, betreff, text):
-    """E-Mail-Entwurf ohne Anhang öffnen (Outlook → Apple Mail → Standard-Mailprogramm)."""
-    if sys.platform == "win32":
-        try:
-            import win32com.client
-            m = win32com.client.Dispatch("Outlook.Application").CreateItem(0)
-            m.To, m.Subject, m.Body = to or "", betreff, text
-            m.Display()
-            return "Outlook"
-        except Exception:
-            pass
-    if sys.platform == "darwin":
-        try:
-            import subprocess
-
-            def q(x):
-                return '"' + (x or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
-            script = (f'tell application "Mail"\n  set m to make new outgoing message with properties '
-                      f'{{subject:{q(betreff)}, content:{q(text)}, visible:true}}\n'
-                      + (f'  tell m to make new to recipient at end of to recipients with properties '
-                         f'{{address:{q(to)}}}\n' if to else "") + '  activate\nend tell')
-            subprocess.run(["osascript", "-e", script], check=True, timeout=30)
-            return "Apple Mail"
-        except Exception:
-            pass
-    from urllib.parse import quote
-    from PySide6.QtCore import QUrl
-    from PySide6.QtGui import QDesktopServices
-    QDesktopServices.openUrl(QUrl(f"mailto:{quote(to or '')}?subject={quote(betreff)}&body={quote(text)}"))
-    return "Mailprogramm"
 
 
 def share_file(path, parent=None):

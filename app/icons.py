@@ -47,6 +47,29 @@ PATHS = {
                  '<path d="M17 21v-7a1 1 0 00-1-1H8a1 1 0 00-1 1v7"/><path d="M7 3v4a1 1 0 001 1h7"/>',
     "haken": '<path d="M20 6L9 17l-5-5"/>',
     "chevron": '<path d="M6 9l6 6 6-6"/>',
+    "suche": '<circle cx="11" cy="11" r="6.5"/><path d="M20.5 20.5L16 16"/>',
+    "warnung": '<path d="M12 3.5L2.5 20h19z"/><path d="M12 10v4.5M12 17.3v.2"/>',
+    "idee": '<path d="M9 18h6M10 21h4"/><path d="M12 3a6.5 6.5 0 00-4 11.6c.7.6 1 1.2 1 2V15h6v1.6c0-.8.3-1.4 1-2A6.5 6.5 0 0012 3z"/>',
+    "brille": '<circle cx="6.5" cy="14" r="3.5"/><circle cx="17.5" cy="14" r="3.5"/><path d="M10 13.4a2.4 2.4 0 014 0M3 13l2.2-6.5M21 13l-2.2-6.5"/>',
+    "schloss": '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 018 0V11"/>',
+    "schluessel": '<circle cx="8" cy="15.5" r="4.5"/><path d="M11.3 12.2L20 3.5M16 7.5l3 3M13.5 10l2 2"/>',
+    "uhr": '<circle cx="12" cy="13" r="8"/><path d="M12 8.5V13l3 2M9.5 2.5h5"/>',
+    "pause": '<path d="M8.5 5v14M15.5 5v14"/>',
+    "stopp": '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
+    "start": '<path d="M7 4.5l12 7.5-12 7.5z"/>',
+    "stift": '<path d="M4 20l1-4.5L16.5 4a2 2 0 013 0l.5.5a2 2 0 010 3L8.5 19z"/><path d="M14.5 6l3.5 3.5"/>',
+    "karte": '<path d="M3 6l6-2.5 6 2.5 6-2.5V18l-6 2.5L9 18l-6 2.5z"/><path d="M9 3.5V18M15 6v14.5"/>',
+    "ort": '<path d="M12 21.5s7-6.600 7-12a7 7 0 00-14 0c0 5.400 7 12 7 12z"/><circle cx="12" cy="9.5" r="2.5"/>',
+    "wiederholen": '<path d="M4 11V9.5A3.5 3.5 0 017.5 6H20"/><path d="M17 3l3 3-3 3"/><path d="M20 13v1.5a3.5 3.5 0 01-3.5 3.5H4"/><path d="M7 21l-3-3 3-3"/>',
+    "blitz": '<path d="M13 2.5L4.5 13.5H11l-1 8L18.5 10H12z"/>',
+    "schliessen": '<path d="M6 6l12 12M18 6L6 18"/>',
+    "link": '<path d="M10 14a4 4 0 005.7 0l3.3-3.3a4 4 0 00-5.7-5.7l-1.3 1.3"/><path d="M14 10a4 4 0 00-5.7 0L5 13.3A4 4 0 0010.7 19l1.3-1.3"/>',
+    "geld": '<rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.7"/><path d="M6 12h.1M18 12h.1"/>',
+    "person": '<circle cx="12" cy="8" r="4"/><path d="M4.5 21c.8-4 3.8-6 7.5-6s6.7 2 7.5 6"/>',
+    "sonne": '<circle cx="12" cy="12" r="4"/><path d="M12 2.5V5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3L7 7M17 17l1.7 1.7M5.3 18.7L7 17M17 7l1.7-1.7"/>',
+    "mond": '<path d="M20 14.5A8.5 8.5 0 119.5 4 7 7 0 0020 14.5z"/>',
+    "system": '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M9 20h6M12 16v4"/>',
+    "tauschen": '<path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4"/>',
     "abschluss": '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9"/><path d="M10 13h4"/>',
 }
 
@@ -67,3 +90,44 @@ def icon(name, color="#6b7280", size=20):
     p.end()
     pm.setDevicePixelRatio(2)
     return QIcon(pm)
+
+
+def img(name, color="#6b7280", size=15):
+    """Icon als HTML-Bild – für Texte in QLabels (statt Emojis)."""
+    from PySide6.QtCore import QBuffer, QIODevice
+    pm = icon(name, color, size).pixmap(size * 2, size * 2)
+    pm.setDevicePixelRatio(1)
+    buf = QBuffer()
+    buf.open(QIODevice.WriteOnly)
+    pm.save(buf, "PNG")
+    data = bytes(buf.data().toBase64()).decode()
+    return f"<img src='data:image/png;base64,{data}' width='{size}' height='{size}' style='vertical-align:middle'>"
+
+
+def rich(name, text, color="#6b7280", size=15):
+    """Icon + (reiner) Text als HTML."""
+    import html
+    return f"{img(name, color, size)}&nbsp; {html.escape(text)}"
+
+
+def search_icon(edit):
+    """Lupe links ins Suchfeld."""
+    from PySide6.QtWidgets import QLineEdit
+    edit.addAction(icon("suche", "#9ca3af", 16), QLineEdit.LeadingPosition)
+    edit.setProperty("suchfeld", True)
+
+
+def push(name, text="", color="#374151", size=16):
+    """Knopf mit Icon."""
+    from PySide6.QtWidgets import QPushButton
+    b = QPushButton(f" {text}" if text else "")
+    b.setIcon(icon(name, color, size))
+    return b
+
+
+def check(name, text, color="#7c3aed"):
+    """Häkchen-Feld mit Icon."""
+    from PySide6.QtWidgets import QCheckBox
+    c = QCheckBox(text)
+    c.setIcon(icon(name, color, 16))
+    return c

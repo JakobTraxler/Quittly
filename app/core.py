@@ -10,7 +10,7 @@ from pathlib import Path
 APP_NAME = "Quittly"
 APP_TITLE = "Quittly"
 OLD_APP_NAMES = ("Belegwerk", "FotoBuchhaltung")
-VERSION = "0.16.1"
+VERSION = "0.16.2"
 
 
 # ---------------------------------------------------------------- Hilfen
@@ -198,6 +198,7 @@ DEFAULT_CATEGORIES = [
 DEFAULT_SETTINGS = {
     "rechnung_vorbefuellen": "1",
     "km_satz_kunde": "0.50",
+    "svs_grenze": "6613.20",
     "miet_aufschlag": "0",
     "kleinunternehmer_text": "Der Rechnungsbetrag enthält gem. §6 Abs. 1 Z 27 UStG 1994 keine Umsatzsteuer",
     "zahlungsziel_tage": "7",
@@ -263,6 +264,8 @@ MIGRATIONS = [
     ("bookings", "leistungsdatum", "TEXT"), ("bookings", "privat", "INTEGER DEFAULT 0"),
     ("trips", "privat", "INTEGER DEFAULT 0"), ("jobs", "privat", "INTEGER DEFAULT 0"),
     ("contacts", "privat", "INTEGER DEFAULT 0"), ("documents", "bezahlt_ohne_buchung", "INTEGER DEFAULT 0"),
+    # 0.16.2
+    ("equipment", "verkauf_buchung", "INTEGER"),
 ]
 
 # Standard-Status für Aufträge – in Quittly frei anpassbar (Name, Farbe, Reihenfolge, „abgeschlossen“)
@@ -373,13 +376,13 @@ BRANCHEN = ["Fotograf", "Videograf", "DJ", "Musiker / Band", "Handwerk", "Grafik
 
 # Branchen-Theme: Symbole und eigene Felder im Auftrag (gespeichert in jobs.extra["felder"])
 BRANCHEN_THEMA = {
-    "Fotograf": {"equipment": "equipment", "auftraege": "auftraege", "emoji": "📷"},
-    "Videograf": {"equipment": "video", "auftraege": "auftraege", "emoji": "🎥"},
-    "DJ": {"equipment": "lautsprecher", "auftraege": "musik", "emoji": "🔊"},
-    "Musiker / Band": {"equipment": "musik", "auftraege": "musik", "emoji": "🎸"},
-    "Handwerk": {"equipment": "werkzeug", "auftraege": "werkzeug", "emoji": "🔧"},
-    "Grafik & Design": {"equipment": "laptop", "auftraege": "pinsel", "emoji": "🎨"},
-    "Sonstiges": {"equipment": "box", "auftraege": "auftraege", "emoji": "💼"},
+    "Fotograf": {"equipment": "equipment", "auftraege": "auftraege"},
+    "Videograf": {"equipment": "video", "auftraege": "auftraege"},
+    "DJ": {"equipment": "lautsprecher", "auftraege": "musik"},
+    "Musiker / Band": {"equipment": "musik", "auftraege": "musik"},
+    "Handwerk": {"equipment": "werkzeug", "auftraege": "werkzeug"},
+    "Grafik & Design": {"equipment": "laptop", "auftraege": "pinsel"},
+    "Sonstiges": {"equipment": "box", "auftraege": "auftraege"},
 }
 BRANCHEN_FELDER = {   # (Schlüssel, Bezeichnung, Art: text | lang | zahl)
     "Fotograf": [("bildstil", "Bildstil / Look", "text"), ("bildanzahl", "Vereinbarte Bildanzahl", "zahl"),
@@ -442,7 +445,7 @@ class Database:
         for sub in ("Belege", "Rechnungen", "Angebote"):
             (self.data_dir / sub).mkdir(exist_ok=True)
         self.path = self.data_dir / "daten.db"
-        self.include_private = False      # Privatmodus 👓: private Einträge mit anzeigen
+        self.include_private = False      # Privatmodus: private Einträge mit anzeigen
         self.open()
 
     # -- Privatmodus
@@ -569,8 +572,7 @@ class Database:
                 cur[k] = v
         self.save_contact(cur, own["id"])
         priv = f.parent
-        for key, src, name in (("app_icon", data.get("app_icon"), "app_icon.png"),
-                               ("logo_pfad", data.get("logo"), "logo.png")):
+        for key, src, name in (("logo_pfad", data.get("logo"), "logo.png"),):
             if src and (priv / src).exists() and not self.resolve(self.setting(key)):
                 shutil.copy2(priv / src, self.data_dir / name)
                 self.set_setting(key, name)
@@ -604,9 +606,9 @@ class Database:
         own = self.own_contact()
         priv = Path(__file__).parent / "assets" / "private"
         if own and own["name"] and priv.exists():
-            for src, key in (("logo.png", "logo_pfad"), ("icon.png", "app_icon")):
+            for src, key in (("logo.png", "logo_pfad"),):
                 if (priv / src).exists() and not self.setting(key):
-                    name = ("" if key == "logo_pfad" else "app_") + src
+                    name = src
                     shutil.copy2(priv / src, self.data_dir / name)
                     self.set_setting(key, name)
             if not self.setting("firmenname"):
@@ -853,7 +855,7 @@ class Database:
     # -- Kontakte löschen / zusammenführen
     CONTACT_TABLES = (("bookings", "Buchung(en)"), ("documents", "Rechnung(en)/Angebot(e)"),
                       ("jobs", "Auftrag/Aufträge"), ("trips", "Fahrt(en)"))
-    MARK_NO_CONTACT = "⚠ Kontakt fehlt"
+    MARK_NO_CONTACT = "Kontakt fehlt"
 
     def contact_usage(self, cid):
         return {t: self.one(f"SELECT COUNT(*) n FROM {t} WHERE contact_id=?", (cid,))["n"]
@@ -919,6 +921,7 @@ class Database:
         return out
 
     def delete_booking(self, bid):
+        self.run("UPDATE equipment SET verkauf_buchung=NULL WHERE verkauf_buchung=?", (bid,))
         docs = [r["document_id"] for r in self.q("SELECT document_id FROM payments WHERE booking_id=?", (bid,))]
         self.run("DELETE FROM equipment WHERE booking_id=?", (bid,))
         self.run("DELETE FROM attachments WHERE booking_id=?", (bid,))
@@ -1076,7 +1079,8 @@ class Database:
             add(int(t["datum"][:4]), int(t["datum"][5:7]) - 1, "A", km_key, self.trip_amount(t))
         offen = 0.0
         for d in self.q("SELECT id FROM documents WHERE typ='Rechnung' AND status IN ('Offen','Überfällig')"):
-            offen += self.document_total(d["id"])
+            rest = max(self.doc_open_amount(d["id"]), 0.0)          # Teilzahlungen sind schon abgezogen
+            offen += rest if self.document_total(d["id"]) >= 0 else -rest
         n = len([r for r in rows if not year or self.tax_year(r) == int(year)])
         offen_kat = len([r for r in rows if (not year or self.tax_year(r) == int(year))
                          and (r["kat_name"] or "Nicht zugeordnet") == "Nicht zugeordnet"])
@@ -1521,6 +1525,34 @@ class Database:
             if sc > score:
                 best, score = c, sc
         return best if score >= 0.86 else None
+
+    # -- Kundenakte
+    def contact_bookings(self, cid, art=None):
+        """Buchungen eines Kontakts – direkt oder über eine verknüpfte Rechnung (ohne Privat-Kategorien)."""
+        return self.q("SELECT b.*, c.name AS kat_name FROM bookings b LEFT JOIN categories c ON c.id=b.kategorie_id "
+                      "LEFT JOIN documents d ON d.id=b.invoice_id "
+                      "WHERE COALESCE(NULLIF(b.contact_id,0), d.contact_id)=? AND COALESCE(c.name,'') NOT LIKE 'Privat%'"
+                      + (" AND b.art=?" if art else "") + self._priv("b.") + " ORDER BY b.datum DESC, b.id DESC",
+                      (cid, art) if art else (cid,))
+
+    def contact_overview(self, cid, year):
+        """Zahlen für die Kundenakte. Storno-Buchungen mindern die Gegenseite."""
+        r = {"ein": 0.0, "aus": 0.0, "ein_jahr": 0.0, "aus_jahr": 0.0, "offen": 0.0}
+        for b in self.contact_bookings(cid):
+            storno = (b["kat_name"] or "").startswith("Storno")
+            key = ("aus" if b["art"] == "E" else "ein") if storno else ("ein" if b["art"] == "E" else "aus")
+            v = -b["betrag"] if storno else b["betrag"]
+            r[key] += v
+            if self.tax_year(b) == int(year):
+                r[key + "_jahr"] += v
+        docs = self.q("SELECT * FROM documents WHERE contact_id=? ORDER BY COALESCE(datum,'9999') DESC, id DESC", (cid,))
+        for d in docs:
+            if d["typ"] == "Rechnung" and self.effective_status(d) in ("Offen", "Überfällig") \
+                    and self.document_total(d["id"]) > 0:
+                r["offen"] += max(self.doc_open_amount(d["id"]), 0.0)
+        r["docs"] = docs
+        r["jobs"] = [j for j in self.jobs() if j["contact_id"] == cid]
+        return r
 
     def top_customers(self, year=None, n=5):
         """Einnahmen pro Kunde (Bankeingänge; Kunde aus der Buchung oder der verknüpften Rechnung)."""

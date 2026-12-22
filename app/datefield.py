@@ -2,7 +2,7 @@
 
 Frei tippen: 3.5. · 03.05.2025 · 3.5.25 · 030525 · 03052025 · 2025-05-03 · 3/5
 Kürzel: h = heute, g = gestern, m = morgen; Pfeil ↑/↓ = ±1 Tag, Bild ↑/↓ = ±1 Monat, +/− = ±1 Tag
-📅 öffnet den Kalender – ein Klick auf einen Tag übernimmt ihn sofort. Ungültiges wird rot markiert statt verworfen.
+Der Knopf öffnet den Kalender – ein Klick auf einen Tag übernimmt ihn sofort. Ungültiges wird rot markiert statt verworfen.
 API wie QDateEdit: date(), setDate(), dateChanged, setEnabled(), setReadOnly(), setDisplayFormat()/setCalendarPopup()
 (ohne Wirkung), setMinimumDate()/setMaximumDate()."""
 import re
@@ -10,6 +10,8 @@ import re
 from PySide6.QtCore import QDate, QPoint, Qt, Signal
 from PySide6.QtWidgets import (QCalendarWidget, QFrame, QHBoxLayout, QLineEdit, QToolButton, QVBoxLayout, QWidget,
                                QPushButton)
+
+from .icons import icon
 
 FMT = "dd.MM.yyyy"
 
@@ -104,7 +106,7 @@ class DateField(QWidget):
         self.edit.installEventFilter(self)
         h.addWidget(self.edit)
         self.btn = QToolButton()
-        self.btn.setText("📅")
+        self.btn.setIcon(icon("kalender", "#6b7280", 16))
         self.btn.setToolTip("Kalender")
         self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.clicked.connect(self.open_calendar)

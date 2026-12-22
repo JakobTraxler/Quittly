@@ -3,6 +3,32 @@ Neue Version: oben einen Eintrag ergänzen und core.VERSION anpassen."""
 import html
 
 VERSIONEN = [
+    ("0.16.2", "Dezember 2026", "Neues Gesicht, Kundenakte, Auftragskalender und Nachkalkulation", {
+        "Aussehen & Bedienung": [
+            'Neues Programm-Icon: der Adler – Icon und Schriftzug „Quittly“ nehmen im Programm die Farbe deines Farbschemas an',
+            'Alle Emojis durch einheitliche Linien-Icons ersetzt (Knöpfe, Menüs, Listen, Hinweise)',
+            'Ein Fenster für „Exportieren & Abschluss“: Einnahmen-Ausgaben-Rechnung, E1a, Paket für die Steuerberatung, nur Belege oder Jahresabschluss – jeweils mit frei wählbarem Zeitraum',
+        ],
+        "Neu": [
+            'Kundenakte: Ein Kontakt öffnet jetzt mit der Übersicht – Umsatz gesamt und im Jahr, offener Betrag, Aufträge, Angebote & Rechnungen (Lieferanten: Ausgaben). Der Reiter „Stammdaten“ enthält das bisherige Formular',
+            'Aufträge mit Kalenderansicht: Termine in der Farbe des Status, Liefertermine gestrichelt; Doppelklick öffnet den Auftrag bzw. legt am freien Tag einen neuen an',
+            'Nachkalkulation: eine Kalkulation mit einem Auftrag vergleichen – geplante gegen tatsächliche Stunden, Kilometer, Ausgaben, Preis und Stundenlohn',
+            'Übersicht: SVS-Grenze (Versicherungsgrenze für Neue Selbständige ohne Gewerbeschein) neben der Kleinunternehmer-Grenze; der Betrag ist unter Einstellungen → Buchhaltung einstellbar, ausblenden über „Anpassen“',
+            'Verkauftes Equipment: Knopf „Einnahme anlegen …“ bucht den Verkaufspreis (KZ 9060)',
+        ],
+        "Buchungen & Export": [
+            'Doppelte Buchungen: Steht ein Abo (oder ein Equipment-Verkauf) schon in Quittly und kommt dieselbe Zahlung über den Bankimport, schlägt Quittly vor, beide zusammenzuführen – Kategorie, Belege und Auftrag bleiben erhalten',
+            'Paket für die Steuerberatung und Excel-Export enthalten jetzt auch Equipment (mit Abschreibung) und Fahrtenbuch',
+            'km-Satz für Kunden nur noch an einer Stelle: Kalkulation & Produkte → Grunddaten',
+            'Alle E-Mails (Rechnungen, Kontakte, Galerie, Fragebogen, Auftragsmappe) öffnen sich auf demselben Weg im Mailprogramm; an Kontakte gleich mit Anrede und Name',
+        ],
+        "Fehler behoben": [
+            'Offene Rechnungen in der Übersicht: Teilzahlungen werden abgezogen',
+            'Beschädigte Sicherungen werden vor dem Wiederherstellen erkannt und nicht mehr eingespielt',
+            'Hinweis zur 55.000-€-Grenze berücksichtigt die 10-%-Toleranz im laufenden Jahr',
+            'Der Jahresabschluss prüft auch im Privatmodus nur betriebliche Buchungen',
+        ],
+    }),
     ("0.16.1", "Dezember 2026", "Aufgeräumt: klarer Aufbau, neue Kalkulation, Fehler behoben", {
         "Aussehen & Bedienung": [
             'Menü nach Arbeitsablauf: Arbeit (Übersicht, Aufträge, Angebote & Rechnungen, Kontakte), Geld (Buchungen, Fahrtenbuch, Equipment), Preise (Kalkulation & Produkte), Ablage (Dokumente)',
@@ -15,7 +41,7 @@ VERSIONEN = [
             'Rechtsklick: Öffnen, PDF, E-Mail, Angebot → Rechnung, als bezahlt markieren, Mahnung, Korrigieren, Duplizieren, als wiederkehrende Rechnung einrichten, Status setzen, Löschen',
         ],
         "Buchungen & Bank": [
-            '„Zahlungen abgleichen“ und „Wiederkehrend“ sind jetzt im Rechtsklick; passende Rechnungen stehen als 💡-Vorschlag direkt in der Zeile',
+            '„Zahlungen abgleichen“ und „Wiederkehrend“ sind jetzt im Rechtsklick; passende Rechnungen stehen als Vorschlag direkt in der Zeile',
             'Rechtsklick: Kategorie setzen, privat/betrieblich, Regel erstellen, Belege, Auftrag/Kontakt öffnen – auch für mehrere Buchungen',
         ],
         "Neu: Kalkulation & Produkte": [
@@ -53,7 +79,7 @@ VERSIONEN = [
             '„Noch offen“ im Auftrag stimmt jetzt (ohne Entwürfe, mit Teilzahlungen)',
             'Status-Vorschläge mit einem Klick (z. B. „Angebot angenommen – Auftrag auf Gebucht setzen?“) – nie automatisch',
             'Neuer Reiter „Kalkulation“: Zeit, Material, Fahrt, Miete und interne Posten; Übernahme ins Angebot/in die Rechnung als Pauschale, vereinfacht oder detailliert – interne Posten sieht der Kunde nie',
-            'Neuer Reiter „⏱ Zeiten“: Timer mit Start/Pause/Stopp, läuft weiter wenn das Fenster zu ist (unten rechts), Zeiten nachtragen und bearbeiten, offene Stunden auf die Rechnung, Vergleich mit der Kalkulation und tatsächlicher Stundenlohn',
+            'Neuer Reiter „Zeiten“: Timer mit Start/Pause/Stopp, läuft weiter wenn das Fenster zu ist (unten rechts), Zeiten nachtragen und bearbeiten, offene Stunden auf die Rechnung, Vergleich mit der Kalkulation und tatsächlicher Stundenlohn',
             'Warnung, wenn am selben Tag schon ein Auftrag ist; Ort-Vorschläge aus früheren Aufträgen; Ansprechpartner vom Kunden mit einem Klick',
             'Eigene Felder je Branche (z. B. DJ: Gästeanzahl, Moderation; Handwerk: Baustelle, Material) – auch in der Auftragsmappe',
         ],
@@ -79,7 +105,7 @@ VERSIONEN = [
             'Doppelklick auf Verknüpftes öffnet es direkt (Kunde, Auftrag, Rechnung in Buchungen, Rechnungen, Fahrten und Aufträgen)',
             'Drag & Drop: Buchungen, Fahrten und Rechnungen auf einen Auftrag ziehen (beim Ziehen über das Menü links springt Quittly hin), Dateien auf einen Auftrag = in dessen Ordner, Belege aufs Equipment, Kontoauszug ins Fenster = Import',
         ],
-        "Neu: Privatmodus 👓": [
+        "Neu: Privatmodus ": [
             'Klick aufs Logo (oder Strg+Umschalt+P): private Einnahmen/Ausgaben, Fahrten und Aufträge werden mitgezeigt – alle Summen inkl. Kleinunternehmer-Grenze sind dann Privat + Unternehmen',
             'Private Einträge kommen nie in Gewinn-/Verlustrechnung, E1a oder andere Steuer-Exporte; Rechnungen und Bankimport sind immer Unternehmen',
         ],
@@ -92,7 +118,7 @@ VERSIONEN = [
         ],
         "Neu: Mail & Passwörter": [
             'Mail-Seitenleiste (Knopf „Mail“ oder Strg+M): Webmail (Outlook, GMX, web.de, deine Domain …) rechts neben Quittly, mehrere Postfächer, angemeldet bleiben; Anhänge landen in einer Liste und lassen sich auf Buchungen/Aufträge ziehen (Gmail blockiert meist)',
-            'Passwort-Tresor (Einstellungen → 🔑 Passwörter): verschlüsselt mit Master-Passwort, sperrt sich selbst, kopierte Passwörter werden nach 30 Sekunden gelöscht',
+            'Passwort-Tresor (Einstellungen → Passwörter): verschlüsselt mit Master-Passwort, sperrt sich selbst, kopierte Passwörter werden nach 30 Sekunden gelöscht',
         ],
         "Aussehen & Bedienung": [
             'Branchen-Theme: mehr Branchen (Musiker/Band, Handwerk, Grafik & Design), Symbole im Menü passend zur Branche, Felder anderer Branchen zuschaltbar',
@@ -107,7 +133,7 @@ VERSIONEN = [
         'Neue Versionen werden automatisch auf GitHub gebaut (Windows-Installer, Mac für Apple-Chip und Intel) – kein eigenes Bauen mehr nötig',
     ]),
     ("0.15.1", "Dezember 2026", "Sammelzahlungen, Tastenkürzel und mehr Tempo", [
-        'Eine Zahlung für mehrere Rechnungen: Buchungen → Mehr ▾ → „🧾 Rechnungen zuordnen …“ – Betrag verteilen, auch Teilzahlungen; die Buchung bleibt eine Buchung wie am Kontoauszug',
+        'Eine Zahlung für mehrere Rechnungen: Buchungen → Mehr ▾ → „Rechnungen zuordnen …“ – Betrag verteilen, auch Teilzahlungen; die Buchung bleibt eine Buchung wie am Kontoauszug',
         'Rechnung auf „Bezahlt“: neuer Knopf „Sammelzahlung / Teilzahlung …“; Rechnungsliste zeigt „teilw. – offen …“, Mahnungen ziehen Bezahltes ab',
         'Bankimport/Abgleich erkennt Sammelzahlungen (mehrere Rechnungsnummern im Verwendungszweck oder passende Summe beim selben Kunden)',
         'Kontakt löschen, der noch verwendet wird: auf anderen Kontakt übertragen (Duplikate zusammenführen, fehlende Angaben übernehmen) oder ohne Kontakt lassen (Buchungen werden markiert, Hinweis in der Übersicht)',
@@ -117,12 +143,12 @@ VERSIONEN = [
         'Schneller: Buchungsliste baut sich bei vielen Buchungen ein Vielfaches schneller auf (Kategorie-Auswahl erst beim Anklicken), Programmstart 1–2 s schneller (Karte lädt erst bei Bedarf), Zahlungsvorschläge werden zwischengespeichert, Datenbank-Indizes',
     ]),
     ("0.15", "Dezember 2026", "Karten, Location-Fotos und Feinschliff", [
-        '🗺 Karte beim Kunden: Knopf neben der Adresse – Pin auf der Karte, Entfernung und Fahrzeit von deiner Startadresse, „+ Fahrt anlegen“ und „In Google Maps öffnen“',
-        '🗺 Karte im Auftrag neben „Ort“ (ohne Ort: Kundenadresse); „+ Fahrt anlegen“ verknüpft die Fahrt gleich mit dem Auftrag',
+        'Karte beim Kunden: Knopf neben der Adresse – Pin auf der Karte, Entfernung und Fahrzeit von deiner Startadresse, „+ Fahrt anlegen“ und „In Google Maps öffnen“',
+        'Karte im Auftrag neben „Ort“ (ohne Ort: Kundenadresse); „+ Fahrt anlegen“ verknüpft die Fahrt gleich mit dem Auftrag',
         'Karten laden nur auf Knopfdruck und haben jetzt abgerundete Ecken',
         'Auftrag: Häkchen „= Kundenadresse“ beim Ort – übernimmt die Adresse des Kunden automatisch',
         'Location & Technik: Fotos der Location (hineinziehen, Doppelklick öffnet groß), optional in der Auftragsmappe',
-        'Galerie-Link mit Passwort (sichtbar), „Kopieren“ und „✉ An Kunden …“ mit fertigem E-Mail-Text',
+        'Galerie-Link mit Passwort (sichtbar), „Kopieren“ und „An Kunden …“ mit fertigem E-Mail-Text',
         'Umbenennen: im Reiter „Verknüpft“ (Rechtsklick oder F2) – Ordner, Dateien, Rechnungs-Betreff, Buchung, Fahrt – und Aufträge per Rechtsklick in der Liste',
         'Gespeicherter Auftrag nicht in der Liste (z. B. Status „Fertig“ unter „Aktive Aufträge“)? Quittly sagt jetzt warum und springt auf Wunsch hin',
         'Sortieren nach Zahlen und Beträgen in allen Tabellen richtig (11 vor 100, 1.234,56 € nach Wert, Datum chronologisch)',
@@ -134,7 +160,7 @@ VERSIONEN = [
         'Aufträge: ein gemeinsamer Reiter „Verknüpft“ – Ordner, Angebote & Rechnungen, Einnahmen & Ausgaben und Fahrten in einem Baum, rechts mit Vorschau',
         'Vorschau von Rechnungen und Angeboten (auch Entwürfe) und von Belegen direkt im Auftrag',
         'Auswertung jetzt kompakt neben den Notizen (eigener Reiter entfällt)',
-        '📄 Auftragsmappe: alle Infos zum Auftrag als ein PDF – Bereiche per Häkchen wählbar (wird gemerkt), danach öffnen, per E-Mail senden oder teilen (WhatsApp, Smartphone-Link …)',
+        'Auftragsmappe: alle Infos zum Auftrag als ein PDF – Bereiche per Häkchen wählbar (wird gemerkt), danach öffnen, per E-Mail senden oder teilen (WhatsApp, Smartphone-Link …)',
         'Rechnungen aus Aufträgen werden vorbefüllt: offene Fahrten, Mietmaterial (mit Aufschlag) und Verlängerung – abschaltbar unter Einstellungen → Rechnungen & Texte',
         'Rechnung: „+ Aus Fahrtenbuch“ übernimmt Fahrten als Position (km-Satz für Kunden einstellbar); Fahrten werden als „verrechnet“ markiert',
         'Optik: Beschriftungen stoßen nicht mehr an Eingabefelder; breitere Spalten bei Kategorien und Regeln',

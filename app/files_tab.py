@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHB
                                QVBoxLayout, QWidget)
 
 from . import dialogs as D
+from .icons import icon, search_icon
 from .tabs import Filling, add_row, button, cell, header, hint, make_table
 from .imaging import load_pdf_copy
 
@@ -69,12 +70,13 @@ class FilesTab(QWidget):
                                   ("Unterordner", lambda: self.new_folder(top=False))]))
         bar.addStretch()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("🔍  In allen Ordnern suchen …")
+        self.search.setPlaceholderText("In allen Ordnern suchen …")
+        search_icon(self.search)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.fill_files)
         self.search.setMaximumWidth(280)
         bar.addWidget(self.search)
-        bar.addWidget(button("📁 Im Explorer öffnen", self.open_explorer, "ghost"))
+        bar.addWidget(button("ordner|Im Explorer öffnen", self.open_explorer, "ghost"))
         lay.addLayout(bar)
 
         split = QSplitter(Qt.Horizontal)
@@ -163,7 +165,6 @@ class FilesTab(QWidget):
 
     # ------------------------------------------------------------ Anzeige
     def refresh(self):
-        from .icons import icon
         cur = str(self.current_dir()) if self.tree.currentItem() else str(self.root)
         self.tree.blockSignals(True)
         self.tree.clear()
@@ -278,7 +279,7 @@ class FilesTab(QWidget):
                     if ln:
                         typ = ln[2]
                     elif TRASH not in f.parts:
-                        typ, color = "⚠ ohne Buchung", "#b45309"
+                        typ, color = "ohne Buchung", "#b45309"
                         n_orphan += 1
                 add_row(t, [cell(name, data=str(f), bold=True), cell(typ, color=color),
                             cell(human_size(st.st_size), True, sort=st.st_size),
@@ -333,7 +334,7 @@ class FilesTab(QWidget):
                 self.btn_goto.setText(f"{d['typ']} öffnen")
                 self.btn_goto.setVisible(True)
             else:
-                self.info.setText("⚠ Diese Datei gehört zu keiner Buchung bzw. Rechnung (z. B. weil die Buchung "
+                self.info.setText("Diese Datei gehört zu keiner Buchung bzw. Rechnung (z. B. weil die Buchung "
                                   "gelöscht wurde). Du kannst sie bei einer Buchung über „Bearbeiten / Beleg anhängen“ "
                                   "wieder zuordnen.")
                 self.btn_goto.setVisible(False)
@@ -577,7 +578,7 @@ class FilesTab(QWidget):
             m.addAction(f"Löschen ({n})" if n > 1 else "Löschen", self.delete)
             m.addSeparator()
         m.addAction("Dateien hochladen …", self.upload)
-        m.addAction("📁 Im Explorer öffnen", self.open_explorer)
+        m.addAction(icon("ordner", "#6b7280", 16), "Im Explorer öffnen", self.open_explorer)
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     def _folder_menu(self, pos):
@@ -593,7 +594,7 @@ class FilesTab(QWidget):
             m.addAction("Umbenennen …", self.rename)
             m.addAction("Löschen …", self.delete)
         m.addSeparator()
-        m.addAction("📁 Im Explorer öffnen", self.open_explorer)
+        m.addAction(icon("ordner", "#6b7280", 16), "Im Explorer öffnen", self.open_explorer)
         m.exec(self.tree.viewport().mapToGlobal(pos))
 
     def open_explorer(self):

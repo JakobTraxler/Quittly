@@ -1,4 +1,4 @@
-"""Kleiner Passwort-Tresor (Einstellungen → 🔑 Passwörter): Name, Link, Benutzer, Passwort, Notiz.
+"""Kleiner Passwort-Tresor (Einstellungen → Passwörter): Name, Link, Benutzer, Passwort, Notiz.
 Verschlüsselt mit einem Master-Passwort (scrypt + Fernet/AES). Ohne Master-Passwort ist der Inhalt – auch in
 Sicherungen und im OneDrive – nicht lesbar. Vergessenes Master-Passwort = Einträge verloren."""
 import base64
@@ -12,6 +12,8 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QHeaderView,
                                QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QStackedWidget,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+
+from .icons import push, search_icon
 
 AUTO_LOCK_MIN = 5
 CLIPBOARD_SEC = 30
@@ -95,7 +97,7 @@ class EntryDialog(QDialog):
         self.pw.setEchoMode(QLineEdit.Password)
         pr = QHBoxLayout()
         pr.addWidget(self.pw, 1)
-        show = QPushButton("👁")
+        show = push("anzeigen")
         show.setCheckable(True)
         show.setFixedWidth(36)
         show.toggled.connect(lambda on: self.pw.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
@@ -142,10 +144,10 @@ class VaultPage(QWidget):
         # 1) einrichten
         setup = QWidget()
         sl = QFormLayout(setup)
-        sl.addRow(QLabel("<h3>🔑 Passwort-Tresor einrichten</h3>Für deine Geschäfts-Zugänge (Instagram, E-Mail, "
+        sl.addRow(QLabel("<h3>Passwort-Tresor einrichten</h3>Für deine Geschäfts-Zugänge (Instagram, E-Mail, "
                          "Galerie, Shop …). Alles wird mit einem <b>Master-Passwort</b> verschlüsselt – auch in "
                          "Sicherungen und im OneDrive ist es ohne dieses Passwort nicht lesbar."))
-        warn = QLabel("⚠ <b>Wichtig:</b> Vergisst du das Master-Passwort, sind die Einträge weg – niemand kann sie "
+        warn = QLabel("<b>Wichtig:</b> Vergisst du das Master-Passwort, sind die Einträge weg – niemand kann sie "
                       "wiederherstellen. Für sehr viele Passwörter ist ein eigener Passwort-Manager (z. B. Bitwarden) "
                       "die bessere Wahl.")
         warn.setWordWrap(True)
@@ -168,7 +170,7 @@ class VaultPage(QWidget):
         locked = QWidget()
         ll = QVBoxLayout(locked)
         ll.addStretch()
-        t = QLabel("<h3>🔒 Tresor gesperrt</h3>Master-Passwort eingeben:")
+        t = QLabel("<h3>Tresor gesperrt</h3>Master-Passwort eingeben:")
         t.setAlignment(Qt.AlignCenter)
         ll.addWidget(t)
         row = QHBoxLayout()
@@ -196,7 +198,7 @@ class VaultPage(QWidget):
         ol = QVBoxLayout(opened)
         bar = QHBoxLayout()
         for text, fn, kind in (("+ Neu", self.add, "primary"), ("Bearbeiten", self.edit, ""),
-                               ("Löschen", self.delete, "danger"), ("🔗 Link öffnen", self.open_link, ""),
+                               ("Löschen", self.delete, "danger"), ("Link öffnen", self.open_link, ""),
                                ("Benutzer kopieren", lambda: self.copy("user"), ""),
                                ("Passwort kopieren", lambda: self.copy("pw"), "")):
             b = QPushButton(text)
@@ -206,7 +208,8 @@ class VaultPage(QWidget):
             bar.addWidget(b)
         bar.addStretch()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("🔍  Suchen …")
+        self.search.setPlaceholderText("Suchen …")
+        search_icon(self.search)
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(220)
         self.search.textChanged.connect(self.fill)
@@ -214,7 +217,7 @@ class VaultPage(QWidget):
         cpw = QPushButton("Master-Passwort ändern …")
         cpw.clicked.connect(self.change_master)
         bar.addWidget(cpw)
-        lk = QPushButton("🔒 Sperren")
+        lk = push("schloss", "Sperren")
         lk.clicked.connect(self.lock)
         bar.addWidget(lk)
         ol.addLayout(bar)

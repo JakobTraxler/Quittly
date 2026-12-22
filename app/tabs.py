@@ -13,7 +13,9 @@ from PySide6.QtWidgets import (QApplication, QHeaderView, QStyledItemDelegate, Q
                                QInputDialog, QTreeWidget, QTreeWidgetItem)
 
 from . import dialogs as D
-from .icons import icon
+from .abgleich import ART_DOPPELT
+from .icons import icon, img, rich, search_icon
+from . import docops
 from . import theme as T
 from .core import ANGEBOT_STATUS, RECHNUNG_STATUS, STATUS_FARBEN, eur, heute_iso, iso_to_de
 
@@ -25,8 +27,12 @@ from .tablekit import SORT, SortItem  # noqa: E402,F401
 
 
 # ====================================================================== Helfer
-def cell(text, right=False, data=None, sort=None, color=None, bold=False):
+def cell(text, right=False, data=None, sort=None, color=None, bold=False, ic=None):
+    """Tabellenzelle; ic = Icon-Name oder (Name, Farbe)."""
     it = SortItem("" if text is None else str(text))
+    if ic:
+        n, col = ic if isinstance(ic, tuple) else (ic, color or "#6b7280")
+        it.setIcon(icon(n, col, 16))
     if right:
         it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
     if data is not None:
@@ -231,7 +237,11 @@ def selected_id(table):
 
 
 def button(text, fn, kind=""):
-    b = QPushButton(text)
+    """Knopf. „icon-name|Text“ zeigt links ein Icon."""
+    ic, _, rest = text.partition("|")
+    b = QPushButton(f" {rest}" if rest else text)
+    if rest:
+        b.setIcon(icon(ic, "#ffffff" if kind == "primary" else "#374151", 16))
     b.clicked.connect(fn)
     if kind:
         b.setObjectName(kind)
@@ -574,7 +584,7 @@ class TodoCard(QFrame):
                 w.setParent(None)
                 w.deleteLater()
         if not items:
-            ok = QLabel("<span style='color:#16a34a; font-weight:600'>✓ Alles erledigt</span> "
+            ok = QLabel(img("haken", "#16a34a") + "&nbsp;<span style='color:#16a34a; font-weight:600'>Alles erledigt</span> "
                         "<span style='color:#9ca3af'>– keine offenen Punkte</span>")
             self.box.addWidget(ok)
             return
@@ -591,8 +601,10 @@ class TodoCard(QFrame):
 
 
 class LimitCard(QFrame):
-    """Fortschritt Richtung Kleinunternehmer-Umsatzgrenze."""
+    """Fortschritt Richtung Kleinunternehmer-Umsatzgrenze (55.000 €, 10 % Toleranz im laufenden Jahr)."""
+    TITEL = "KLEINUNTERNEHMER-GRENZE"
     GRENZE = 55000.0
+    TOLERANZ = 60500.0
 
     def __init__(self):
         super().__init__()
@@ -600,7 +612,7 @@ class LimitCard(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 12, 16, 12)
         lay.setSpacing(6)
-        t = QLabel("KLEINUNTERNEHMER-GRENZE")
+        t = QLabel(self.TITEL)
         t.setObjectName("cardTitle")
         lay.addWidget(t)
         self.val = QLabel()
@@ -613,16 +625,36 @@ class LimitCard(QFrame):
         lay.addWidget(self.sub)
         lay.addStretch()
 
-    def set_value(self, umsatz):
-        pct = max(0.0, umsatz / self.GRENZE)
+    def _show(self, wert, grenze):
+        pct = max(0.0, wert / grenze)
         col = "#16a34a" if pct < 0.75 else ("#d97706" if pct < 0.95 else "#dc2626")
-        p = min(pct, 1.0)
-        self.bar.setStyleSheet(_bar_css(col, max(p, 0.005), 5))
-        self.val.setText(f"{pct * 100:.1f} %  <span style='font-size:12px; font-weight:400; color:#6b7280'>"
-                         f"{eur(umsatz)} von {eur(self.GRENZE)}</span>")
-        rest = self.GRENZE - umsatz
-        self.sub.setText(f"Noch {eur(rest)} Umsatz bis zur Grenze (brutto, pro Jahr)." if rest > 0 else
-                         "Grenze überschritten – ab jetzt ist Umsatzsteuer zu verrechnen. Bitte Steuerberatung fragen.")
+        self.bar.setStyleSheet(_bar_css(col, max(min(pct, 1.0), 0.005), 5))
+        self.val.setText(f"{pct * 100:.1f} %".replace(".", ",") + f"  <span style='font-size:12px; font-weight:400; "
+                         f"color:#6b7280'>{eur(wert)} von {eur(grenze)}</span>")
+
+    def set_value(self, umsatz):
+        self._show(umsatz, self.GRENZE)
+        if umsatz <= self.GRENZE:
+            self.sub.setText(f"Noch {eur(self.GRENZE - umsatz)} Umsatz bis zur Grenze (brutto, pro Jahr).")
+        elif umsatz <= self.TOLERANZ:
+            self.sub.setText(f"Grenze überschritten, aber noch in der 10-%-Toleranz (bis {eur(self.TOLERANZ)}): In diesem "
+                             "Jahr bleibst du umsatzsteuerfrei, ab dem nächsten Jahr fällt Umsatzsteuer an. Bitte "
+                             "Steuerberatung fragen.")
+        else:
+            self.sub.setText(f"Auch die 10-%-Toleranz ({eur(self.TOLERANZ)}) ist überschritten – ab dem Umsatz, der darüber "
+                             "geht, ist Umsatzsteuer zu verrechnen. Bitte Steuerberatung fragen.")
+
+
+class SvsCard(LimitCard):
+    """Fortschritt Richtung Versicherungsgrenze der SVS (Gewinn, Neue Selbständige ohne Gewerbeschein)."""
+    TITEL = "SVS-GRENZE (OHNE GEWERBESCHEIN)"
+
+    def set_value(self, gewinn, grenze, year):
+        self._show(max(gewinn, 0.0), grenze)
+        if gewinn <= grenze:
+            self.sub.setText(f"Noch {eur(grenze - max(gewinn, 0.0))} Gewinn bis zur Versicherungsgrenze {year}.")
+        else:
+            self.sub.setText("Grenze überschritten – das musst du der SVS melden. Bitte dort nachfragen, was für dich gilt.")
 
 
 class NextJobsCard(QFrame):
@@ -674,7 +706,7 @@ class NextJobsCard(QFrame):
 
 OV_OPTIONEN = [("vergleich", "Vergleich mit dem Vorjahr"), ("auftraege", "Nächste Aufträge"),
                ("todo", "Was ist noch zu tun?"),
-               ("grenze", "Kleinunternehmer-Grenze"), ("linie", "Gewinn-Linie im Diagramm"),
+               ("grenze", "Kleinunternehmer-Grenze"), ("svs", "SVS-Grenze (Sozialversicherung)"), ("linie", "Gewinn-Linie im Diagramm"),
                ("kunden", "Top-Kunden"), ("ausgaben", "Größte Ausgaben"), ("kennzahlen", "Summen pro Kennzahl (E1a)")]
 
 
@@ -740,7 +772,12 @@ class OverviewTab(QWidget):
         self.limit = LimitCard()
         mid.addWidget(self.next_jobs, 2)
         mid.addWidget(self.todo, 2)
-        mid.addWidget(self.limit, 1)
+        self.svs = SvsCard()
+        lims = QVBoxLayout()
+        lims.setSpacing(12)
+        lims.addWidget(self.limit)
+        lims.addWidget(self.svs)
+        mid.addLayout(lims, 1)
         lay.addLayout(mid)
         chart_box = QFrame()
         chart_box.setObjectName("card")
@@ -824,7 +861,9 @@ class OverviewTab(QWidget):
         if self.opt("todo"):
             t = db.todo_counts(year)
             from . import abgleich
-            n_props = len([p for p in abgleich.proposals(db) if p["art"] in ("Zahlung zuordnen", "Sammelzahlung zuordnen")])
+            alle = abgleich.proposals(db)
+            n_props = len([p for p in alle if p["art"] in abgleich.ART_ZAHLUNG])
+            n_dopp = len([p for p in alle if p["art"] == abgleich.ART_DOPPELT])
             items = []
             if t["unzugeordnet"]:
                 items.append((t["unzugeordnet"], "Buchung(en) ohne Kategorie – zuordnen", ("buchungen", "offen"), "#d97706"))
@@ -835,6 +874,9 @@ class OverviewTab(QWidget):
             if n_props:
                 items.append((n_props, "Zahlung(en) können Rechnungen zugeordnet werden – abgleichen", "rechnung",
                               "#2563eb"))
+            if n_dopp:
+                items.append((n_dopp, "Buchung(en) vermutlich doppelt (Abo + Bankumsatz) – zusammenführen",
+                              ("buchungen", None), "#d97706"))
             n_nok = db.bookings_missing_contact()
             if n_nok:
                 items.append((n_nok, "Buchung(en) ohne Kontakt (Kontakt gelöscht) – neu zuordnen",
@@ -849,6 +891,11 @@ class OverviewTab(QWidget):
         self.limit.setVisible(self.opt("grenze") and bool(year))
         if year:
             self.limit.set_value(max(s["einnahmen"], 0))
+        grenze = float(db.setting("svs_grenze", "6613.20") or 0)
+        self.svs.setVisible(self.opt("svs") and bool(year) and grenze > 0)
+        if year and grenze > 0:
+            with db.only_business():
+                self.svs.set_value(db.summary(year)["gewinn"], grenze, year)
 
         # Diagramm
         if year:
@@ -971,7 +1018,8 @@ class BuchungenTab(QWidget):
             self.chips[key] = c
         bar.addStretch()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("🔍  Suchen …")
+        self.search.setPlaceholderText("Suchen …")
+        search_icon(self.search)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.refresh)
         self.search.setMinimumWidth(240)
@@ -1114,7 +1162,7 @@ class BuchungenTab(QWidget):
         betrag = b["betrag"] if e else -b["betrag"]
         tip = f"Privatanteil {int(b['privatanteil'])} %" if b["privatanteil"] else ""
         items = [cell(iso_to_de(b["datum"]), data=b["id"], sort=(b["datum"], b["id"])),
-                 cell("💶 Bar" if b["zahlungsart"] == "Bar" else "Bank",
+                 cell("Bar" if b["zahlungsart"] == "Bar" else "Bank", ic="geld" if b["zahlungsart"] == "Bar" else "bank",
                       color="#92400e" if b["zahlungsart"] == "Bar" else MUTED),
                  cell(b["beschreibung"], bold=True), cell(names.get(b["contact_id"], ""), data=b["contact_id"]),
                  cat_cell(b),
@@ -1130,16 +1178,18 @@ class BuchungenTab(QWidget):
             items[5].setToolTip(tip)
         hint_ = self._hints.get(b["id"])
         if hint_ and not items[8].text():
-            items[8].setText(f"💡 {hint_['nummern']}?")
-            items[8].setForeground(QColor(T.d("#2563eb")))
-            items[8].setToolTip("Passt vermutlich zu dieser Zahlung – Rechtsklick → „Vorschlag übernehmen“")
+            dopp = hint_["art"] == ART_DOPPELT
+            items[8].setText("doppelt?" if dopp else f"{hint_['nummern']}?")
+            items[8].setIcon(icon("tauschen" if dopp else "idee", "#d97706" if dopp else "#2563eb", 16))
+            items[8].setForeground(QColor(T.d("#d97706" if dopp else "#2563eb")))
+            items[8].setToolTip(hint_["text"] + "\nRechtsklick → „Vorschlag übernehmen“")
         if b["steuerjahr"] and int(b["steuerjahr"]) != int(b["datum"][:4]):
             items[0].setText(items[0].text() + f"  → {b['steuerjahr']}")
             items[0].setToolTip(f"Steuerlich im Jahr {b['steuerjahr']} (abweichend vom Zahlungsdatum)")
         elif b["leistungsdatum"]:
             items[0].setToolTip(f"Leistungsdatum: {iso_to_de(b['leistungsdatum'])}")
         if b["privat"]:
-            items[2].setText("👓 " + items[2].text())
+            items[2].setIcon(icon("brille", "#7c3aed", 16))
             items[2].setToolTip("Privat – nur im Privatmodus sichtbar, nie in Steuer-Exporten")
         for c, it in enumerate(items):
             if c != 9:
@@ -1161,7 +1211,7 @@ class BuchungenTab(QWidget):
         self.kpi["ein"][1].setText(f"<span style='color:{T.d(GREEN)}'>{eur(ein)}</span>")
         self.kpi["aus"][1].setText(f"<span style='color:{T.d(RED)}'>{eur(aus)}</span>")
         self.kpi["gew"][1].setText(eur(gew))
-        self.kpi["offen"][1].setText(f"{n_offen} Buchung{'en' if n_offen != 1 else ''}" if n_offen else "✓ Alles erledigt")
+        self.kpi["offen"][1].setText(f"{n_offen} Buchung{'en' if n_offen != 1 else ''}" if n_offen else "Alles erledigt")
         self.kpi["offen"][2].setProperty("ok", not n_offen)
         for wdg in (self.kpi["offen"][2], self.kpi["offen"][1], self.kpi["offen"][0]):
             wdg.style().unpolish(wdg)
@@ -1279,16 +1329,6 @@ class BuchungenTab(QWidget):
         self.main.db.sync_equipment(bid)
 
     # ------------------------------------------------------------ Aktionen
-    def import_csv(self):
-        dlg = D.CsvImportDialog(self.main.db, self)
-        if dlg.exec() and dlg.imported:
-            self.main.db.apply_rules()
-            self.main.changed()
-            self.main.statusBar().showMessage(f"{dlg.imported} Umsätze importiert", 8000)
-            from . import abgleich
-            if [p for p in abgleich.proposals(self.main.db) if p["art"] in ("Zahlung zuordnen", "Sammelzahlung zuordnen")]:
-                self.main_abgleich()
-
     def allocate_selected(self):
         bid = selected_id(self.table)
         if not bid:
@@ -1327,15 +1367,18 @@ class BuchungenTab(QWidget):
             bid = ids[0]
             b = db.one("SELECT * FROM bookings WHERE id=?", (bid,))
             m.addAction("Bearbeiten", lambda: self.edit(bid))
-            m.addAction("📎 Belege …", lambda: open_belege(db, bid, self))
+            m.addAction(icon("clip", "#6b7280", 16), "Belege …", lambda: open_belege(db, bid, self))
             m.addSeparator()
             hint_ = self._hints.get(bid)
             if hint_:
-                m.addAction(f"💡 Vorschlag übernehmen: {hint_['nummern']}", lambda: self.apply_hint(bid))
+                m.addAction(icon("idee", "#2563eb", 16), f"Vorschlag übernehmen: {hint_['nummern']}",
+                            lambda: self.apply_hint(bid))
+                if hint_.get("ablehnen"):
+                    m.addAction("Nicht doppelt – beide behalten", lambda: (hint_["ablehnen"](), self.main.changed()))
             if b["art"] == "E":
-                m.addAction("🧾 Mit Rechnung abgleichen … (auch mehrere)", self.allocate_selected)
-            m.addAction("⚡ Regel aus dieser Buchung …", self.rule_from_selection)
-            m.addAction("🔁 Als wiederkehrend einrichten …", lambda: self.recurring_from(b))
+                m.addAction(icon("rechnung", "#6b7280", 16), "Mit Rechnung abgleichen … (auch mehrere)", self.allocate_selected)
+            m.addAction(icon("blitz", "#6b7280", 16), "Regel aus dieser Buchung …", self.rule_from_selection)
+            m.addAction(icon("wiederholen", "#6b7280", 16), "Als wiederkehrend einrichten …", lambda: self.recurring_from(b))
             if b["job_id"]:
                 m.addAction("Auftrag öffnen", lambda: self.main.open_item("job", b["job_id"], self))
             if b["contact_id"]:
@@ -1346,13 +1389,13 @@ class BuchungenTab(QWidget):
             sub = km.addMenu(title)
             for c in db.categories(art):
                 sub.addAction(c["name"], lambda k=c["id"]: [self.set_cat(i, k) for i in ids])
-        pm = m.addMenu("👓 Privat")
+        pm = m.addMenu(icon("brille", "#6b7280", 16), "Privat")
         pm.addAction("Als privat markieren", lambda: self.set_private(ids, 1))
         pm.addAction("Als betrieblich markieren", lambda: self.set_private(ids, 0))
         m.addSeparator()
         if self._hints:
-            m.addAction(f"⇄ Alle Zahlungs-Vorschläge prüfen ({len(self._hints)}) …", self.main_abgleich)
-        m.addAction("🔁 Wiederkehrende verwalten …", lambda: D.RecurringDialog(db, self).exec() and self.main.changed())
+            m.addAction(icon("tauschen", "#6b7280", 16), f"Alle Vorschläge prüfen ({len(self._hints)}) …", self.main_abgleich)
+        m.addAction(icon("wiederholen", "#6b7280", 16), "Wiederkehrende verwalten …", lambda: D.RecurringDialog(db, self).exec() and self.main.changed())
         m.addAction("Excel-Vorlage für den Import …", self.excel_template)
         m.addSeparator()
         m.addAction(f"Löschen ({len(ids)})" if len(ids) > 1 else "Löschen", self.delete)
@@ -1362,7 +1405,8 @@ class BuchungenTab(QWidget):
         if p:
             p["apply"]()
             self.main.changed()
-            self.main.statusBar().showMessage(f"Zahlung zugeordnet: {p['nummern']}", 6000)
+            self.main.statusBar().showMessage(("Zusammengeführt – der Bankumsatz bleibt" if p["art"] == ART_DOPPELT else
+                                              f"Zahlung zugeordnet: {p['nummern']}"), 6000)
 
     def set_private(self, ids, v):
         for i in ids:
@@ -1395,13 +1439,6 @@ class BuchungenTab(QWidget):
         if fn:
             create_excel_template(self.main.db, fn)
             D.open_file(fn)
-
-    def excel_import(self, fn=None):
-        if not fn:
-            fn, _ = QFileDialog.getOpenFileName(self, "Ausgefüllte Excel-Datei wählen", str(Path.home() / "Downloads"),
-                                                "Excel (*.xlsx)")
-        if fn and D.ExcelImportDialog(self.main.db, fn, self).exec():
-            self.main.changed()
 
     def edit(self, bid=None):
         bid = bid or selected_id(self.table)
@@ -1601,8 +1638,10 @@ class EquipmentTab(QWidget):
             weg = bool(e["ausgeschieden_am"])
             it = QTreeWidgetItem([e["name"] + ("  (verkauft)" if weg else ""), iso_to_de(e["kaufdatum"]),
                                   eur(e["preis"]), art, eur(afa) if afa else "", eur(rw), e["seriennummer"] or "",
-                                  f"📎 {e['n_belege']}" if e["n_belege"] else "", e["notiz"] or ""])
+                                  str(e["n_belege"]) if e["n_belege"] else "", e["notiz"] or ""])
             it.setData(0, self.EID, e["id"])
+            if e["n_belege"]:
+                it.setIcon(7, icon("clip", "#6b7280", 16))
             it.setFlags((it.flags() | Qt.ItemIsDragEnabled) & ~Qt.ItemIsDropEnabled)
             for c in (2, 4, 5):
                 it.setTextAlignment(c, Qt.AlignRight | Qt.AlignVCenter)
@@ -1885,7 +1924,8 @@ class DocumentsTab(QWidget):
         self.lf.changed.connect(self.refresh)
         bar.addWidget(self.lf, 1)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("🔍  Suchen (Nummer, Kunde, Betreff) …")
+        self.search.setPlaceholderText("Suchen (Nummer, Kunde, Betreff) …")
+        search_icon(self.search)
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(260)
         self.search.textChanged.connect(self.refresh)
@@ -1909,7 +1949,7 @@ class DocumentsTab(QWidget):
             l.setStyleSheet(f"background:{T.d(STATUS_FARBEN[st])}; border-radius:9px; padding:2px 10px; font-size:12px")
             leg.addWidget(l)
         leg.addStretch()
-        leg.addWidget(hint("⤓ = importiert · Rechtsklick = alle Aktionen"))
+        leg.addWidget(hint("Pfeil-Symbol = importiert · Rechtsklick = alle Aktionen"))
         lay.addLayout(leg)
         self.sum = QLabel()
         self.sum.setAlignment(Qt.AlignRight)
@@ -1938,7 +1978,7 @@ class DocumentsTab(QWidget):
             m.addAction("Öffnen", self.edit)
             m.addAction("PDF anzeigen", lambda: self.show_pdf(d["id"]))
             m.addAction("PDF exportieren …", lambda: self.export_pdf(d["id"]))
-            m.addAction("✉ Per E-Mail senden …", lambda: self.mail(d["id"]))
+            m.addAction(icon("mail", "#6b7280", 16), "Per E-Mail senden …", lambda: self.mail(d["id"]))
             m.addSeparator()
             if d["typ"] == "Angebot":
                 m.addAction("Angebot → Rechnung", self.to_invoice)
@@ -1950,14 +1990,14 @@ class DocumentsTab(QWidget):
                     m.addAction("Korrigieren (Storno + neue Rechnung)", self.correct)
             m.addAction("Duplizieren", self.duplicate)
             if d["typ"] == "Rechnung":
-                m.addAction("🔁 Als wiederkehrende Rechnung einrichten …", lambda: D.RecurringEditDialog(
+                m.addAction(icon("wiederholen", "#6b7280", 16), "Als wiederkehrende Rechnung einrichten …", lambda: D.RecurringEditDialog(
                     db, None, "rechnung", self, prefill=dict(vorlage_doc=d["id"], bezeichnung=d["betreff"] or "",
                                                             datum=d["datum"])).exec() and self.main.changed())
             if d["job_id"]:
                 m.addAction("Auftrag öffnen", lambda: self.main.open_item("job", d["job_id"], self))
             if d["contact_id"]:
                 m.addAction("Kunde öffnen", lambda: self.main.open_item("contact", d["contact_id"], self))
-            m.addAction("📁 Ordner öffnen", lambda: self.open_folders(d["id"]))
+            m.addAction(icon("ordner", "#6b7280", 16), "Ordner öffnen", lambda: self.open_folders(d["id"]))
             m.addSeparator()
         sm = m.addMenu("Status setzen")
         typ = {d["typ"] for d in docs}
@@ -2025,12 +2065,12 @@ class DocumentsTab(QWidget):
                 st = db.effective_status(d)
                 color = QColor(T.d(STATUS_FARBEN.get(st, "#ffffff")))
                 kunde = names.get(d["contact_id"]) or (d["empfaenger"] or "").split("\n")[0]
-                nummer = (d["nummer"] or "(Entwurf)") + ("  ⤓" if d["importiert"] else "")
+                nummer = d["nummer"] or "(Entwurf)"
                 total = db.document_total(d["id"])
                 open_amt = (abs(total) - paid.get(d["id"], 0.0)) if d["typ"] == "Rechnung" else 0
                 jid = d["job_id"] if "job_id" in d.keys() else None
                 items = [cell(d["typ"], data=d["id"]), cell(kunde, data=d["contact_id"]),
-                         cell(nummer, sort=d["nummer"] or "~"),
+                         cell(nummer, sort=d["nummer"] or "~", ic="export" if d["importiert"] else None),
                          cell(iso_to_de(d["datum"]), sort=d["datum"] or ""),
                          cell(iso_to_de(d["faellig"]), sort=d["faellig"] or ""),
                          cell(eur(total), True, sort=total, bold=True), cell("", sort=st),
@@ -2263,9 +2303,6 @@ class DocumentsTab(QWidget):
         if D.AbgleichDialog(self.main.db, self).exec():
             self.main.changed()
 
-    def import_pdfs(self):
-        D.ImportDialog(self.main).run("pdf")
-
     def to_invoice(self):
         from . import docops
         db = self.main.db
@@ -2419,7 +2456,7 @@ class ContactsTab(QWidget):
         super().__init__()
         self.main = main
         lay = QVBoxLayout(self)
-        lay.addWidget(header("Kontakte", "Kunden und Lieferanten. Deine eigenen Daten stehen oben (★)."))
+        lay.addWidget(header("Kontakte", "Kunden und Lieferanten. Deine eigenen Daten stehen oben."))
         bar = QHBoxLayout()
         bar.addWidget(new_button([("Kunde", lambda: self.new("Kunde")), ("Lieferant", lambda: self.new("Lieferant"))]))
         bar.addStretch()
@@ -2441,7 +2478,7 @@ class ContactsTab(QWidget):
     def refresh(self):
         db = self.main.db
         dups = db.duplicate_customer_numbers()
-        self.dup.setText(f"⚠ Diese Kundennummern sind mehrfach vergeben: {', '.join(dups)}. Bitte bei einem der "
+        self.dup.setText(img("warnung", "#b45309") + f"&nbsp; Diese Kundennummern sind mehrfach vergeben: {', '.join(dups)}. Bitte bei einem der "
                          "Kontakte eine andere Nummer eintragen (oder leeren – dann vergibt Quittly die nächste freie)."
                          if dups else "")
         self.dup.setVisible(bool(dups))
@@ -2451,9 +2488,9 @@ class ContactsTab(QWidget):
             for c in rows:
                 own = c["typ"] == "Eigene"
                 adr = ", ".join(x for x in (c["strasse"], f"{c['plz']} {c['ort']}".strip()) if x)
-                items = [cell("★ Ich" if own else c["typ"], data=c["id"], sort="0" if own else c["typ"], bold=own),
+                items = [cell("Ich" if own else c["typ"], ic=("stern", T.accent()) if own else None, data=c["id"], sort="0" if own else c["typ"], bold=own),
                          cell(db.contact_label(c), bold=own),
-                         cell(("⚠ " if c["kundennummer"] in dups else "") + (c["kundennummer"] or ""),
+                         cell(c["kundennummer"] or "", ic="warnung" if c["kundennummer"] in dups else None,
                               sort=int(c["kundennummer"]) if (c["kundennummer"] or "").isdigit() else 0,
                               color="#b91c1c" if c["kundennummer"] in dups else None),
                          cell(adr), cell(c["email"]), cell(c["telefon"]), cell((c["notiz"] or "").replace("\n", " "))]
@@ -2477,7 +2514,7 @@ class ContactsTab(QWidget):
                 m.addAction("+ Angebot", lambda: self.new_for(c["id"], "Angebot"))
                 m.addAction("+ Rechnung", lambda: self.new_for(c["id"], "Rechnung"))
             if c and c["email"]:
-                m.addAction("✉ E-Mail schreiben", lambda: QDesktopServices.openUrl(QUrl(f"mailto:{c['email']}")))
+                m.addAction(icon("mail", "#6b7280", 16), "E-Mail schreiben", lambda: docops.contact_mail(db, c))
             m.addSeparator()
         m.addAction(f"Löschen ({len(ids)}) …" if len(ids) > 1 else "Löschen …", self.delete)
 
@@ -2531,7 +2568,8 @@ class TripsTab(QWidget):
         bar.addWidget(button("+ Neue Fahrt", self.new, "primaryCyan"))
         bar.addStretch()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("🔍  Suchen (Zweck, Ort) …")
+        self.search.setPlaceholderText("Suchen (Zweck, Ort) …")
+        search_icon(self.search)
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(260)
         self.search.textChanged.connect(self.refresh)
@@ -2579,13 +2617,14 @@ class TripsTab(QWidget):
                 km_sum += km
                 eur_sum += amount
                 add_row(t, [cell(iso_to_de(tr["datum"]), data=tr["id"], sort=tr["datum"]),
-                            cell(("👓 " if tr["privat"] else "") + (tr["zweck"] or ""), bold=True),
+                            cell(tr["zweck"] or "", bold=True, ic=("brille", "#7c3aed") if tr["privat"] else None),
                             cell(tr["start"]), cell(tr["ziel"]), cell(names.get(tr["contact_id"], ""), data=tr["contact_id"]),
                             cell(f"{km:.1f}".replace(".", ",") + (" (H+R)" if tr["hin_zurueck"] else ""), True, sort=km),
                             cell(eur(tr["satz"]), True, sort=tr["satz"]),
                             cell(eur(amount), True, sort=amount, color=RED, bold=True),
-                            cell((f"✓ verrechnet ({nummern.get(tr['rechnung_id'], '?')})  " if tr["rechnung_id"] else "")
-                                 + (tr["notiz"] or ""), color="#15803d" if tr["rechnung_id"] else None)])
+                            cell((f"verrechnet ({nummern.get(tr['rechnung_id'], '?')})  " if tr["rechnung_id"] else "")
+                                 + (tr["notiz"] or ""), color="#15803d" if tr["rechnung_id"] else None,
+                                 ic="haken" if tr["rechnung_id"] else None)])
         km_txt = f"{km_sum:,.1f}".replace(",", "X").replace(".", ",").replace("X", ".")
         self.sum.setText(f"{len(rows)} Fahrten  ·  {km_txt} km  ·  Kilometergeld: "
                          f"<span style='color:{RED}'>{eur(eur_sum)}</span>" if rows else "Noch keine Fahrten erfasst.")
@@ -2605,7 +2644,7 @@ class TripsTab(QWidget):
             if t and t["job_id"]:
                 m.addAction("Auftrag öffnen", lambda: self.main.open_item("job", t["job_id"], self))
             m.addSeparator()
-        pm = m.addMenu("👓 Privat")
+        pm = m.addMenu(icon("brille", "#6b7280", 16), "Privat")
         pm.addAction("Als privat markieren", lambda: self._priv(ids, 1))
         pm.addAction("Als betrieblich markieren", lambda: self._priv(ids, 0))
         m.addAction(f"Löschen ({len(ids)})" if len(ids) > 1 else "Löschen", self.delete)
@@ -2792,13 +2831,14 @@ class SettingsTab(QWidget):
         pg, pl = _page()
         top = QHBoxLayout()
         top.addWidget(hint("Farben gelten nur für die Programm-Oberfläche – Rechnungen haben eigene Farben (Vorlagen)."), 1)
-        top.addWidget(button("↺ Auf Standard zurücksetzen", self.reset_look))
+        top.addWidget(button("wiederholen|Auf Standard zurücksetzen", self.reset_look))
         pl.addLayout(top)
         gd = QGroupBox("Darstellung")
         dl = QHBoxLayout(gd)
         self.mode_btns = {}
-        for key, text in (("hell", "☀  Hell"), ("dunkel", "☾  Dunkel"), ("system", "◐  Wie System")):
-            b = QPushButton(text)
+        for key, text in (("hell", "sonne|Hell"), ("dunkel", "mond|Dunkel"), ("system", "system|Wie System")):
+            b = QPushButton(" " + text.split("|")[1])
+            b.setIcon(icon(text.split("|")[0], "#6b7280", 16))
             b.setObjectName("modeBtn")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
@@ -3027,19 +3067,12 @@ class SettingsTab(QWidget):
         fp = QFormLayout(gp)
         self.prefill = QCheckBox("Rechnungen aus Aufträgen vorbefüllen (Fahrten, Mietmaterial, Verlängerung)")
         fp.addRow("", self.prefill)
-        self.km_kunde = QDoubleSpinBox()
-        self.km_kunde.setRange(0, 10)
-        self.km_kunde.setDecimals(2)
-        self.km_kunde.setSingleStep(0.05)
-        self.km_kunde.setSuffix(" € pro km")
-        self.km_kunde.editingFinished.connect(
-            lambda: self.main.db.set_setting("km_satz_kunde", f"{self.km_kunde.value():.2f}"))
         self.miet_auf = QDoubleSpinBox()
         self.miet_auf.setRange(0, 500)
         self.miet_auf.setDecimals(0)
         self.miet_auf.setSuffix(" %")
         fp.addRow("Aufschlag auf Mietmaterial", self.miet_auf)
-        fp.addRow("", hint("Den km-Satz für Kunden findest du unter Buchhaltung → Fahrtenbuch (neben deinem eigenen)."))
+        fp.addRow("", hint("Den km-Satz für Kunden findest du unter Kalkulation & Produkte → Grunddaten."))
         self.prefill.toggled.connect(lambda on: self.miet_auf.setEnabled(on))
         prr = QHBoxLayout()
         prr.addWidget(hint("Gilt für „+ Rechnung“ und die Schlussrechnung im Auftrag. Der km-Satz wird auch bei "
@@ -3074,7 +3107,7 @@ class SettingsTab(QWidget):
         l5 = QVBoxLayout(g5)
         l5.addWidget(hint("Enthält der Text eines Umsatzes den Suchtext, bekommt er automatisch die Kategorie – beim "
                           "Import und mit „Jetzt anwenden“. Schnell anlegen: Buchungen → Buchung anklicken → "
-                          "„Mehr ▾ → ⚡ Regel aus markierter Buchung“."))
+                          "Buchungen → Rechtsklick → „Regel aus dieser Buchung“."))
         self.rules = make_table(["Suchtext (Doppelklick ändert)", "Kategorie", "Art"], stretch_col=1, multi=True)
         self.rules.setSortingEnabled(False)
         self.rules.setEditTriggers(QAbstractItemView.DoubleClicked)
@@ -3087,7 +3120,7 @@ class SettingsTab(QWidget):
         rr.addWidget(button("+ Regel (Einnahme)", lambda: self.add_rule("E")))
         rr.addWidget(button("Löschen", self.del_rule, "danger"))
         rr.addStretch()
-        rr.addWidget(button("⚡ Jetzt auf nicht zugeordnete anwenden", self.apply_rules, "primary"))
+        rr.addWidget(button("blitz|Jetzt auf nicht zugeordnete anwenden", self.apply_rules, "primary"))
         l5.addLayout(rr)
         pl.addWidget(g5)
 
@@ -3102,6 +3135,19 @@ class SettingsTab(QWidget):
             lambda: (self.main.db.set_setting("bank_anfangssaldo", self.anfang.value()), self.main.changed()))
         f3.addRow("Anfangssaldo", self.anfang)
         pl.addWidget(g3)
+        gs = QGroupBox("Grenze der Sozialversicherung (SVS)")
+        fs = QFormLayout(gs)
+        self.svs = QDoubleSpinBox()
+        self.svs.setRange(0, 1e6)
+        self.svs.setDecimals(2)
+        self.svs.setGroupSeparatorShown(True)
+        self.svs.setSuffix(" € Gewinn pro Jahr")
+        self.svs.editingFinished.connect(lambda: self.main.db.set_setting("svs_grenze", f"{self.svs.value():.2f}"))
+        fs.addRow("Versicherungsgrenze", self.svs)
+        fs.addRow("", hint("Wert für 2026: 6.613,20 € (Neue Selbständige, also ohne Gewerbeschein). Er kann sich jedes "
+                           "Jahr ändern – aktueller Wert auf svs.at. Die Anzeige in der Übersicht lässt sich dort unter "
+                           "„Anpassen“ ausblenden."))
+        pl.addWidget(gs)
         g6 = QGroupBox("Fahrtenbuch")
         f6 = QFormLayout(g6)
         self.km_satz = QDoubleSpinBox()
@@ -3114,9 +3160,8 @@ class SettingsTab(QWidget):
         f6.addRow("Kilometergeld für dich (Steuer)", self.km_satz)
         f6.addRow("", hint("Amtlich seit 1.1.2025: 0,50 €/km für PKW, max. 30.000 km/Jahr. Das ist deine "
                            "Betriebsausgabe im Fahrtenbuch. Gilt für neue Fahrten."))
-        f6.addRow("km-Satz für Kunden (Rechnung)", self.km_kunde)
-        f6.addRow("", hint("Was du dem Kunden pro km verrechnest – frei wählbar, z. B. 0,60 € (inkl. Zeit). "
-                           "Wird beim Übernehmen von Fahrten auf Rechnungen verwendet."))
+        f6.addRow("", hint("Was du dem Kunden pro km verrechnest, stellst du unter Kalkulation & Produkte → "
+                           "Grunddaten ein („km-Satz für Kunden“)."))
         f6.addRow("Standard-Startort", self.fahrt_start)
         pl.addWidget(g6)
         pl.addStretch()
@@ -3203,7 +3248,7 @@ class SettingsTab(QWidget):
         # --- Passwort-Tresor
         from .vault import VaultPage
         self.vault = VaultPage(self.main.db)
-        self.tabs.addTab(self.vault, "🔑 Passwörter")
+        self.tabs.addTab(self.vault, icon("schluessel", "#6b7280", 16), "Passwörter")
         self.hk_load()
 
         # --- Versionen
@@ -3354,24 +3399,17 @@ class SettingsTab(QWidget):
         HK.set_all(vals)
         self.main.hotkeys.apply()
         self.main.update_save_tip()
-        self.hk_info.setText("✓ Gespeichert – die Kürzel gelten ab sofort.")
+        self.hk_info.setText("Gespeichert – die Kürzel gelten ab sofort.")
 
     def save_prefill(self):
         db = self.main.db
         db.set_setting("rechnung_vorbefuellen", "1" if self.prefill.isChecked() else "0")
-        db.set_setting("km_satz_kunde", f"{self.km_kunde.value():.2f}")
         db.set_setting("miet_aufschlag", f"{self.miet_auf.value():.0f}")
         self.main.statusBar().showMessage("Einstellungen für Rechnungen aus Aufträgen gespeichert", 5000)
 
     def save_fragen(self):
         self.main.db.set_setting("fragebogen_fragen", self.fragen.toPlainText().strip())
         self.main.statusBar().showMessage("Fragebogen gespeichert", 5000)
-
-    def import_sevdesk(self):
-        dlg = D.SevdeskImportDialog(self.main.db, self)
-        if dlg.exec():
-            self.main.fill_years(select=getattr(dlg, "year", "aktuell"))
-            self.main.changed()
 
     # ------------------------------------------------------------ Laden
     def refresh(self):
@@ -3390,7 +3428,6 @@ class SettingsTab(QWidget):
         self.agb_on.setChecked(db.setting("agb_angebot", "1") == "1")
         self.fragen.setPlainText(db.setting("fragebogen_fragen") or "")
         self.prefill.setChecked(db.setting("rechnung_vorbefuellen", "1") == "1")
-        self.km_kunde.setValue(float(db.setting("km_satz_kunde", "0.50") or 0.5))
         self.miet_auf.setValue(float(db.setting("miet_aufschlag", "0") or 0))
         self.miet_auf.setEnabled(self.prefill.isChecked())
         self.own_title.setText(db.firm_name(o) or o["name"] or "Noch keine Firmendaten")
@@ -3433,7 +3470,7 @@ class SettingsTab(QWidget):
             self.logo_prev.setText("Noch kein Logo")
         ic = db.resolve(db.setting("app_icon"))
         from .pdf_rechnung import ASSETS
-        pm2 = QPixmap(str(ic)) if ic else T.recolor_pixmap(QPixmap(str(ASSETS / "icon.png")))
+        pm2 = QPixmap(str(ic)) if ic else T.app_pixmap(104)
         self.icon_prev.setPixmap(pm2.scaled(52, 52, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         self.data_lbl.setText(str(db.data_dir))
         self.backup_lbl.setText(str(self.main.backup.dir))
@@ -3445,6 +3482,7 @@ class SettingsTab(QWidget):
         self.mail_load()
         self.anfang.setValue(float(db.setting("bank_anfangssaldo", "0") or 0))
         self.km_satz.setValue(float(db.setting("km_satz", "0.50") or 0.5))
+        self.svs.setValue(float(db.setting("svs_grenze", "6613.20") or 0))
         self.fahrt_start.setText(db.setting("fahrt_start"))
         self.cats.blockSignals(True)
         self.cats.setRowCount(0)

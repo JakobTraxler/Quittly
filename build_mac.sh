@@ -45,6 +45,7 @@ pyinstaller --noconfirm --windowed --name Quittly \
   --add-data "app/assets/fonts:app/assets/fonts" \
   --add-data "app/assets/leaflet:app/assets/leaflet" \
   --add-data "app/assets/icon.png:app/assets" \
+  --add-data "app/assets/adler.png:app/assets" \
   main.py
 
 # Version + deutsche Sprache in die App eintragen

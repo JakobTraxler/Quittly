@@ -22,6 +22,21 @@ Mahnungen, Equipment (AfA), Fahrtenbuch, Jahresabschluss.
 Gleicher Programmcode. Auf einem Mac Python 3.13 (python.org) installieren und im Terminal `bash build_mac.sh`
 ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffnen“ (nicht signiert).
 
+## Neu in Version 0.16.2
+
+- **Neues Icon:** der Adler. Icon und Schriftzug färben sich im Programm mit dem Farbschema mit; Desktop-Symbol und
+  Installer bleiben orange. Alle Emojis sind durch einheitliche Linien-Icons ersetzt.
+- **Kundenakte:** Kontakt doppelklicken → Umsatz, offener Betrag, Aufträge und Rechnungen auf einen Blick
+  (Reiter „Stammdaten“ = bisheriges Formular).
+- **Aufträge → Kalender:** Monatsansicht mit Terminen und Lieferterminen.
+- **Kalkulationen → Nachkalkulation:** geplant gegen tatsächlich, mit echtem Stundenlohn.
+- **SVS-Grenze** in der Übersicht. Betrag: Einstellungen → Buchhaltung (Wert für 2026 ist eingetragen, bitte jährlich prüfen).
+- **Equipment verkauft?** Bearbeiten → Verkaufspreis → „Einnahme anlegen …“.
+- **Exportieren & Abschluss:** ein Fenster für alles. Das Steuerberater-Paket enthält jetzt Equipment und Fahrtenbuch.
+- **Doppelte Abos:** Quittly erkennt, wenn eine wiederkehrende Buchung auch über den Bankimport kommt
+  (Buchungen → Rechtsklick → „Vorschlag übernehmen“ oder „Nicht doppelt“).
+- **Behoben:** offener Betrag bei Teilzahlungen, Prüfung beschädigter Sicherungen, Text zur 55.000-€-Grenze.
+
 ## Neu in Version 0.16.1
 
 **Aufgeräumt: klarer Aufbau, neue Kalkulation, Fehler behoben**
@@ -37,7 +52,7 @@ ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffn
 - Rechtsklick: Öffnen, PDF, E-Mail, Angebot → Rechnung, als bezahlt markieren, Mahnung, Korrigieren, Duplizieren, als wiederkehrende Rechnung einrichten, Status setzen, Löschen
 
 ### Buchungen & Bank
-- „Zahlungen abgleichen“ und „Wiederkehrend“ sind jetzt im Rechtsklick; passende Rechnungen stehen als 💡-Vorschlag direkt in der Zeile
+- „Zahlungen abgleichen“ und „Wiederkehrend“ sind jetzt im Rechtsklick; passende Rechnungen stehen als -Vorschlag direkt in der Zeile
 - Rechtsklick: Kategorie setzen, privat/betrieblich, Regel erstellen, Belege, Auftrag/Kontakt öffnen – auch für mehrere Buchungen
 
 ### Neu: Kalkulation & Produkte
@@ -77,7 +92,7 @@ ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffn
 - „Noch offen“ im Auftrag stimmt jetzt (ohne Entwürfe, mit Teilzahlungen)
 - Status-Vorschläge mit einem Klick (z. B. „Angebot angenommen – Auftrag auf Gebucht setzen?“) – nie automatisch
 - Neuer Reiter „Kalkulation“: Zeit, Material, Fahrt, Miete und interne Posten; Übernahme ins Angebot/in die Rechnung als Pauschale, vereinfacht oder detailliert – interne Posten sieht der Kunde nie
-- Neuer Reiter „⏱ Zeiten“: Timer mit Start/Pause/Stopp, läuft weiter wenn das Fenster zu ist (unten rechts), Zeiten nachtragen und bearbeiten, offene Stunden auf die Rechnung, Vergleich mit der Kalkulation und tatsächlicher Stundenlohn
+- Neuer Reiter „Zeiten“: Timer mit Start/Pause/Stopp, läuft weiter wenn das Fenster zu ist (unten rechts), Zeiten nachtragen und bearbeiten, offene Stunden auf die Rechnung, Vergleich mit der Kalkulation und tatsächlicher Stundenlohn
 - Warnung, wenn am selben Tag schon ein Auftrag ist; Ort-Vorschläge aus früheren Aufträgen; Ansprechpartner vom Kunden mit einem Klick
 - Eigene Felder je Branche (z. B. DJ: Gästeanzahl, Moderation; Handwerk: Baustelle, Material) – auch in der Auftragsmappe
 
@@ -103,7 +118,7 @@ ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffn
 - Doppelklick auf Verknüpftes öffnet es direkt (Kunde, Auftrag, Rechnung in Buchungen, Rechnungen, Fahrten und Aufträgen)
 - Drag & Drop: Buchungen, Fahrten und Rechnungen auf einen Auftrag ziehen (beim Ziehen über das Menü links springt Quittly hin), Dateien auf einen Auftrag = in dessen Ordner, Belege aufs Equipment, Kontoauszug ins Fenster = Import
 
-### Neu: Privatmodus 👓
+### Neu: Privatmodus 
 - Klick aufs Logo (oder Strg+Umschalt+P): private Einnahmen/Ausgaben, Fahrten und Aufträge werden mitgezeigt – alle Summen inkl. Kleinunternehmer-Grenze sind dann Privat + Unternehmen
 - Private Einträge kommen nie in Gewinn-/Verlustrechnung, E1a oder andere Steuer-Exporte; Rechnungen und Bankimport sind immer Unternehmen
 
@@ -116,7 +131,7 @@ ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffn
 
 ### Neu: Mail & Passwörter
 - Mail-Seitenleiste (Knopf „Mail“ oder Strg+M): Webmail (Outlook, GMX, web.de, deine Domain …) rechts neben Quittly, mehrere Postfächer, angemeldet bleiben; Anhänge landen in einer Liste und lassen sich auf Buchungen/Aufträge ziehen (Gmail blockiert meist)
-- Passwort-Tresor (Einstellungen → 🔑 Passwörter): verschlüsselt mit Master-Passwort, sperrt sich selbst, kopierte Passwörter werden nach 30 Sekunden gelöscht
+- Passwort-Tresor (Einstellungen → Passwörter): verschlüsselt mit Master-Passwort, sperrt sich selbst, kopierte Passwörter werden nach 30 Sekunden gelöscht
 
 ### Aussehen & Bedienung
 - Branchen-Theme: mehr Branchen (Musiker/Band, Handwerk, Grafik & Design), Symbole im Menü passend zur Branche, Felder anderer Branchen zuschaltbar
@@ -136,7 +151,7 @@ Downloads und alle Versionen: https://github.com/JakobTraxler/Quittly/releases
 
 ## Neu in Version 0.15.1
 
-- Eine Zahlung für mehrere Rechnungen: Buchungen → Mehr ▾ → „🧾 Rechnungen zuordnen …“ – Betrag verteilen, auch Teilzahlungen; die Buchung bleibt eine Buchung wie am Kontoauszug
+- Eine Zahlung für mehrere Rechnungen: Buchungen → Mehr ▾ → „Rechnungen zuordnen …“ – Betrag verteilen, auch Teilzahlungen; die Buchung bleibt eine Buchung wie am Kontoauszug
 - Rechnung auf „Bezahlt“: neuer Knopf „Sammelzahlung / Teilzahlung …“; Rechnungsliste zeigt „teilw. – offen …“, Mahnungen ziehen Bezahltes ab
 - Bankimport/Abgleich erkennt Sammelzahlungen (mehrere Rechnungsnummern im Verwendungszweck oder passende Summe beim selben Kunden)
 - Kontakt löschen, der noch verwendet wird: auf anderen Kontakt übertragen (Duplikate zusammenführen, fehlende Angaben übernehmen) oder ohne Kontakt lassen (Buchungen werden markiert, Hinweis in der Übersicht)
@@ -147,12 +162,12 @@ Downloads und alle Versionen: https://github.com/JakobTraxler/Quittly/releases
 
 ## Neu in Version 0.15
 
-- 🗺 Karte beim Kunden: Knopf neben der Adresse – Pin auf der Karte, Entfernung und Fahrzeit von deiner Startadresse, „+ Fahrt anlegen“ und „In Google Maps öffnen“
-- 🗺 Karte im Auftrag neben „Ort“ (ohne Ort: Kundenadresse); „+ Fahrt anlegen“ verknüpft die Fahrt gleich mit dem Auftrag
+- Karte beim Kunden: Knopf neben der Adresse – Pin auf der Karte, Entfernung und Fahrzeit von deiner Startadresse, „+ Fahrt anlegen“ und „In Google Maps öffnen“
+- Karte im Auftrag neben „Ort“ (ohne Ort: Kundenadresse); „+ Fahrt anlegen“ verknüpft die Fahrt gleich mit dem Auftrag
 - Karten laden nur auf Knopfdruck und haben jetzt abgerundete Ecken
 - Auftrag: Häkchen „= Kundenadresse“ beim Ort – übernimmt die Adresse des Kunden automatisch
 - Location & Technik: Fotos der Location (hineinziehen, Doppelklick öffnet groß), optional in der Auftragsmappe
-- Galerie-Link mit Passwort (sichtbar), „Kopieren“ und „✉ An Kunden …“ mit fertigem E-Mail-Text
+- Galerie-Link mit Passwort (sichtbar), „Kopieren“ und „An Kunden …“ mit fertigem E-Mail-Text
 - Umbenennen: im Reiter „Verknüpft“ (Rechtsklick oder F2) – Ordner, Dateien, Rechnungs-Betreff, Buchung, Fahrt – und Aufträge per Rechtsklick in der Liste
 - Gespeicherter Auftrag nicht in der Liste (z. B. Status „Fertig“ unter „Aktive Aufträge“)? Quittly sagt jetzt warum und springt auf Wunsch hin
 - Sortieren nach Zahlen und Beträgen in allen Tabellen richtig (11 vor 100, 1.234,56 € nach Wert, Datum chronologisch)
@@ -165,7 +180,7 @@ Downloads und alle Versionen: https://github.com/JakobTraxler/Quittly/releases
 - Aufträge: ein gemeinsamer Reiter „Verknüpft“ – Ordner, Angebote & Rechnungen, Einnahmen & Ausgaben und Fahrten in einem Baum, rechts mit Vorschau
 - Vorschau von Rechnungen und Angeboten (auch Entwürfe) und von Belegen direkt im Auftrag
 - Auswertung jetzt kompakt neben den Notizen (eigener Reiter entfällt)
-- 📄 Auftragsmappe: alle Infos zum Auftrag als ein PDF – Bereiche per Häkchen wählbar (wird gemerkt), danach öffnen, per E-Mail senden oder teilen (WhatsApp, Smartphone-Link …)
+- Auftragsmappe: alle Infos zum Auftrag als ein PDF – Bereiche per Häkchen wählbar (wird gemerkt), danach öffnen, per E-Mail senden oder teilen (WhatsApp, Smartphone-Link …)
 - Rechnungen aus Aufträgen werden vorbefüllt: offene Fahrten, Mietmaterial (mit Aufschlag) und Verlängerung – abschaltbar unter Einstellungen → Rechnungen & Texte
 - Rechnung: „+ Aus Fahrtenbuch“ übernimmt Fahrten als Position (km-Satz für Kunden einstellbar); Fahrten werden als „verrechnet“ markiert
 - Optik: Beschriftungen stoßen nicht mehr an Eingabefelder; breitere Spalten bei Kategorien und Regeln
@@ -183,7 +198,7 @@ Downloads und alle Versionen: https://github.com/JakobTraxler/Quittly/releases
   E1a-Ausfüllhilfe für FinanzOnline und ein ZIP-Paket für die Steuerberatung.
 - **QR-Code zum Bezahlen** auf Rechnungen: Rechnungen → Vorlagen → Häkchen „QR-Code zum Bezahlen“.
 - **Belegerkennung:** Beim Anhängen eines PDF-Belegs werden Betrag, Datum und Händler vorgeschlagen.
-- **Wiederkehrend:** Buchungen → Mehr ▾ bzw. Rechnungen → „🔁 Wiederkehrende …“.
+- **Wiederkehrend:** Buchungen → Mehr ▾ bzw. Rechnungen → „Wiederkehrende …“.
 - **Equipment-Gruppen**, Person/Organisation bei Kontakten, Rechtsform, eindeutige Kundennummern.
 - **Tabellen:** Rechtsklick auf eine Spaltenüberschrift → Standard-Sortierung, Spalten ein-/ausblenden.
 - **Menü-Symbole** änderbar unter Einstellungen → Aussehen (aufs Symbol klicken).
@@ -222,7 +237,7 @@ Downloads und alle Versionen: https://github.com/JakobTraxler/Quittly/releases
 - **Dunkelmodus:** Einstellungen → Aussehen → Hell / Dunkel / Wie System.
 - **Dokumente:** Belege und Rechnungen sind jetzt auch dort zu sehen – mit Vorschau, Infos zur Buchung und
   „Zur Buchung“. Diese Bereiche sind geschützt: Umbenennen geht (Verknüpfung bleibt), Löschen/Verschieben nicht.
-  „⚠ ohne Buchung“ zeigt Belege, die zu keiner Buchung mehr gehören.
+  „ohne Buchung“ zeigt Belege, die zu keiner Buchung mehr gehören.
 - **Umstieg von sevdesk:** Beim ersten Start „Von sevdesk umsteigen …“ oder später unter Einstellungen →
   Sicherung & Import. In sevdesk: Buchhaltung → Export → DATEV, ganzes Jahr, „Buchungsstapel und Belegbilder“ –
   die ZIP-Datei einfach auswählen. Übernommen werden Kontakte, Rechnungen (mit PDF, bezahlt-Status),
@@ -246,7 +261,7 @@ Downloads und alle Versionen: https://github.com/JakobTraxler/Quittly/releases
 ## Neu in Version 0.4
 
 - Neuer Name **Quittly**; Name, Firmenname, Logo und Programm-Icon unter Einstellungen → „Firma & Aussehen“.
-- **Kategorie-Regeln** (z. B. „ADOBE“ → Abos) – automatisch beim Import; Bankkonto → „⚡ Regel aus Auswahl“.
+- **Kategorie-Regeln** (z. B. „ADOBE“ → Abos) – automatisch beim Import; Bankkonto → „Regel aus Auswahl“.
 - **Mahnungen**: Glocken-Symbol bei offenen Rechnungen → Zahlungserinnerung, 1. und 2. Mahnung im Rechnungslayout.
 - **Fahrtenbuch** mit Kilometergeld (0,50 €/km) – zählt automatisch als Ausgabe (KZ 9160).
 - **Jahresabschluss** (Seitenleiste): Checkliste + Archiv mit E1a-Übersicht, Anlagenverzeichnis, Fahrtenbuch,
@@ -308,7 +323,7 @@ Im Datenordner sind alle Belege und Rechnungen ganz normal im Explorer sichtbar
 ## Rechnungen
 
 - 6 Gestaltungen: Klassisch (wie sevdesk), Modern, Minimal, Elegant, Kräftig, Kompakt –
-  Rechnungen → „🎨 Vorlagen …“ → „Gestaltung“. Farbe pro Vorlage frei wählbar.
+  Rechnungen → „Vorlagen …“ → „Gestaltung“. Farbe pro Vorlage frei wählbar.
 
 - Layout wie bisher in sevdesk (Logo, Schrift Jost, Fußzeile mit Bankdaten).
 - Nummern: `RE-<Jahr><Nummer>`, z. B. RE-20261001. Startnummer in den Einstellungen so setzen,
@@ -325,9 +340,9 @@ Im Datenordner sind alle Belege und Rechnungen ganz normal im Explorer sichtbar
 - **Equipment:** Kategorie „Equipment“ wählen → erscheint im Reiter Equipment. Bis 1.000 € sofort abgesetzt (GWG),
   darüber automatische AfA mit Halbjahresregel.
 - **Listen:** nach jeder Spalte sortierbar, Strg/Umschalt für Mehrfachauswahl, Kategorie direkt per Dropdown,
-  Doppelklick auf 📎 öffnet den Beleg.
+  Doppelklick auf öffnet den Beleg.
 - **Bank-Import:** Vorschau mit Häkchen – schon vorhandene Umsätze und 0-€-Infozeilen werden nicht angehakt.
-- **Vorlagen** für Rechnungen/Angebote mit Live-Vorschau (Rechnungen → „🎨 Vorlagen …“).
+- **Vorlagen** für Rechnungen/Angebote mit Live-Vorschau (Rechnungen → „Vorlagen …“).
 - **Korrigieren:** festgeschriebene Rechnung → Storno + bearbeitbare Kopie.
 - Neue Kategorien „Abos“ und „Privat / nicht betrieblich“ (zählt nicht zum Gewinn).
 - Rechnungs-PDF: Spalten passen sich großen Beträgen an, USt-ID in der Fußzeile.

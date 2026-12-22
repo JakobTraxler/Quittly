@@ -146,22 +146,41 @@ def c(color):
     return d(color)
 
 
-def recolor_pixmap(pm):
-    """Färbt orange Pixel (z. B. Standard-Programm-Icon) in die Akzentfarbe um, Helligkeit bleibt erhalten."""
-    from PySide6.QtGui import QImage, QPixmap
-    if accent() == BASE or pm.isNull():
-        return pm
-    img = pm.toImage().convertToFormat(QImage.Format_ARGB32)
-    target = QColor(accent())
-    th, ts, tv = target.hsvHueF(), target.hsvSaturationF(), target.valueF()
-    for y in range(img.height()):
-        for x in range(img.width()):
-            px = img.pixelColor(x, y)
-            if px.alpha() == 0:
-                continue
-            h = px.hsvHueF()
-            if 0 <= h <= 0.11 and px.hsvSaturationF() > 0.35:      # Orange-/Rottöne
-                v = px.valueF() / 0.906 * tv                      # 0.906 = Helligkeit des Original-Orange
-                px.setHsvF(th if th >= 0 else 0, ts if ts > 0.05 else 0, min(1.0, v), px.alphaF())
-                img.setPixelColor(x, y, px)
-    return QPixmap.fromImage(img)
+def app_pixmap(size=256):
+    """Programm-Icon (Adler) in der Farbe des Farbschemas – in jeder Größe dieselbe Zeichnung."""
+    from pathlib import Path
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QPainter, QPixmap
+    assets = Path(__file__).parent / "assets"
+    eagle = QPixmap(str(assets / "adler.png"))
+    if eagle.isNull():
+        return QPixmap(str(assets / "icon.png"))
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(accent()))
+    r = size * 0.232
+    p.drawRoundedRect(QRectF(0, 0, size, size), r, r)
+    p.drawPixmap(0, 0, eagle.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+    p.end()
+    return pm
+
+
+def app_icon():
+    from PySide6.QtGui import QIcon
+    ic = QIcon()
+    for s in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+        ic.addPixmap(app_pixmap(s))
+    return ic
+
+
+def wordmark():
+    """Schriftzug „Quittly“ – „ly“ in der Akzentfarbe, lesbar auch bei sehr hellen eigenen Farben."""
+    a = QColor(accent())
+    if not _dark and a.lightness() > 165:
+        a = QColor(darker(accent(), 0.62))
+    elif _dark and a.lightness() < 110:
+        a = QColor(mix(accent(), 0.55))
+    return f"<span style='color:{'#f3f4f6' if _dark else '#111827'}'>Quitt</span><span style='color:{a.name()}'>ly</span>"

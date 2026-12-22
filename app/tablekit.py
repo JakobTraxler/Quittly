@@ -129,7 +129,7 @@ def menu(t, pos):
         m.addSeparator()
     sub = m.addMenu("Spalten ein-/ausblenden")
     for c, name in enumerate(heads):
-        if not name.strip() or name in ("✓",):
+        if not name.strip():
             continue
         a = sub.addAction(name)
         a.setCheckable(True)

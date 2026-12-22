@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QD
 from .tablekit import SORT as _SORT, SortItem  # Zahlen/Datum richtig sortieren
 from . import dialogs as D
 from .core import JOB_ARTEN, JOB_PHASEN, eur, iso_to_de
-from .icons import icon
+from .icons import check, icon, push, rich, search_icon
 from . import theme as T
 from .tabs import (GREEN, RED, Filling, add_row, button, cell, header, hint, make_table, selected_id,
                    selected_ids)
@@ -57,6 +57,17 @@ class JobsTab(QWidget):
         lay = QVBoxLayout(self)
         lay.addWidget(header("Aufträge", "Ein Auftrag = ein Shooting bzw. Gig. Hier hängen Angebote, Rechnungen, "
                              "Einnahmen/Ausgaben, Fahrten und die Foto-Ordner zusammen."))
+        self.inner = QTabWidget()
+        lay.addWidget(self.inner, 1)
+        pg = QWidget()
+        lay = QVBoxLayout(pg)
+        lay.setContentsMargins(0, 8, 0, 0)
+        self.inner.addTab(pg, "Liste")
+        from .jobcal import JobCalendar
+        self.cal = JobCalendar(main, self)
+        self.inner.addTab(self.cal, "Kalender")
+        self.inner.setCurrentIndex(int(QSettings("Quittly", "Quittly").value("auftraege/ansicht", 0) or 0))
+        self.inner.currentChanged.connect(self._view_changed)
         bar = QHBoxLayout()
         bar.addWidget(button("+ Neuer Auftrag", self.new, "primary"))
         bar.addStretch()
@@ -65,7 +76,8 @@ class JobsTab(QWidget):
         self.filter.currentIndexChanged.connect(self.refresh)
         bar.addWidget(self.filter)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("🔍  Suchen …")
+        self.search.setPlaceholderText("Suchen …")
+        search_icon(self.search)
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(240)
         self.search.textChanged.connect(self.refresh)
@@ -93,10 +105,10 @@ class JobsTab(QWidget):
         self.sum.setAlignment(Qt.AlignRight)
         lay.addWidget(self.sum)
 
-    CHIP = {"Entwurf": ("#f3f4f6", "#4b5563", "✎ Entwurf"), "Offen": ("#fef3c7", "#92400e", "Offen"),
+    CHIP = {"Entwurf": ("#f3f4f6", "#4b5563", "Entwurf"), "Offen": ("#fef3c7", "#92400e", "Offen"),
             "Überfällig": ("#fee2e2", "#b91c1c", "Überfällig"), "Bezahlt": ("#d1fae5", "#047857", "Bezahlt"),
             "Storniert": ("#f3f4f6", "#9ca3af", "Storniert"), "Gesendet": ("#dbeafe", "#1d4ed8", "Angebot"),
-            "Angenommen": ("#d1fae5", "#047857", "Angebot ✓"), "Abgelehnt": ("#fee2e2", "#b91c1c", "Angebot ✗")}
+            "Angenommen": ("#d1fae5", "#047857", "Angebot angenommen"), "Abgelehnt": ("#fee2e2", "#b91c1c", "Angebot abgelehnt")}
 
     def doc_chips(self, docs):
         w = QWidget()
@@ -108,7 +120,7 @@ class JobsTab(QWidget):
             st = db.effective_status(d)
             bg, fg, label = self.CHIP.get(st, ("#f3f4f6", "#374151", st))
             if st == "Entwurf" and d["typ"] == "Angebot":
-                label = "✎ Angebot"
+                label = "Angebots-Entwurf"
             b = QPushButton(f"{label} {eur(db.document_total(d['id']))}")
             b.setCursor(Qt.PointingHandCursor)
             b.setToolTip(f"{d['typ']} {d['nummer'] or '(Entwurf)'} – Klick öffnet")
@@ -142,7 +154,14 @@ class JobsTab(QWidget):
             self.fill_filter()
             self.main.changed()
 
+    def _view_changed(self, i):
+        QSettings("Quittly", "Quittly").setValue("auftraege/ansicht", i)
+        self.refresh()
+
     def refresh(self):
+        if self.inner.currentIndex() == 1:
+            self.cal.refresh()
+            return
         db = self.main.db
         f = self.filter.currentText()
         order = [x["name"] for x in db.job_statuses()]
@@ -180,7 +199,7 @@ class JobsTab(QWidget):
                 docs = db.job_documents(j["id"])
                 r = add_row(t, [
                     cell(iso_to_de(j["datum"]) if j["datum"] else "—", data=j["id"], sort=j["datum"] or "9999"),
-                    cell(("👓 " if j["privat"] else "") + (j["titel"] or "(ohne Titel)"), bold=True),
+                    cell(j["titel"] or "(ohne Titel)", bold=True, ic=("brille", "#7c3aed") if j["privat"] else None),
                     cell(names.get(j["contact_id"], ""), data=j["contact_id"]),
                     cell(j["ort"]), cell("", sort=order.index(j["status"])
                                                          if j["status"] in order else 99),
@@ -299,13 +318,6 @@ class JobsTab(QWidget):
         create_doc_for_job(self.main.db, jid, typ, self)
         self.main.changed()
 
-    def _jid_or_hint(self):
-        jid = selected_id(self.table)
-        if not jid:
-            QMessageBox.information(self, "Auftrag wählen", "Bitte zuerst den Auftrag anklicken, für den die Rechnung "
-                                    "erstellt werden soll.")
-        return jid
-
     def set_status(self, jid, st):
         self.main.db.run("UPDATE jobs SET status=? WHERE id=?", (st, jid))
 
@@ -352,7 +364,7 @@ class JobsTab(QWidget):
             rm = invoice_menu(self, db, lambda: jid, self.main.changed)
             rm.setTitle("+ Rechnung")
             m.addMenu(rm)
-            m.addAction("📁 Ordner öffnen", lambda: self.open_job_folders(jid))
+            m.addAction(icon("ordner", "#6b7280", 16), "Ordner öffnen", lambda: self.open_job_folders(jid))
             if j and j["contact_id"]:
                 m.addAction("Kunde öffnen", lambda: self.main.open_item("contact", j["contact_id"], self))
             m.addSeparator()
@@ -667,10 +679,11 @@ class LinkPicker(QDialog):
         self.resize(820, 520)
         lay = QVBoxLayout(self)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("🔍  Filtern …")
+        self.search.setPlaceholderText("Filtern …")
+        search_icon(self.search)
         self.search.textChanged.connect(self.filter)
         lay.addWidget(self.search)
-        self.table = make_table(["✓"] + cols, multi=True)
+        self.table = make_table([""] + cols, multi=True)
         self.rows = rows
         with Filling(self.table) as t:
             for rid, vals in rows:
@@ -807,7 +820,7 @@ class JobDialog(QDialog):
         self.ort_kunde.toggled.connect(self.sync_ort)
         self.kunde.currentIndexChanged.connect(lambda *_: self.ort_kunde.isChecked() and self.sync_ort(True))
         orow.addWidget(self.ort_kunde)
-        mb = QPushButton("🗺 Karte")
+        mb = push("karte", "Karte")
         mb.setToolTip("Ort auf der Karte zeigen – mit Entfernung von deiner Startadresse")
         mb.clicked.connect(self.show_map)
         orow.addWidget(mb)
@@ -820,7 +833,7 @@ class JobDialog(QDialog):
         left.addRow("Telefon", self.tel)
         self.job_sugg = D.SuggestRow()
         left.addRow("", self.job_sugg)
-        self.priv = QCheckBox("👓 Privat – nur im Privatmodus sichtbar")
+        self.priv = check("brille", "Privat – nur im Privatmodus sichtbar")
         self.priv.setChecked(bool(j.get("privat")) or (not jid and db.include_private))
         if db.include_private or j.get("privat"):
             left.addRow("", self.priv)
@@ -902,7 +915,7 @@ class JobDialog(QDialog):
         self.galerie_pw.setPlaceholderText("Passwort der Galerie (optional)")
         pwr.addWidget(self.galerie_pw, 1)
         pwr.addWidget(button("Kopieren", lambda: QApplication.clipboard().setText(self.galerie_pw.text())))
-        pwr.addWidget(button("✉ An Kunden …", self.mail_gallery))
+        pwr.addWidget(button("mail|An Kunden …", self.mail_gallery))
         right.addRow("Passwort", pwr)
         g.addLayout(left, 0, 0)
         g.addLayout(right, 0, 1)
@@ -1035,12 +1048,12 @@ class JobDialog(QDialog):
         # ---------------- Kalkulation & Zeiten
         from .timer import JobTimerTab
         self.timer_tab = JobTimerTab(self)
-        self.tabs.addTab(self.timer_tab, "⏱ Zeiten")
+        self.tabs.addTab(self.timer_tab, icon("uhr", "#6b7280", 16), "Zeiten")
 
         # ---------------- Knöpfe (einheitlich: Zusatz links, Abbrechen + Speichern rechts)
         lay.addWidget(D.dialog_footer(
-            [button("📄 Auftragsmappe …", self.export_mappe),
-             button("📅 In Kalender …", self.export_ics), button("+ Angebot", lambda: self.create_doc("Angebot")),
+            [button("rechnung|Auftragsmappe …", self.export_mappe),
+             button("kalender|In Kalender …", self.export_ics), button("+ Angebot", lambda: self.create_doc("Angebot")),
              self._invoice_button()],
             "Speichern", self.save_close, "Abbrechen", self.reject, "#db2777"))
         self.tabs.currentChanged.connect(self.tab_changed)
@@ -1099,8 +1112,8 @@ class JobDialog(QDialog):
             return
         if dlg.aktion == "mail":
             own = self.db.own_contact()
-            docops.mail_with_attachment(path, own["email"] or "", f"Auftragsmappe – {self.titel.text().strip()}",
-                                        "Auftragsmappe im Anhang.", "Auftragsmappe")
+            docops.open_mail(own["email"] or "", f"Auftragsmappe – {self.titel.text().strip()}",
+                             "Auftragsmappe im Anhang.", path, "Auftragsmappe")
         elif dlg.aktion == "share":
             if not docops.share_file(path, self):
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
@@ -1208,7 +1221,7 @@ class JobDialog(QDialog):
                              T.d(col) if col else None))
         sec_books = [("book", b["id"], f"{iso_to_de(b['datum'])}  {'+' if b['art'] == 'E' else '−'}"
                                        f"{eur(b['betrag'])}  ·  {b['beschreibung'][:40]}"
-                                       + ("  📎" if b["n_belege"] else ""), b["kat_name"] or "",
+                                       , b["kat_name"] or "",
                       T.d(GREEN if b["art"] == "E" else RED)) for b in books]
         sec_trips = [("trip", t["id"], f"{iso_to_de(t['datum'])}  ·  {t['start']} → {t['ziel']}  ·  "
                                        f"{db.trip_km(t):.0f} km", t["zweck"] or "", None) for t in trips]
@@ -1244,7 +1257,7 @@ class JobDialog(QDialog):
                   if (self.db.job_status_info(x["status"]) or {}).get("phase") != "fertig" or x["status"] != "Abgesagt"]
         others = [x for x in others if x["status"] != "Abgesagt"]
         if others:
-            self.conflict.setText("⚠ An diesem Tag gibt es schon: " + ", ".join(f"„{x['titel'] or 'Auftrag'}“"
+            self.conflict.setText("Achtung, an diesem Tag gibt es schon: " + ", ".join(f"„{x['titel'] or 'Auftrag'}“"
                                                                               for x in others[:3]))
             self.conflict.setStyleSheet("color:#b45309")
         self.conflict.setVisible(bool(others))
@@ -1287,7 +1300,7 @@ class JobDialog(QDialog):
         rows = [x for x in self.db.status_suggestions(self.jid) if x[0] not in dismissed]
         for text, kind, rid, new in rows:
             h = QHBoxLayout()
-            lb = QLabel("💡 " + text)
+            lb = QLabel(rich("idee", text, "#2563eb"))
             lb.setWordWrap(True)
             h.addWidget(lb, 1)
             ok = QPushButton("Übernehmen")
@@ -1341,7 +1354,7 @@ class JobDialog(QDialog):
                 render_document_pdf(db, rid, tmp)
             except Exception as e:
                 return ("html", f"Vorschau nicht möglich: {e}", cap)
-            return ("pdf", str(tmp), cap, "✎ Entwurf – noch nicht verschickt. So würde es aussehen."
+            return ("pdf", str(tmp), cap, "Entwurf – noch nicht verschickt. So würde es aussehen."
                     if d["status"] == "Entwurf" else "")
         if kind == "book":
             b = db.one("SELECT b.*, c.name kat FROM bookings b LEFT JOIN categories c ON c.id=b.kategorie_id "
@@ -1579,7 +1592,7 @@ class JobDialog(QDialog):
         ar.addWidget(button("Vorschlag", self.ablauf_preset))
         ar.addWidget(button("Nach Uhrzeit sortieren", self.ablauf_sort))
         ar.addStretch()
-        ar.addWidget(button("📄 Als PDF …", self.ablauf_pdf, "primary"))
+        ar.addWidget(button("rechnung|Als PDF …", self.ablauf_pdf, "primary"))
         left.addLayout(ar)
         g.addLayout(left, 3)
         right = QFormLayout()
@@ -1621,7 +1634,7 @@ class JobDialog(QDialog):
                     w = QLineEdit(str(vals.get(key, "")))
                 right.addRow(label, w)
                 self.bf[key] = w
-        fb = button("✉ Fragebogen per E-Mail …", self.send_fragebogen)
+        fb = button("mail|Fragebogen per E-Mail …", self.send_fragebogen)
         fb.setToolTip("Schickt dem Kunden die Fragen (Einstellungen → Rechnungen & Texte) als E-Mail-Entwurf. "
                       "Die Antworten trägst du dann hier ein.")
         right.addRow("", fb)
@@ -1682,11 +1695,11 @@ class JobDialog(QDialog):
     def send_fragebogen(self):
         if not self.ensure_saved():
             return
-        from .docops import send_plain_mail, fragebogen_text
+        from .docops import open_mail, fragebogen_text
         j = self.db.job(self.jid)
         c = self.db.one("SELECT * FROM contacts WHERE id=?", (j["contact_id"],)) if j["contact_id"] else None
         betreff, text = fragebogen_text(self.db, j, c)
-        how = send_plain_mail(c["email"] if c else "", betreff, text)
+        how = open_mail(c["email"] if c else "", betreff, text)
         self.window().statusBar().showMessage(f"Fragebogen als Entwurf geöffnet ({how})", 6000) \
             if hasattr(self.window(), "statusBar") else None
 
@@ -1924,10 +1937,8 @@ class JobDialog(QDialog):
                 f"eure Bilder sind fertig! Hier geht es zur Galerie:\n{link}\n"
                 + (f"Passwort: {pw}\n" if pw else "") +
                 f"\nViel Freude damit!\n\nLiebe Grüße\n{own['name'] or ''}")
-        from urllib.parse import quote as q
-        url = (f"mailto:{(c['email'] if c else '') or ''}?subject={q('Eure Galerie – ' + self.titel.text().strip())}"
-               f"&body={q(body)}")
-        QDesktopServices.openUrl(QUrl(url))
+        from .docops import open_mail
+        open_mail(c["email"] if c else "", "Eure Galerie – " + self.titel.text().strip(), body)
 
     def verl_update(self, *_):
         s = self.verl_std.value() * self.verl_satz.value()
@@ -1956,12 +1967,6 @@ class JobDialog(QDialog):
         j = self.db.job(self.jid)
         self.status.setCurrentText(j["status"])
         self.refresh_links()
-
-    def _job_invoice(self, fn):
-        if not self.ensure_saved():
-            return
-        if fn(self.db, self.jid, self):
-            self.refresh_links()
 
     # ------------------------------------------------ Packlisten-Vorlagen
     def fill_tpl_menu(self):

@@ -18,7 +18,7 @@ HOTKEYS = [
      "Allgemein"),
     ("importieren", "Ctrl+I", "Importieren …", "Öffnet den Import (Kontoauszug, Belege, sevdesk …).", "Allgemein"),
     ("mail", "Ctrl+M", "Mail-Seitenleiste ein/aus", "Dein Webmail rechts neben Quittly.", "Allgemein"),
-    ("privat", "Ctrl+Shift+P", "Privatmodus 👓 ein/aus", "Wie ein Klick auf das Logo.", "Allgemein"),
+    ("privat", "Ctrl+Shift+P", "Privatmodus ein/aus", "Wie ein Klick auf das Logo.", "Allgemein"),
     ("sichern", "Ctrl+S", "Sicherung erstellen",
      "Im Hauptfenster: Sicherungs-ZIP mit allen Daten und Belegen erstellen.", "Allgemein"),
     ("dialog_speichern", "Ctrl+S", "Fenster speichern",
@@ -54,10 +54,6 @@ def set_all(values):
     st = _st()
     for key, seq in values.items():
         st.setValue(f"hotkeys/{key}", seq)
-
-
-def reset_all():
-    _st().remove("hotkeys")
 
 
 def native(seq):
@@ -141,7 +137,7 @@ class HotkeyManager:
     def _focus_search(self):
         tab = self._current_tab()
         edits = [e for e in tab.findChildren(QLineEdit)
-                 if e.isVisible() and (e.placeholderText().startswith("🔍") or "such" in e.placeholderText().lower())]
+                 if e.isVisible() and (e.property("suchfeld") or "such" in e.placeholderText().lower())]
         if edits:
             edits[0].setFocus()
             edits[0].selectAll()

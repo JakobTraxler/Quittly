@@ -14,7 +14,7 @@ from . import dialogs as D
 from . import export
 from .backup import BackupManager
 from .core import APP_TITLE, VERSION, Config, Database
-from .icons import icon
+from .icons import icon, rich
 from . import theme as T
 from .pdf_rechnung import ASSETS, load_fonts
 from .tabs import (BankTab, BuchungenTab, ContactsTab, DocumentsTab, EquipmentTab, OverviewTab, ProductsTab,
@@ -319,15 +319,15 @@ class MainWindow(QMainWindow):
         br = QHBoxLayout()
         br.setContentsMargins(6, 0, 0, 0)
         self.brand_icon = QLabel()
-        self.brand_icon.setFixedSize(30, 30)
+        self.brand_icon.setFixedSize(36, 36)
         self.brand = QLabel()
         self.brand.setObjectName("brand")
         br.addWidget(self.brand_icon)
         br.addWidget(self.brand, 1)
-        # Logo/Name anklicken → Privatmodus 👓 ein/aus
+        # Logo/Name anklicken → Privatmodus ein/aus
         for w in (self.brand_icon, self.brand):
             w.setCursor(Qt.PointingHandCursor)
-            w.setToolTip("Klick: Privatmodus 👓 ein/aus\n(zeigt zusätzlich private Einnahmen/Ausgaben – nie in der "
+            w.setToolTip("Klick: Privatmodus ein/aus\n(zeigt zusätzlich private Einnahmen/Ausgaben – nie in der "
                          "Steuer)")
             w.mousePressEvent = lambda e: e.button() == Qt.LeftButton and self.toggle_private()
         self.save_btn = QToolButton()
@@ -368,23 +368,10 @@ class MainWindow(QMainWindow):
         imp.setToolTip("Kontoumsätze, Rechnungs-PDFs, Excel oder sevdesk-Export übernehmen")
         imp.clicked.connect(lambda: self.import_any())
         row.addWidget(imp)
-        exp = QToolButton()
-        exp.setText("⤓  Exportieren && Abschluss  ▾")
-        exp.setPopupMode(QToolButton.InstantPopup)
-        exp.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        m = QMenu(self)
-        m.addAction("Einnahmen-Ausgaben-Rechnung (Zeitraum wählbar) …", lambda: D.ExportDialog(self, "eur").exec())
-        m.addAction("Steuererklärung E1a – Ausfüllhilfe …", lambda: D.ExportDialog(self, "e1a").exec())
-        m.addAction("Paket für die Steuerberatung (ZIP) …", lambda: D.ExportDialog(self, "stb").exec())
-        m.addSeparator()
-        m.addAction("Jahresübersicht als Excel (.xlsx) …", lambda: self.do_export("xlsx"))
-        m.addAction("Jahresübersicht als PDF …", lambda: self.do_export("pdf"))
-        m.addAction("Alle Belege des Jahres als ZIP …", lambda: self.do_export("zip"))
-        m.addSeparator()
-        m.addAction(icon("abschluss", "#374151", 16), "Jahresabschluss …", self.year_end)
-        m.addAction("📁  Datenordner öffnen", lambda: D.open_file(self.db.data_dir))
-        exp.setMenu(m)
-        exp.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        exp = QPushButton("  Exportieren && Abschluss …")
+        exp.setIcon(icon("export", "#374151", 16))
+        exp.setToolTip("Einnahmen-Ausgaben-Rechnung, E1a, Paket für die Steuerberatung, Belege, Jahresabschluss")
+        exp.clicked.connect(lambda: D.ExportDialog(self).exec())
         row.addWidget(exp)
         sl.addLayout(row)
         ver = QLabel(f"Version {VERSION}")
@@ -447,17 +434,21 @@ class MainWindow(QMainWindow):
         name = self.db.setting("app_name", APP_TITLE) or APP_TITLE
         firma = self.db.setting("firmenname")
         self.setWindowTitle(f"{name} – {firma}" if firma else name)
-        self.brand.setText(name)
+        self.brand.setText(T.wordmark() if name == "Quittly" else name)
         self.brand_sub.setText(firma or "Einnahmen · Ausgaben · Rechnungen")
         ic = self.db.resolve(self.db.setting("app_icon"))
-        pm = QPixmap(str(ic)) if ic else T.recolor_pixmap(QPixmap(str(ASSETS / "icon.png")))
-        self.setWindowIcon(QIcon(pm))
+        pm = QPixmap(str(ic)) if ic else T.app_pixmap(512)        # Adler in der Farbe des Farbschemas
+        qicon = QIcon(pm) if ic else T.app_icon()
+        self.setWindowIcon(qicon)
         if sys.platform == "darwin":            # Dock: Apple-Icon-Raster, sonst wirkt das Icon zu groß
             from .imaging import mac_dock_image
             QApplication.instance().setWindowIcon(QIcon(QPixmap.fromImage(mac_dock_image(pm.toImage()))))
         else:
-            QApplication.instance().setWindowIcon(QIcon(pm))
-        self.brand_icon.setPixmap(pm.scaled(28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            QApplication.instance().setWindowIcon(qicon)
+        dpr = max(self.devicePixelRatioF(), 1.0)
+        small = pm.scaled(round(34 * dpr), round(34 * dpr), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        small.setDevicePixelRatio(dpr)
+        self.brand_icon.setPixmap(small)
 
     def first_run(self):
         dlg = D.SetupDialog(self.db, self)
@@ -490,9 +481,6 @@ class MainWindow(QMainWindow):
         self.apply_branding()
         self.fill_years(select="aktuell")
         self.refresh()
-
-    def year_end(self):
-        D.YearEndDialog(self.db, self.backup, self.year(), self).exec()
 
     # -- Jahr
     def fill_years(self, select="aktuell"):
@@ -529,25 +517,6 @@ class MainWindow(QMainWindow):
             self.refresh()
 
     # -- Export
-    def do_export(self, kind):
-        y = self.year()
-        name = f"Quittly_{y or 'Gesamt'}"
-        filt = {"xlsx": "Excel (*.xlsx)", "pdf": "PDF (*.pdf)", "zip": "ZIP (*.zip)"}[kind]
-        fn, _ = QFileDialog.getSaveFileName(self, "Exportieren", str(Path.home() / "Downloads" / f"{name}.{kind}"), filt)
-        if not fn:
-            return
-        try:
-            if kind == "xlsx":
-                export.export_excel(self.db, y, fn)
-            elif kind == "pdf":
-                export.export_pdf(self.db, y, fn)
-            else:
-                n = export.export_belege_zip(self.db, y, fn)
-                self.statusBar().showMessage(f"{n} Dateien exportiert", 6000)
-            D.open_file(Path(fn).parent)
-        except Exception as e:
-            QMessageBox.critical(self, "Export fehlgeschlagen", str(e))
-
     # -- Backup
     def run_recurring(self):
         """Fällige wiederkehrende Buchungen/Rechnungen anlegen."""
@@ -597,13 +566,13 @@ class MainWindow(QMainWindow):
         from . import mailpanel
         mailpanel.toggle(self)
 
-    # ------------------------------------------------------------ Privatmodus 👓
+    # ------------------------------------------------------------ Privatmodus
     def toggle_private(self):
         from PySide6.QtCore import QSettings
         st = QSettings("Quittly", "Quittly")
         if not self.db.include_private and st.value("privatmodus/erklaert", "0") != "1":
             QMessageBox.information(
-                self, "Privatmodus 👓",
+                self, "Privatmodus",
                 "Im Privatmodus siehst du zusätzlich deine privaten Einnahmen und Ausgaben (und private Fahrten/"
                 "Aufträge). Alle Summen – auch die Kleinunternehmer-Grenze – zeigen dann Privat + Unternehmen.\n\n"
                 "Was du im Privatmodus neu einträgst, wird automatisch als privat markiert.\n\n"
@@ -622,10 +591,10 @@ class MainWindow(QMainWindow):
             side.setStyleSheet(f"QFrame#sidebar {{ background: {T.d('#f5f3ff')}; border-right: 3px solid #7c3aed; }}"
                                if on else "")
         firma = self.db.setting("firmenname")
-        self.brand_sub.setText("👓 Privatmodus – Privat + Unternehmen" if on else
+        self.brand_sub.setText(rich("brille", "Privatmodus – Privat + Unternehmen", "#7c3aed", 13) if on else
                                (firma or "Einnahmen · Ausgaben · Rechnungen"))
         self.brand_sub.setStyleSheet("color:#7c3aed; font-weight:600" if on else "")
-        self.statusBar().showMessage("👓 Privatmodus: private Einträge werden mitgezeigt" if on else
+        self.statusBar().showMessage("Privatmodus: private Einträge werden mitgezeigt" if on else
                                      "Unternehmensmodus: nur betriebliche Einträge", 6000)
 
     # Kontoauszug / Belege irgendwo ins Fenster ziehen (wo kein anderes Ziel ist) → Import

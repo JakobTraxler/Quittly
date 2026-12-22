@@ -9,6 +9,8 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDockWidget, QFormLayo
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget, QComboBox)
 
+from .icons import icon
+
 VORLAGEN = [("Outlook.com / Hotmail", "https://outlook.live.com/mail/"),
             ("Outlook (Microsoft 365 / Firma)", "https://outlook.office.com/mail/"),
             ("GMX", "https://www.gmx.at/"), ("web.de", "https://web.de/"),
@@ -174,7 +176,7 @@ class MailPanel(QWidget):
         self.tabs.tabCloseRequested.connect(self.remove_account)
         self.tabs.setDocumentMode(True)
         lay.addWidget(self.tabs, 1)
-        lab = QLabel("📎 Anhänge (hierher geladen – auf Buchung/Auftrag ziehen):")
+        lab = QLabel("Anhänge (hierher geladen – auf Buchung/Auftrag ziehen):")
         lab.setObjectName("hint")
         lay.addWidget(lab)
         self.files = _Files()
@@ -252,7 +254,7 @@ class MailPanel(QWidget):
         req.accept()
 
     def _add_file(self, path, top=True):
-        it = QListWidgetItem(f"📎 {Path(path).name}")
+        it = QListWidgetItem(icon("clip", "#6b7280", 16), Path(path).name)
         it.setData(Qt.UserRole, str(path))
         it.setToolTip(str(path))
         if top:
@@ -288,7 +290,7 @@ def toggle(main):
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(main, "Mail", f"Die Mail-Leiste konnte nicht gestartet werden:\n{e}")
             return
-        dock = QDockWidget("✉ Mail", main)
+        dock = QDockWidget("Mail", main)
         dock.setObjectName("mailDock")
         dock.setWidget(panel)
         dock.setFeatures(QDockWidget.DockWidgetClosable | QDockWidget.DockWidgetMovable |

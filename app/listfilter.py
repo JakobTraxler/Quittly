@@ -7,6 +7,8 @@ from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDateEdit, QHBoxLayout, QLabel, QPushButton,
                                QTableWidgetItem, QWidget)
 
+from .icons import push
+
 MONATE = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November",
           "Dezember"]
 
@@ -74,7 +76,7 @@ class ListFilter(QWidget):
             self.group = QCheckBox("nach Monaten")
             self.group.setToolTip("Liste nach Monaten gruppieren – mit Zwischensummen")
             h.addWidget(self.group)
-        self.reset = QPushButton("✕ Filter zurücksetzen")
+        self.reset = push("schliessen", "Filter zurücksetzen")
         self.reset.setObjectName("ghost")
         self.reset.setCursor(Qt.PointingHandCursor)
         self.reset.clicked.connect(self.clear)
@@ -169,12 +171,6 @@ class ListFilter(QWidget):
         self._zeit_changed(emit=False)
         self._emit()
 
-    def set_contact(self, cid):
-        if self.kunde is not None:
-            i = self.kunde.findData(cid)
-            if i >= 0:
-                self.kunde.setCurrentIndex(i)
-
     # ------------------------------------------------------------ Prüfen
     def range(self, year):
         """(von, bis) als ISO-Datum oder None (= ganzes Jahr / keine Einschränkung)."""
@@ -238,21 +234,3 @@ def add_group_row(t, text, add_row):
     r = add_row(t, [it])
     t.setSpan(r, 0, 1, t.columnCount())
     return r
-
-
-def fill_grouped(t, rows, date_of, build, add_row, summary=None):
-    """Zeilen (bereits nach Datum sortiert) mit Monats-Überschriften einfügen.
-    build(row) → Liste der Zellen; summary(rows_im_monat) → Zusatztext für die Überschrift."""
-    groups = []
-    for r in rows:
-        key = (date_of(r) or "")[:7]
-        if not groups or groups[-1][0] != key:
-            groups.append((key, []))
-        groups[-1][1].append(r)
-    for key, items in groups:
-        extra = summary(items) if summary else ""
-        add_group_row(t, f"{month_label(key + '-01') if key else 'Ohne Datum'}  ·  {len(items)} "
-                         f"{'Eintrag' if len(items) == 1 else 'Einträge'}" + (f"  ·  {extra}" if extra else ""),
-                      add_row)
-        for r in items:
-            build(r)

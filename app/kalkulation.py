@@ -14,12 +14,15 @@ import json
 from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout,
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QTableWidget,
-                               QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+                               QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .core import eur
+from . import theme as T
+from .icons import img
+from .core import eur, iso_to_de
 
 STANDARD_TAETIGKEITEN = [("Shooting", 90.0), ("Bildbearbeitung", 60.0), ("Vorbereitung & Besprechung", 60.0),
                          ("Fahrtzeit", 30.0)]
@@ -190,13 +193,50 @@ def to_items(db, d, mode="vereinfacht", title=""):
     return out
 
 
+# ---------------------------------------------------------------- Nachkalkulation
+def compare(db, d, jid):
+    """Geplant (Kalkulation) gegen tatsächlich (Zeiten, Fahrten, Ausgaben, Rechnungen des Auftrags).
+    Abnutzung und Fixkosten-Anteil lassen sich nicht messen – sie gehen auf beiden Seiten gleich ein."""
+    from . import timer
+    p = totals(db, d)
+    std = timer.total(db, jid) / 3600
+    km = sum(db.trip_km(t) for t in db.job_trips(jid))
+    fahrt = km * p["km_satz"]
+    reise = [b for b in db.job_bookings(jid) if b["art"] == "A"
+             and not (b["kat_name"] or "").startswith(("Privat", "Storno"))
+             and not db.is_equipment_category(b["kategorie_id"])]
+    mat = sum(db.steuerlich(b) for b in reise)
+    s = db.job_summary(jid)
+    preis = s["verrechnet"]
+    quelle = "verrechnet"
+    if not preis and s["entwurf"]:
+        preis, quelle = s["entwurf"], "Rechnungsentwurf"
+    if not preis and s["angebot"]:
+        preis, quelle = s["angebot"], "laut Angebot"
+    if not preis:
+        quelle = "noch nichts verrechnet"
+    intern = p["abnutzung"] + p["fix"]
+    kosten = fahrt + mat + intern
+    plan_kosten = p["selbstkosten"]
+    plan_akt = {}
+    for l in d["leistungen"]:
+        plan_akt[l["taetigkeit"]] = plan_akt.get(l["taetigkeit"], 0.0) + _f(l["stunden"])
+    ist_akt = {k: v / 3600 for k, v in timer.per_activity(db, jid, only_open=False).items()}
+    return dict(plan=dict(stunden=p["stunden"], km=_f(d.get("fahrt_km")), fahrt=p["fahrt"],
+                          material=p["material"] + p["material_intern"], intern=intern, preis=p["gesamt"],
+                          kosten=plan_kosten, rest=p["gesamt"] - plan_kosten, lohn=p["stundenlohn"]),
+                ist=dict(stunden=std, km=km, fahrt=fahrt, material=mat, intern=intern, preis=preis, kosten=kosten,
+                         rest=preis - kosten, lohn=(preis - kosten) / std if std and preis else None),
+                quelle=quelle, plan_akt=plan_akt, ist_akt=ist_akt)
+
+
 # ---------------------------------------------------------------- Datenbank
 def load(db, cid):
     r = db.one("SELECT * FROM calculations WHERE id=?", (cid,))
     if not r:
         return None
     d = upgrade(json.loads(r["daten"] or "{}"))
-    d["_id"], d["_name"] = r["id"], r["name"]
+    d["_id"], d["_name"], d["_job"] = r["id"], r["name"], r["job_id"]
     return d
 
 
@@ -699,7 +739,7 @@ class CalcEditor(QWidget):
                        f"<td style='color:#6b7280'>&nbsp; {x}</td></tr>" for n, v, x in rows if abs(v) >= 0.005)
         sl = t["stundenlohn"]
         satz = mindest_satz(self.db)
-        warn = (f"<br><span style='color:#b91c1c'>⚠ Stundenlohn unter deinem Mindest-Stundensatz ({eur(satz)}, "
+        warn = (f"<br><span style='color:#b91c1c'>" + img("warnung", "#b91c1c") + f"&nbsp; Stundenlohn unter deinem Mindest-Stundensatz ({eur(satz)}, "
                 f"siehe Grunddaten).</span>" if sl is not None and satz and sl < satz - 0.5 else "")
         self.res.setText(
             f"<table cellspacing='0' cellpadding='1'>{body}</table>"
@@ -707,6 +747,127 @@ class CalcEditor(QWidget):
             + (f" · effektiver Stundenlohn <b>{eur(sl)}</b>" if sl is not None else "") + "</div>"
             f"<div style='font-size:17px; margin-top:4px'><b>Preis für den Kunden: {eur(t['gesamt'])}</b></div>"
             + warn)
+
+
+# ---------------------------------------------------------------- Nachkalkulation (Anzeige)
+class ComparePage(QWidget):
+    """Kalkulation mit einem Auftrag vergleichen: geplant / tatsächlich / Unterschied."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.page, self.main, self.db = page, page.main, page.db
+        self._loading = False
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 10, 0, 0)
+        r = QHBoxLayout()
+        r.addWidget(QLabel("Vergleichen mit Auftrag"))
+        self.job = QComboBox()
+        self.job.setMinimumWidth(340)
+        self.job.currentIndexChanged.connect(self._picked)
+        r.addWidget(self.job)
+        self.b_open = QPushButton("Auftrag öffnen")
+        self.b_open.clicked.connect(lambda: self.main.open_item("job", self.job.currentData(), self))
+        r.addWidget(self.b_open)
+        r.addStretch()
+        lay.addLayout(r)
+        self.info = _hint("Wähl einen Auftrag aus. Quittly vergleicht die Kalkulation dann mit den erfassten Zeiten, "
+                          "Fahrten, Ausgaben und Rechnungen dieses Auftrags.")
+        lay.addWidget(self.info)
+        self.t = _table(["", "Geplant", "Tatsächlich", "Unterschied"])
+        for c in (1, 2, 3):
+            self.t.setColumnWidth(c, 150)
+        self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.t.setSelectionMode(QAbstractItemView.NoSelection)
+        self.t.setFocusPolicy(Qt.NoFocus)
+        lay.addWidget(self.t, 1)
+        self.res = QLabel()
+        self.res.setObjectName("infoCard")
+        self.res.setWordWrap(True)
+        self.res.setTextFormat(Qt.RichText)
+        self.res.setMargin(12)
+        lay.addWidget(self.res)
+
+    def fill(self, jid):
+        """Auftragsliste neu füllen (neueste zuerst) und den gemerkten Auftrag wählen."""
+        self._loading = True
+        self.job.clear()
+        self.job.addItem("— Auftrag wählen —", None)
+        for j in self.db.jobs():
+            self.job.addItem(f"{iso_to_de(j['datum']) + ' · ' if j['datum'] else ''}{j['titel'] or '(ohne Titel)'}", j["id"])
+        self.job.setCurrentIndex(max(self.job.findData(jid), 0) if jid else 0)
+        self._loading = False
+        self.show_result()
+
+    def _picked(self, *_):
+        if self._loading or not self.page.cur:
+            return
+        self.db.run("UPDATE calculations SET job_id=? WHERE id=?", (self.job.currentData(), self.page.cur))
+        self.show_result()
+
+    def _row(self, name, plan, ist, fmt, mehr_gut=False, bold=False, indent=False):
+        r = self.t.rowCount()
+        self.t.insertRow(r)
+        diff = None if plan is None or ist is None else ist - plan
+        vals = [("      " if indent else "") + name, fmt(plan) if plan is not None else "–",
+                fmt(ist) if ist is not None else "–",
+                "" if diff is None or abs(diff) < 0.005 else ("+" if diff > 0 else "−") + fmt(abs(diff))]
+        for c, v in enumerate(vals):
+            it = QTableWidgetItem(v)
+            if c:
+                it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if bold:
+                f = it.font()
+                f.setBold(True)
+                it.setFont(f)
+            if indent:
+                it.setForeground(QColor(T.d("#6b7280")))
+            if c == 3 and v and mehr_gut is not None:
+                gut = (diff > 0) == mehr_gut
+                it.setForeground(QColor("#4ade80" if gut and T.dark() else "#15803d" if gut else
+                                        "#f87171" if T.dark() else "#b91c1c"))
+            self.t.setItem(r, c, it)
+
+    def show_result(self):
+        jid = self.job.currentData()
+        self.b_open.setEnabled(bool(jid))
+        self.info.setVisible(not jid)
+        self.t.setVisible(bool(jid))
+        self.res.setVisible(bool(jid))
+        self.t.setRowCount(0)
+        if not jid:
+            return
+        c = compare(self.db, self.page.ed.collect(), jid)
+        p, i = c["plan"], c["ist"]
+
+        def std(v):
+            return f"{v:.2f}".rstrip("0").rstrip(".").replace(".", ",") + " Std"
+
+        def km(v):
+            return f"{v:g} km".replace(".", ",")
+        self._row("Arbeitszeit", p["stunden"], i["stunden"], std, bold=True)
+        for a in list(c["plan_akt"]) + [x for x in c["ist_akt"] if x not in c["plan_akt"]]:
+            self._row(a, c["plan_akt"].get(a, 0.0), c["ist_akt"].get(a, 0.0), std, indent=True)
+        self._row("Gefahrene Kilometer", p["km"], i["km"], km)
+        self._row("Fahrtkosten", p["fahrt"], i["fahrt"], eur)
+        self._row("Material & Ausgaben", p["material"], i["material"], eur)
+        self._row("Abnutzung + Fixkosten (Schätzung)", p["intern"], i["intern"], eur, mehr_gut=None)
+        self._row("Kosten gesamt", p["kosten"], i["kosten"], eur, bold=True)
+        self._row(f"Preis ({c['quelle']})", p["preis"], i["preis"], eur, True, bold=True)
+        self._row("Bleibt für deine Arbeit", p["rest"], i["rest"] if i["preis"] else None, eur, True, bold=True)
+        self._row("Stundenlohn", p["lohn"], i["lohn"], eur, True, bold=True)
+        if not i["stunden"]:
+            txt = "Für diesen Auftrag sind noch keine Zeiten erfasst (Auftrag → Zeiten) – deshalb gibt es keinen Stundenlohn."
+        elif not i["preis"]:
+            txt = "Noch nichts verrechnet – der tatsächliche Stundenlohn erscheint mit der Rechnung oder dem Angebot."
+        else:
+            satz = mindest_satz(self.db)
+            txt = f"Tatsächlicher Stundenlohn <b>{eur(i['lohn'])}</b>"
+            if p["lohn"] is not None:
+                txt += f" statt geplant {eur(p['lohn'])}"
+            txt += f". Dein Mindest-Stundensatz laut Grunddaten: {eur(satz)}."
+            if i["stunden"] > p["stunden"] * 1.1 and p["stunden"]:
+                txt += f"<br>Du hast {std(i['stunden'] - p['stunden'])} länger gebraucht als kalkuliert."
+        self.res.setText(txt)
 
 
 # ---------------------------------------------------------------- Reiter „Kalkulationen“
@@ -757,7 +918,12 @@ class KalkulationPage(QWidget):
         rl.addLayout(top)
         self.ed = CalcEditor(main)
         self.ed.changed.connect(self.autosave)
-        rl.addWidget(self.ed, 1)
+        self.sub = QTabWidget()
+        self.sub.addTab(self.ed, "Kalkulation")
+        self.cmp = ComparePage(self)
+        self.sub.addTab(self.cmp, "Nachkalkulation")
+        self.sub.currentChanged.connect(lambda i: i == 1 and self.cmp.show_result())
+        rl.addWidget(self.sub, 1)
         self.empty = QLabel("Noch keine Kalkulation – „+ Neue Kalkulation“ legt eine an (z. B. „Hochzeit ganztags“). "
                             "Trag vorher unter Grunddaten deine Stundensätze ein.")
         self.empty.setObjectName("hint")
@@ -780,7 +946,7 @@ class KalkulationPage(QWidget):
         self.list.blockSignals(False)
         ids = [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]
         has = bool(ids)
-        for w in (self.ed, self.b_prod, self.b_ang, self.b_re, self.title):
+        for w in (self.sub, self.b_prod, self.b_ang, self.b_re, self.title):
             w.setVisible(has)
         self.empty.setVisible(not has)
         if has:
@@ -795,6 +961,7 @@ class KalkulationPage(QWidget):
         d = load(self.db, self.cur)
         self.title.setText(d["_name"])
         self.ed.set_data(d)
+        self.cmp.fill(d["_job"])
 
     def autosave(self):
         if self.cur:
