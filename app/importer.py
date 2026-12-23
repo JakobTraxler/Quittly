@@ -363,8 +363,8 @@ def read_excel(db, path):
                 if kat_name:
                     hinweis.append(f"Kategorie „{kat_name}“ passt nicht → Nicht zugeordnet")
         kontakt = str(get("Kontakt") or "").strip()
-        za = str(get("Zahlungsart") or "Bank").strip().capitalize()
-        za = za if za in ("Bank", "Bar") else "Bank"
+        za = str(get("Zahlungsart") or "Bank").strip()
+        za = next((x["name"] for x in db.zahlungsarten() if x["name"].lower() == za.lower()), "Bank")
         try:
             privat = float(get("Privatanteil %") or 0)
             privat = privat * 100 if 0 < privat <= 1 else privat

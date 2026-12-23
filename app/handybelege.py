@@ -566,7 +566,7 @@ def oeffnen(main, parent=None):
     parent = parent or main
     if p and not p.is_dir():
         QMessageBox.information(parent, "Ordner nicht gefunden", f"Der eingestellte Ordner ist gerade nicht erreichbar:\n{p}\n\n"
-                                "Läuft das Cloud-Programm? Ändern kannst du ihn unter Einstellungen → Buchhaltung.")
+                                "Läuft das Cloud-Programm? Ändern kannst du ihn unter Einstellungen → Buchhaltung & Texte.")
         return False
     if not p:
         box = QMessageBox(QMessageBox.Information, "Handy-Belege einrichten", "Belege am Handy scannen, am Computer zuordnen.",

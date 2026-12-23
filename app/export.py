@@ -117,7 +117,7 @@ def export_excel(db, year, path):
             c.fill, c.font = head_fill, head_font
         for r in sorted(db.bookings(art=art, year=year), key=lambda r: r["datum"]):
             row = [iso_to_de(r["datum"]), r["beschreibung"], names.get(r["contact_id"], ""),
-                   r["kat_name"] or "", r["kat_kz"] or "", r["zahlungsart"], r["betrag"]]
+                   r["kat_name"] or "", r["kat_kz"] or "", db.zahlungsart_text(r), r["betrag"]]
             if art == "A":
                 row += [r["privatanteil"] or 0, db.steuerlich(r)]
             row += [", ".join(Path(a["pfad"]).name for a in db.attachments(r["id"])), r["notiz"]]
@@ -344,7 +344,7 @@ def export_eur_excel(db, von, bis, path):
         w2.append([_de(r["datum"]), "Einnahme" if r["art"] == "E" else "Ausgabe", r["beschreibung"],
                    names.get(r["contact_id"], ""), r["kat_name"] or "", r["kat_kz"] or "",
                    r["betrag"] if r["art"] == "E" else -r["betrag"], r["privatanteil"] or 0, r["n_belege"],
-                   r["zahlungsart"], r["notiz"] or ""])
+                   db.zahlungsart_text(r), r["notiz"] or ""])
         w2.cell(w2.max_row, 7).number_format = money
     for col, w in zip("ABCDEFGHIJK", (12, 10, 46, 26, 34, 8, 14, 14, 8, 12, 50)):
         w2.column_dimensions[col].width = w

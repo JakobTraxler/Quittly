@@ -34,6 +34,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Abschreibung (AfA), geringwertige Wirtschaftsgüter, Privatanteile, wiederkehrende Buchungen
 - Handy-Belege: am Handy in einen Cloud-Ordner scannen (PDF, JPG, PNG, HEIC), am PC zuordnen
 - Equipment mit Garantie und Erinnerung vor Ablauf, Kontostand mit dem echten Konto abgleichen
+- Auswahllisten selbst festlegen: Auftrags-Status, Auftragsarten, Einheiten, Zahlungsarten und mehr
 - Steuer-Wiki: die wichtigsten Regeln für Kleinunternehmer in Österreich zum Nachschlagen, mit Suche
 - Export: Einnahmen-Ausgaben-Rechnung, E1a-Kennzahlen, ZIP für die Steuerberatung
 
@@ -101,7 +102,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 1. **Installieren** und Quittly starten.
 2. **Datenordner wählen** – am besten in OneDrive/iCloud, dann hast du automatisch eine Kopie in der Cloud.
 3. **Einstellungen → Firma:** Name, Adresse, IBAN und Logo eintragen (erscheinen auf Rechnungen).
-4. **Einstellungen → Buchhaltung:** Kategorien und Regeln prüfen – die Standard-Kategorien passen zum E1a-Formular.
+4. **Einstellungen → Buchhaltung & Texte:** Kategorien und Regeln prüfen – die Standard-Kategorien passen zum E1a-Formular.
 5. **Kontoauszug importieren** (Importieren … unten links) oder Buchungen von Hand anlegen.
 6. **Erste Rechnung:** Rechnungen & Angebote → *+ Neue Rechnung*.
 7. Am Jahresende: **Exportieren & Abschluss → E1a / Einnahmen-Ausgaben-Rechnung**.

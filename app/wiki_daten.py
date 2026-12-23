@@ -41,7 +41,7 @@ EINTRAEGE = [
               "kürzere Beilage <b>E1a-K</b>.</p><p>Eine eigene Aufstellung musst du nicht mitschicken, aber aufheben. Für Geräte "
               "über der GWG-Grenze brauchst du ein Anlageverzeichnis.</p>",
          beispiel="Werbung kommt in Kennzahl 9200, Reisekosten in 9160.",
-         quittly="Jede Kategorie hat eine Kennzahl (Einstellungen → Buchhaltung). „Exportieren & Abschluss → Steuererklärung (E1a)“ "
+         quittly="Jede Kategorie hat eine Kennzahl (Einstellungen → Buchhaltung & Texte). „Exportieren & Abschluss → Steuererklärung (E1a)“ "
                  "zeigt die Summen zum Abtippen. Vergleiche die Kennzahlen mit dem aktuellen Formular. Das Anlageverzeichnis steckt "
                  "im Excel-Export (Blatt „Equipment“).",
          gesetz="§§ 42, 44 EStG 1988",
@@ -94,7 +94,7 @@ EINTRAEGE = [
          beispiel="RE-2027-001, RE-2027-002, RE-2027-003 …",
          quittly="Die Nummer wird erst beim Fertigstellen fix vergeben, davor siehst du die voraussichtliche. Fertige Rechnungen sind "
                  "gesperrt. „Korrigieren“ storniert die alte und legt eine neue an. Das Format stellst du unter Einstellungen → "
-                 "Rechnungen & Texte ein.",
+                 "Buchhaltung & Texte ein.",
          gesetz="§ 11 Abs. 1 Z 3 lit. h UStG 1994",
          links=[("WKO: Rechnungen richtig ausstellen", _WKO + "rechnung-richtig-ausstellen")]),
     dict(id="erechnung", bereich="Umsatzsteuer & Rechnung", titel="E-Rechnung", bis=2027,
@@ -152,7 +152,7 @@ EINTRAEGE = [
               "die Hälfte der Kilometer betrieblich, gelten statt des Kilometergelds die tatsächlichen Kosten.</p><p>Du brauchst "
               "ein <b>Fahrtenbuch</b> oder andere Unterlagen: Datum, Strecke, Kilometer und Zweck jeder Fahrt.</p>",
          beispiel="Hochzeit in 42 km Entfernung, hin und zurück 84 km → 42 € Ausgabe.",
-         quittly="Das Fahrtenbuch rechnet jede Fahrt mit dem Satz aus Einstellungen → Buchhaltung. Die Grenze von 30.000 km prüft "
+         quittly="Das Fahrtenbuch rechnet jede Fahrt mit dem Satz aus Einstellungen → Buchhaltung & Texte. Die Grenze von 30.000 km prüft "
                  "Quittly nicht, und Kilometerstände erfasst es nicht.",
          gesetz="§ 4 Abs. 4, § 26 Z 4 EStG 1988, Kilometergeldverordnung",
          links=[("BMF: Kilometergeld", "https://www.bmf.gv.at/steuern/fahrzeuge/kilometergeld.html"),
@@ -220,7 +220,7 @@ EINTRAEGE = [
               "<p>Rechnest du damit, über die Grenze zu kommen, melde dich innerhalb eines Monats nach Beginn. Merkst du es erst "
               "später, melde es spätestens acht Wochen nach dem Steuerbescheid, sonst kommt ein Zuschlag dazu.</p><p>Welche Tätigkeit "
               "einen Gewerbeschein braucht, sagt dir die WKO oder die Bezirkshauptmannschaft.</p>",
-         beispiel="", quittly="Die Karte „SVS-Grenze“ vergleicht deinen Gewinn mit der Grenze aus Einstellungen → Buchhaltung. Hast du "
+         beispiel="", quittly="Die Karte „SVS-Grenze“ vergleicht deinen Gewinn mit der Grenze aus Einstellungen → Buchhaltung & Texte. Hast du "
                               "einen Gewerbeschein, blende sie in der Übersicht unter „Anpassen“ aus.",
          gesetz="§ 2 Abs. 1 Z 4, § 4 Abs. 1 GSVG",
          links=[("USP: Neue Selbständige", "https://www.usp.gv.at/themen/mitarbeiter-und-gesundheit/einstellung-mitarbeiter-und-arten-"

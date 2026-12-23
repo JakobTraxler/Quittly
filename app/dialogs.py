@@ -102,9 +102,8 @@ class BookingDialog(QDialog):
         rows = db.contacts(typ) + [r for r in db.contacts() if r["typ"] not in (typ, "Eigene")]
         fill_combo(self.kontakt, rows, db.contact_label, d.get("contact_id"), empty="— kein Kontakt —")
         self.zahlungsart = QComboBox()
-        self.zahlungsart.addItems(["Bank", "Bar"])
-        self.zahlungsart.setToolTip("Bank = über das Konto, Bar = Kassa (Bargeld)")
-        self.zahlungsart.setCurrentText(d.get("zahlungsart") or "Bank")
+        self.zahlungsart.setToolTip("Bank = über das Konto, Bar = Kassa (Bargeld). Eigene Arten: „Anpassen …“")
+        fill_zahlungsart(self.zahlungsart, db, d.get("zahlungsart_name") or d.get("zahlungsart") or "Bank")
         self.privat = QSpinBox()
         self.privat.setRange(0, 100)
         self.privat.setSuffix(" %")
@@ -213,7 +212,7 @@ class BookingDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 16, 22, 14)
         col = "#16a34a" if art == "E" else "#dc2626"
-        sub = (f"{iso_to_de(b['datum'])} · {eur(b['betrag'])} · {b['zahlungsart']}" if b
+        sub = (f"{iso_to_de(b['datum'])} · {eur(b['betrag'])} · {self.db.zahlungsart_text(b)}" if b
                else "Bank oder Bar – Beleg gleich unten anhängen")
         lay.addWidget(DialogHeader("buchungen", col, ("Einnahme" if art == "E" else "Ausgabe")
                                    + (f": {b['beschreibung']}" if b and b["beschreibung"] else
@@ -367,7 +366,7 @@ class BookingDialog(QDialog):
         data = dict(art=self.art, datum=self.datum.date().toString("yyyy-MM-dd"),
                     betrag=self.betrag.value(), beschreibung=self.beschreibung.text().strip(),
                     kategorie_id=self.kategorie.currentData(), contact_id=self.kontakt.currentData(),
-                    zahlungsart=self.zahlungsart.currentText(),
+                    zahlungsart=list_combo_text(self.zahlungsart) or "Bank",
                     privatanteil=self.privat.value() if self.art == "A" else 0,
                     notiz=self.notiz.toPlainText().strip(),
                     invoice_id=self.extra.get("invoice_id"), bank_ref=self.extra.get("bank_ref"),
@@ -605,8 +604,7 @@ class ContactDialog(QDialog):
         self.form = f
         # Person
         self.anrede = QComboBox()
-        self.anrede.addItems(["", "Frau", "Herr", "Divers"])
-        self.anrede.setCurrentText(c["anrede"] if c and c["anrede"] else "")
+        fill_list_combo(self.anrede, db, "anreden", c["anrede"] if c and c["anrede"] else "", leer=True)
         name = (c["name"] if c else "") or ""
         vor, _, nach = name.partition(" ")
         self.vorname = QLineEdit(vor)
@@ -615,8 +613,7 @@ class ContactDialog(QDialog):
         self.firma = QLineEdit(c["firma"] if c else "")
         self.rechtsform = QComboBox()
         self.rechtsform.setEditable(True)
-        self.rechtsform.addItems([""] + RECHTSFORMEN)
-        self.rechtsform.setCurrentText(c["rechtsform"] if c and c["rechtsform"] else "")
+        fill_list_combo(self.rechtsform, db, "rechtsformen", c["rechtsform"] if c and c["rechtsform"] else "", leer=True)
         self.ansprech = QLineEdit(name)
         self.rows_person = [("Anrede", self.anrede), ("Vorname", self.vorname), ("Nachname", self.nachname)]
         self.rows_org = [("Firmenname" if not own else "Firmen-/Markenname", self.firma),
@@ -721,11 +718,11 @@ class ContactDialog(QDialog):
             data["firma"] = ""
             data["name"] = f"{self.vorname.text().strip()} {self.nachname.text().strip()}".strip()
             data["rechtsform"] = ""
-            data["anrede"] = self.anrede.currentText()
+            data["anrede"] = list_combo_text(self.anrede)
         else:
             data["firma"] = self.firma.text().strip()
             data["name"] = self.ansprech.text().strip()
-            data["rechtsform"] = self.rechtsform.currentText().strip()
+            data["rechtsform"] = list_combo_text(self.rechtsform)
             data["anrede"] = ""
         data["kontaktart"] = self.art
         if not (data.get("firma") or data.get("name")):
@@ -936,7 +933,7 @@ class DocumentDialog(QDialog):
         self.btn_prod.setMenu(self.prod_menu)
         self.btn_trip = QPushButton("+ Aus Fahrtenbuch")
         self.btn_trip.setToolTip("Fahrten als Position übernehmen (km × km-Satz für Kunden, Kalkulation & Produkte → "
-                                 "Rechnungen & Texte)")
+                                 "Grunddaten)")
         self.btn_trip.clicked.connect(self.add_trips)
         self._pending_trips = []
         self.btn_del = QPushButton("− Entfernen")
@@ -2975,7 +2972,7 @@ class TemplateEditor(QDialog):
         self.f["akzent"].setMaximumWidth(110)
         self.f["akzent"].textChanged.connect(self.sync_swatches)
         b_prog = QPushButton("Wie Programm")
-        b_prog.setToolTip("Rechnung folgt immer dem Farbschema von Quittly (Einstellungen → Aussehen)")
+        b_prog.setToolTip("Rechnung folgt immer dem Farbschema von Quittly (Einstellungen → Darstellung & Anpassen)")
         b_prog.clicked.connect(lambda: self.set_tpl_color("programm"))
         b_logo = QPushButton("Aus Logo")
         b_logo.setToolTip("Hauptfarbe aus dem Logo übernehmen")
@@ -2989,7 +2986,7 @@ class TemplateEditor(QDialog):
         g1.addRow("Farbschema", cv)
         lr = QHBoxLayout()
         self.f["logo_pfad"] = QLineEdit()
-        self.f["logo_pfad"].setPlaceholderText("Logo aus Einstellungen → Firma & Aussehen")
+        self.f["logo_pfad"].setPlaceholderText("Logo aus Einstellungen → Firma")
         lb = QPushButton("Logo …")
         lb.clicked.connect(self.pick_logo)
         lr.addWidget(self.f["logo_pfad"], 1)
@@ -3626,7 +3623,7 @@ class ReminderDialog(QDialog):
         f.addRow("Stufe", QLabel(f"<b>{titel}</b>"))
         f.addRow("Neue Zahlungsfrist", self.frist)
         f.addRow("Mahnspesen (optional)", self.gebuehr)
-        f.addRow(QLabel("Die Texte der Stufen änderst du in Einstellungen → Rechnungen & Texte, dort steht auch der E-Mail-Text."))
+        f.addRow(QLabel("Die Texte der Stufen änderst du unter Einstellungen → Buchhaltung & Texte → Rechnungen, den E-Mail-Text unter „Mail“."))
         bb = QDialogButtonBox()
         b1 = bb.addButton("Erstellen & anzeigen", QDialogButtonBox.AcceptRole)
         b2 = bb.addButton("Erstellen & per E-Mail senden", QDialogButtonBox.ActionRole)
@@ -4173,7 +4170,7 @@ class ImportDialog(QDialog):
         if kind == "backup":
             QMessageBox.information(self, "Quittly-Sicherung",
                                     "Das ist eine Quittly-Sicherung. Die spielst du unter Einstellungen → "
-                                    "Sicherung & Import → „Wiederherstellen …“ zurück.")
+                                    "Sicherung → „Wiederherstellen …“ zurück.")
             return
         self.run(kind, files)
 
@@ -4307,7 +4304,43 @@ def dialog_footer(left=(), save_text="Speichern", on_save=None, cancel_text="Abb
 
 
 # ------------------------------------------------------------------ Anpassbare Listen („Anpassen …“)
-class ListEditDialog(QDialog):
+class Einbettbar:
+    """Fenster, das auch als Teil einer Seite laufen kann (Einstellungen → Auswahllisten)."""
+    eingebettet = False
+    gespeichert = False
+    nur_fenster = ()            # Titel und Knöpfe, die es nur im eigenen Fenster gibt
+
+    def einbetten(self):
+        self.eingebettet = True
+        self.setWindowFlags(Qt.Widget)
+        self.setObjectName("eingebettet")
+        self.setStyleSheet("#eingebettet { background: transparent; }")
+        for w in self.nur_fenster:
+            w.hide()
+        self.layout().setContentsMargins(0, 0, 0, 0)
+        self.basis = self.stand()
+        return self
+
+    def geaendert(self):
+        return self.stand() != self.basis
+
+    def sichern(self):
+        """Speichern; False, wenn etwas nicht passt (Hinweis wurde angezeigt)."""
+        self.gespeichert = False
+        self.save()
+        return self.gespeichert
+
+    def accept(self):
+        self.gespeichert = True
+        if not self.eingebettet:
+            super().accept()
+
+    def reject(self):
+        if not self.eingebettet:
+            super().reject()
+
+
+class ListEditDialog(Einbettbar, QDialog):
     """Kleine Liste zum Hinzufügen, Umbenennen, Sortieren und Entfernen (z. B. Auftragsart, Einheiten)."""
 
     def __init__(self, db, key, parent=None):
@@ -4322,6 +4355,7 @@ class ListEditDialog(QDialog):
         t = QLabel(LISTEN.get(key, key))
         t.setObjectName("dlgTitle")
         lay.addWidget(t)
+        self.nur_fenster = [t]
         h = QLabel("Doppelklick zum Umbenennen. Schon verwendete Einträge werden beim Umbenennen überall mitgeändert.")
         h.setObjectName("dlgSub")
         h.setWordWrap(True)
@@ -4342,20 +4376,30 @@ class ListEditDialog(QDialog):
                 b.setObjectName("danger")
             col.addWidget(b)
         col.addStretch()
-        b = QToolButton()
-        b.setText("Vorschläge ▾")
-        b.setPopupMode(QToolButton.InstantPopup)
-        b.setToolTip("Fehlende Vorschläge einer Branche zur Liste hinzufügen")
-        from .core import BRANCHEN
-        pm = QMenu(b)
-        for br in BRANCHEN:
-            pm.addAction(f"Vorschläge für {br}" + ("  (deine Branche)" if br == db.branche() else ""),
-                         lambda br=br: self.preset(br))
-        b.setMenu(pm)
+        from .core import BRANCHEN, LISTEN_STANDARD
+        if key in LISTEN_STANDARD:
+            b = QPushButton("Standard ergänzen")
+            b.setToolTip("Fehlende Standard-Einträge wieder zur Liste hinzufügen")
+            b.clicked.connect(lambda *_: self.preset())
+        else:
+            b = QToolButton()
+            b.setText("Vorschläge ▾")
+            b.setPopupMode(QToolButton.InstantPopup)
+            b.setToolTip("Fehlende Vorschläge einer Branche zur Liste hinzufügen")
+            pm = QMenu(b)
+            for br in BRANCHEN:
+                pm.addAction(f"Vorschläge für {br}" + ("  (deine Branche)" if br == db.branche() else ""),
+                             lambda br=br: self.preset(br))
+            b.setMenu(pm)
         col.addWidget(b)
         row.addLayout(col)
         lay.addLayout(row, 1)
-        lay.addWidget(dialog_footer([], "Speichern", self.save, "Abbrechen", self.reject))
+        ft = dialog_footer([], "Speichern", self.save, "Abbrechen", self.reject)
+        lay.addWidget(ft)
+        self.nur_fenster.append(ft)
+
+    def stand(self):
+        return [self.lst.item(i).text().strip() for i in range(self.lst.count())]
 
     def _add(self, text):
         it = QListWidgetItem(text)
@@ -4398,18 +4442,20 @@ class ListEditDialog(QDialog):
             self.lst.takeItem(r)
 
     def preset(self, branche=None):
-        from .core import BRANCHEN_LISTEN
+        from .core import BRANCHEN_LISTEN, LISTEN_STANDARD
+        std = LISTEN_STANDARD.get(self.key)
         branche = branche or self.db.branche()
         have = {self.lst.item(i).text() for i in range(self.lst.count())}
-        neu = [v for v in BRANCHEN_LISTEN[branche].get(self.key, []) if v not in have]
+        neu = [v for v in (std or BRANCHEN_LISTEN[branche].get(self.key, [])) if v not in have]
         for v in neu:
             self._add(v)
         if neu:
             self.lst.scrollToBottom()
             QMessageBox.information(self, "Vorschläge", f"{len(neu)} Eintrag/Einträge hinzugefügt: "
-                                    + ", ".join(neu) + ".\nMit „Speichern“ übernehmen.")
+                                    + ", ".join(neu) + ".")
         else:
-            QMessageBox.information(self, "Vorschläge", f"Alle Vorschläge für {branche} stehen schon in der Liste. "
+            QMessageBox.information(self, "Vorschläge", ("Alle Standard-Einträge" if std else f"Alle Vorschläge für {branche}")
+                                    + " stehen schon in der Liste. "
                                     "Eigene Einträge legst du mit „+ Neu“ an.")
 
     def save(self):
@@ -4429,11 +4475,24 @@ class ListEditDialog(QDialog):
 ANPASSEN = "Anpassen …"
 
 
-def fill_list_combo(cb, db, key, current=None):
+def fill_zahlungsart(cb, db, current):
+    """Zahlungsarten (Bank, Bar und eigene); unten steht „Anpassen …“."""
+    from .auswahllisten import ZahlungsartenDialog
+    _fill_combo_anpassen(cb, [x["name"] for x in db.zahlungsarten()], current,
+                         lambda: ZahlungsartenDialog(db, cb.window()).exec(),
+                         lambda last: fill_zahlungsart(cb, db, last))
+
+
+def fill_list_combo(cb, db, key, current=None, leer=False):
     """Combo mit einer anpassbaren Liste füllen; unten steht „Anpassen …“."""
+    _fill_combo_anpassen(cb, ([""] if leer else []) + list(db.liste(key)), current,
+                         lambda: ListEditDialog(db, key, cb.window()).exec(),
+                         lambda last: fill_list_combo(cb, db, key, last, leer))
+
+
+def _fill_combo_anpassen(cb, vals, current, bearbeiten, neu_fuellen):
     cb.blockSignals(True)
     cb.clear()
-    vals = list(db.liste(key))
     if current and current not in vals:
         vals.append(current)
     cb.addItems(vals)
@@ -4451,8 +4510,8 @@ def fill_list_combo(cb, db, key, current=None):
         def chosen(i):
             if cb.itemText(i) == ANPASSEN:
                 last = cb._last
-                if ListEditDialog(db, key, cb.window()).exec():
-                    fill_list_combo(cb, db, key, last)
+                if bearbeiten():
+                    neu_fuellen(last)
                 else:
                     cb.blockSignals(True)
                     cb.setCurrentText(last)
@@ -4467,7 +4526,7 @@ def list_combo_text(cb):
     return "" if t == ANPASSEN else t
 
 
-class PackVorlagenDialog(QDialog):
+class PackVorlagenDialog(Einbettbar, QDialog):
     """Packlisten-Vorlagen: links die Vorlagen, rechts die Gegenstände (eine Zeile = ein Gegenstand)."""
 
     def __init__(self, db, parent=None):
@@ -4481,6 +4540,7 @@ class PackVorlagenDialog(QDialog):
         t = QLabel("Packlisten-Vorlagen")
         t.setObjectName("dlgTitle")
         lay.addWidget(t)
+        self.nur_fenster = [t]
         row = QHBoxLayout()
         left = QVBoxLayout()
         self.lst = QListWidget()
@@ -4501,10 +4561,15 @@ class PackVorlagenDialog(QDialog):
         right.addWidget(self.items, 1)
         row.addLayout(right, 3)
         lay.addLayout(row, 1)
-        lay.addWidget(dialog_footer([], "Speichern", self.save, "Abbrechen", self.reject))
+        ft = dialog_footer([], "Speichern", self.save, "Abbrechen", self.reject)
+        lay.addWidget(ft)
+        self.nur_fenster.append(ft)
         self._cur = None
         if self.lst.count():
             self.lst.setCurrentRow(0)
+
+    def stand(self):
+        return [(k, list(v)) for k, v in self.data.items()]
 
     def show_tpl(self, name):
         self._cur = None
@@ -4800,8 +4865,7 @@ class RecurringEditDialog(QDialog):
             f.addRow("Kategorie", self.kat)
             self.fill_kat(data.get("kategorie_id"))
             self.za = QComboBox()
-            self.za.addItems(["Bar", "Bank"])
-            self.za.setCurrentText(data.get("zahlungsart") or "Bar")
+            fill_zahlungsart(self.za, db, data.get("zahlungsart") or "Bar")
             f.addRow("Zahlungsart", self.za)
             w = QLabel("Tipp: Kommt die Zahlung über die Bank, legt sie dein Bankimport ohnehin an – dann lieber "
                        "eine Kategorie-Regel nutzen. Kommt sie trotzdem über den Bankimport, schlägt Quittly vor, beide zusammenzuführen.")
@@ -4831,7 +4895,7 @@ class RecurringEditDialog(QDialog):
             data = dict(vorlage_doc=self.src.currentData())
         else:
             data = dict(art=self.b_art.currentData(), betrag=self.betrag.value(), kategorie_id=self.kat.currentData(),
-                        zahlungsart=self.za.currentText(), beschreibung=self.bez.text().strip())
+                        zahlungsart=list_combo_text(self.za) or "Bar", beschreibung=self.bez.text().strip())
         self.rid = self.db.save_recurring(dict(art=self.art, bezeichnung=self.bez.text().strip(),
                                                intervall=self.intervall.currentText(),
                                                naechstes=self.next.date().toString("yyyy-MM-dd"),

@@ -142,7 +142,8 @@ def menu(t, pos):
         m.addAction("Spaltenbreiten zurücksetzen",
                     lambda: (_settings().remove(f"spalten/{t.objectName()}"), _auto_widths(t)))
     else:
-        m.addAction("Spaltenbreiten passend machen", lambda: t.resizeColumnsToContents())
+        m.addAction("Spaltenbreiten passend machen", lambda: [t.resizeColumnToContents(c) for c in range(len(heads))
+                                                              if not t.isColumnHidden(c)])
     m.exec(h.mapToGlobal(pos))
 
 

@@ -726,7 +726,7 @@ def render_pdf(db, doc, items, out_path, watermark=False):
     lay.pages = pages
     lay.render()
     p.end()
-    # Vertrag / AGB ans Angebot hängen (Einstellungen → Rechnungen & Texte)
+    # Vertrag / AGB ans Angebot hängen (Einstellungen → Buchhaltung & Texte)
     agb = (db.setting("agb_text") or "").strip()
     if doc["typ"] == "Angebot" and agb and db.setting("agb_angebot", "1") == "1":
         try:

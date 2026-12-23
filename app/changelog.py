@@ -3,6 +3,22 @@ Neue Version: oben einen Eintrag ergänzen und core.VERSION anpassen."""
 import html
 
 VERSIONEN = [
+    ("0.17.1", "Dezember 2026", "Einstellungen aufgeräumt, eigene Auswahllisten, Mail-Anhang", {
+        "Einstellungen": [
+            'Neu geordnet: Firma, Darstellung & Anpassen, Buchhaltung & Texte (mit Buchhaltung, Rechnungen, Angebote, Mail, Aufträge), Sicherung, Passwörter, Versionen',
+            'Eine Leiste unten für alles: Übernehmen (speichern und bleiben), Speichern (speichern und zurück), Abbrechen (verwerfen und zurück). Beim Verlassen mit ungespeicherten Änderungen fragt Quittly nach',
+            'Auswahllisten an einem Ort: Auftrags-Status, Auftragsarten, Packlisten, Einheiten, Zahlungsarten, Equipment-Gruppen, Anreden und Rechtsformen selbst festlegen. Auch direkt im Dropdown über „Anpassen …“',
+            'Eigene Zahlungsarten wie PayPal oder Kreditkarte: Du legst fest, ob sie zum Bankkonto oder zur Kassa zählen',
+        ],
+        "Mail": [
+            'Mail im Browser: Quittly versucht, das PDF selbst an die Mail zu hängen, und prüft, ob es wirklich drin ist („PDF ist angehängt“ oder „PDF ist noch nicht angehängt“). Klickst du ohne PDF auf „Senden“, kommt eine Rückfrage',
+        ],
+        "Fehler behoben": [
+            '„Format ändern …“ bei den Rechnungs- und Angebotsnummern in den Einstellungen hat einen Fehler gemeldet',
+            'Equipment: Rechtsklick auf die Spaltenüberschrift → „Spaltenbreiten passend machen“ hat einen Fehler gemeldet',
+            'Equipment-Gruppen und Auftrags-Status umbenennen: Geräte bzw. Aufträge ziehen immer richtig mit, auch beim Tauschen von zwei Namen',
+        ],
+    }),
     ("0.17.0", "Dezember 2026", "Steuer-Wiki, Handy-Belege, Garantie und bessere Rechnungsnummern", {
         "Neu": [
             'Steuer-Wiki (Menü → Ablage): die wichtigsten Steuerregeln für Kleinunternehmer in Österreich, kurz erklärt, mit Beispiel, Gesetzesstelle, Links zu offiziellen Seiten und „So rechnet Quittly“. Mit Suchfeld (z. B. „gwg“), funktioniert ohne Internet',

@@ -242,7 +242,7 @@ def button(text, fn, kind=""):
     b = QPushButton(f" {rest}" if rest else text)
     if rest:
         b.setIcon(icon(ic, "#ffffff" if kind == "primary" else "#374151", 16))
-    b.clicked.connect(fn)
+    b.clicked.connect(lambda *_: fn())      # Qt schickt „angehakt“ (False) mit – das darf nie beim Empfänger landen
     if kind:
         b.setObjectName(kind)
     b.setCursor(Qt.PointingHandCursor)
@@ -353,7 +353,7 @@ def category_combo(db, art, current, on_change):
             main = getattr(w, "settings", None) and w
             if main:
                 main.go("einstellungen")
-                main.settings.tabs.setCurrentIndex(3)
+                main.settings.zeige("Buchhaltung")
             return
         cb._prev = cb.currentIndex()
         on_change(cb.currentData())
@@ -1175,7 +1175,7 @@ class BuchungenTab(QWidget):
         betrag = b["betrag"] if e else -b["betrag"]
         tip = f"Privatanteil {int(b['privatanteil'])} %" if b["privatanteil"] else ""
         items = [cell(iso_to_de(b["datum"]), data=b["id"], sort=(b["datum"], b["id"])),
-                 cell("Bar" if b["zahlungsart"] == "Bar" else "Bank", ic="geld" if b["zahlungsart"] == "Bar" else "bank",
+                 cell(self.main.db.zahlungsart_text(b), ic="geld" if b["zahlungsart"] == "Bar" else "bank",
                       color="#92400e" if b["zahlungsart"] == "Bar" else MUTED),
                  cell(b["beschreibung"], bold=True), cell(names.get(b["contact_id"], ""), data=b["contact_id"]),
                  cat_cell(b),
@@ -1431,7 +1431,7 @@ class BuchungenTab(QWidget):
         pre = None
         if b is not None:
             pre = dict(bezeichnung=b["beschreibung"], art=b["art"], betrag=b["betrag"], kategorie_id=b["kategorie_id"],
-                       zahlungsart=b["zahlungsart"], datum=b["datum"])
+                       zahlungsart=self.main.db.zahlungsart_text(b), datum=b["datum"])
         if D.RecurringEditDialog(self.main.db, None, "buchung", self, prefill=pre).exec():
             self.main.db.process_recurring()
             self.main.changed()
@@ -2848,29 +2848,22 @@ class SettingsTab(QWidget):
         fb = QFormLayout(gb)
         self.firmenname = QLineEdit()
         self.firmenname.setPlaceholderText("z. B. Muster Studio")
-        fr = QHBoxLayout()
-        fr.addWidget(self.firmenname, 1)
-        fr.addWidget(button("Speichern", self.save_branding, "primary"))
-        fb.addRow("Firmen-/Markenname", fr)
+        fb.addRow("Firmen-/Markenname", self.firmenname)
         fb.addRow("", hint("Steht unter dem Programmnamen in der Seitenleiste, im Fenstertitel und in E-Mails ({firma})."))
         pl.addWidget(gb)
-        gbr = QGroupBox("Branche && Auswahllisten")
+        gbr = QGroupBox("Branche")
         fbr = QFormLayout(gbr)
         from .core import BRANCHEN
         self.branche = QComboBox()
         self.branche.addItems(BRANCHEN)
-        self.branche.activated.connect(self.change_branche)
         fbr.addRow("Ich arbeite als", self.branche)
         lr = QHBoxLayout()
-        lr.addWidget(button("Auftragsarten …", lambda: D.ListEditDialog(self.main.db, "auftragsart", self).exec()))
-        lr.addWidget(button("Einheiten …", lambda: D.ListEditDialog(self.main.db, "einheiten", self).exec()))
-        lr.addWidget(button("Packlisten-Vorlagen …", lambda: D.PackVorlagenDialog(self.main.db, self).exec()))
-        lr.addWidget(button("Kategorien …", lambda: self.tabs.setCurrentIndex(3)))
+        lr.addWidget(button("Auswahllisten öffnen", lambda: self.zeige("Auswahllisten")))
         lr.addStretch()
-        fbr.addRow("Listen anpassen", lr)
+        fbr.addRow("Dropdowns anpassen", lr)
         fbr.addRow("", hint("Die Branche bestimmt die Vorschläge (z. B. Auftragsarten, Packlisten, Fragebogen), die "
-                            "Symbole im Menü und die zusätzlichen Felder im Auftrag. Jede Liste kannst du auch direkt "
-                            "im Dropdown über „Anpassen …“ ändern."))
+                            "Symbole im Menü und die zusätzlichen Felder im Auftrag. Beim Wechsel kommen die "
+                            "Vorschläge der neuen Branche zu deinen Listen dazu, deine Einträge bleiben."))
         from .core import BRANCHEN_FELDER
         xr = QHBoxLayout()
         self.br_extra = {}
@@ -2878,7 +2871,6 @@ class SettingsTab(QWidget):
             if not BRANCHEN_FELDER.get(br):
                 continue
             cb = QCheckBox(br)
-            cb.toggled.connect(self.save_branche_extra)
             self.br_extra[br] = cb
             xr.addWidget(cb)
         xr.addStretch()
@@ -2886,6 +2878,8 @@ class SettingsTab(QWidget):
         pl.addWidget(gbr)
         pl.addStretch()
         self.tabs.addTab(pg, "Firma")
+        self.t_look = self._unter("Darstellung && Anpassen")
+        self.t_buch = self._unter("Buchhaltung && Texte")
 
         # --- Aussehen
         pg, pl = _page()
@@ -2944,7 +2938,7 @@ class SettingsTab(QWidget):
         gl.setHorizontalSpacing(18)
         gl.setVerticalSpacing(8)
         gl.addWidget(hint("Klick aufs Symbol = anderes Symbol wählen · rechts die Farbe von Symbol und "
-                          "Überschriften-Balken. Wird sofort übernommen."), 0, 0, 1, 4)
+                          "Überschriften-Balken. Das Menü zeigt die Änderung gleich als Vorschau."), 0, 0, 1, 4)
         self.nav_btns = {}
         from .main_window import NAV
         for i, (key, name, _col) in enumerate(NAV):
@@ -2979,10 +2973,7 @@ class SettingsTab(QWidget):
         gi = QGroupBox("Programmname && Icon")
         fi = QFormLayout(gi)
         self.app_name = QLineEdit()
-        nr = QHBoxLayout()
-        nr.addWidget(self.app_name, 1)
-        nr.addWidget(button("Speichern", self.save_branding, "primary"))
-        fi.addRow("Programmname", nr)
+        fi.addRow("Programmname", self.app_name)
         self.icon_prev = QLabel()
         self.icon_prev.setFixedSize(64, 64)
         self.icon_prev.setObjectName("logoBox")
@@ -2997,17 +2988,21 @@ class SettingsTab(QWidget):
                            "nimmt automatisch die Farbe des Farbschemas an."))
         pl.addWidget(gi)
         pl.addStretch()
-        self.tabs.addTab(pg, "Aussehen")
+        self.t_look.addTab(pg, "Darstellung")
+        from .auswahllisten import AuswahllistenSeite
+        self.listen = AuswahllistenSeite(self.main)
+        self.t_look.addTab(self.listen, "Auswahllisten")
 
         # --- Rechnungen & E-Mail
-        pg, pl = _page()
-        g2 = QGroupBox("Nummern")
-        g2v = QVBoxLayout(g2)
-        f2 = QFormLayout()
-        g2v.addWidget(hint("Texte, Logo, Farbe und Zahlungsziel der Rechnungen stellst du in den Vorlagen ein: "
-                           "Angebote & Rechnungen → Reiter „Vorlagen“ (mit Live-Vorschau)."))
+        (p_re, l_re), (p_an, l_an), (p_ma, l_ma), (p_au, l_au) = _page(), _page(), _page(), _page()
         self.nr_lbl = {}
-        for typ in ("Rechnung", "Angebot"):
+        for typ, ziel in (("Rechnung", l_re), ("Angebot", l_an)):
+            g2 = QGroupBox("Rechnungsnummern" if typ == "Rechnung" else "Angebotsnummern")
+            g2v = QVBoxLayout(g2)
+            f2 = QFormLayout()
+            g2v.addWidget(hint("Texte, Logo, Farbe und " + ("Zahlungsziel" if typ == "Rechnung" else "Gültigkeit") +
+                               " stellst du in den Vorlagen ein: Angebote & Rechnungen → Reiter „Vorlagen“ (mit "
+                               "Live-Vorschau)."))
             nl = QLabel()
             nl.setTextInteractionFlags(Qt.TextSelectableByMouse)
             self.nr_lbl[typ] = nl
@@ -3016,10 +3011,10 @@ class SettingsTab(QWidget):
             nr.addSpacing(12)
             nr.addWidget(button("Format ändern …", lambda typ=typ: self.number_format(typ)))
             nr.addStretch()
-            f2.addRow(f"Nächste {'Rechnung' if typ == 'Rechnung' else 'Angebotsnummer'}", nr)
-        g2v.addLayout(f2)
-        g2v.addWidget(hint("Die Nummer wird erst beim Fertigstellen fix vergeben. Bestehende Rechnungen ändern sich nie."))
-        pl.addWidget(g2)
+            f2.addRow("Nächste Nummer", nr)
+            g2v.addLayout(f2)
+            g2v.addWidget(hint("Die Nummer wird erst beim Fertigstellen fix vergeben. Bestehende Nummern ändern sich nie."))
+            ziel.addWidget(g2)
         g2b = QGroupBox("Mahnungen")
         f2b = QFormLayout(g2b)
         self.texts = {}
@@ -3028,11 +3023,7 @@ class SettingsTab(QWidget):
             e.setMaximumHeight(64 if "text" in key or "schluss" in key else 36)
             self.texts[key] = e
             f2b.addRow(label, e)
-        sv2 = QHBoxLayout()
-        sv2.addWidget(button("Speichern", self.save_invoice, "primary"))
-        sv2.addStretch()
-        f2b.addRow("", sv2)
-        pl.addWidget(g2b)
+        l_re.addWidget(g2b)
 
         # --- E-Mail (gleiche Seite: alle Texte an einem Ort)
         ga = QGroupBox("E-Mail: Versand && Anrede")
@@ -3040,7 +3031,6 @@ class SettingsTab(QWidget):
         self.mail_weg = QComboBox()
         self.mail_weg.addItem("im Mailprogramm (Outlook, Apple Mail …)", "programm")
         self.mail_weg.addItem("im Browser rechts in Quittly (Webmail)", "browser")
-        self.mail_weg.activated.connect(lambda *_: docops.set_mail_weg(self.mail_weg.currentData()))
         fa.addRow("E-Mails öffnen", self.mail_weg)
         self.anr_person, self.anr_firma = QLineEdit(), QLineEdit()
         self.anr_person.setPlaceholderText("z. B. Guten Tag {kunde}, / Hallo {kunde_vorname},")
@@ -3050,7 +3040,7 @@ class SettingsTab(QWidget):
                            "verwendet."))
         for w in (self.anr_person, self.anr_firma):
             w.textChanged.connect(self.mail_preview)
-        pl.addWidget(ga)
+        l_ma.addWidget(ga)
         gm = QGroupBox("E-Mail: Betreff && Text")
         gm.setMinimumHeight(470)
         ml = QHBoxLayout(gm)
@@ -3082,7 +3072,6 @@ class SettingsTab(QWidget):
         left.addWidget(QLabel("Platzhalter (Klick fügt an der Cursor-Position ein):"))
         left.addLayout(chips)
         br = QHBoxLayout()
-        br.addWidget(button("Speichern", self.save_mail, "primary"))
         br.addWidget(button("Diesen Text auf Standard", self.reset_mail))
         br.addStretch()
         left.addLayout(br)
@@ -3100,7 +3089,7 @@ class SettingsTab(QWidget):
         self.mail_betreff.textChanged.connect(self.mail_preview)
         self.mail_text.textChanged.connect(self.mail_preview)
         self._mail_buf = {}
-        pl.addWidget(gm, 1)
+        l_ma.addWidget(gm, 1)
         # Vertrag / AGB
         gv = QGroupBox("Vertrag / AGB zum Angebot")
         fv = QFormLayout(gv)
@@ -3118,9 +3107,8 @@ class SettingsTab(QWidget):
         avr.addWidget(hint("Absätze mit Leerzeile trennen. Eine Zeile mit „#“ am Anfang wird zur Zwischenüberschrift. "
                            "Kein Rechtsrat – lass deine AGB im Zweifel von der WKO oder einem Anwalt prüfen."), 1)
         avr.addWidget(button("Vorlage einfügen", self.agb_template))
-        avr.addWidget(button("Speichern", self.save_agb, "primary"))
         fv.addRow("", avr)
-        pl.addWidget(gv)
+        l_an.addWidget(gv)
         # Fragebogen
         gq = QGroupBox("Fragebogen für Kunden (Auftrag → Ablauf && Wünsche)")
         fq = QFormLayout(gq)
@@ -3130,9 +3118,8 @@ class SettingsTab(QWidget):
         fqr = QHBoxLayout()
         fqr.addWidget(hint("Eine Frage pro Zeile. Leer lassen = Vorschlag für deine Branche."), 1)
         fqr.addWidget(button("Vorschlag laden", self.fragen_preset))
-        fqr.addWidget(button("Speichern", self.save_fragen, "primary"))
         fq.addRow("", fqr)
-        pl.addWidget(gq)
+        l_au.addWidget(gq)
         # Rechnungen aus Aufträgen vorbefüllen
         gp = QGroupBox("Rechnungen aus Aufträgen")
         fp = QFormLayout(gp)
@@ -3149,10 +3136,12 @@ class SettingsTab(QWidget):
         prr.addWidget(hint("Gilt für „+ Rechnung“ und die Schlussrechnung im Auftrag. Der km-Satz wird auch bei "
                            "„+ Aus Fahrtenbuch“ in der Rechnung verwendet. Positionen, die nicht passen, einfach "
                            "aus der Rechnung löschen."), 1)
-        prr.addWidget(button("Speichern", self.save_prefill, "primary"))
         fp.addRow("", prr)
-        pl.addWidget(gp)
-        self.tabs.addTab(pg, "Rechnungen && Texte")
+        l_re.addWidget(gp)
+        for p_, l_, n_ in ((p_re, l_re, "Rechnungen"), (p_an, l_an, "Angebote"), (p_ma, l_ma, "Mail"),
+                           (p_au, l_au, "Aufträge")):
+            l_.addStretch()
+            self.t_buch.addTab(p_, n_)
 
         # --- Kategorien & Regeln
         pg, pl = _page()
@@ -3202,11 +3191,9 @@ class SettingsTab(QWidget):
         self.anfang.setRange(-1e7, 1e7)
         self.anfang.setDecimals(2)
         self.anfang.setSuffix(" €")
-        self.anfang.editingFinished.connect(
-            lambda: (self.main.db.set_setting("bank_anfangssaldo", self.anfang.value()), self.main.changed()))
         ar = QHBoxLayout()
         ar.addWidget(self.anfang)
-        ar.addWidget(button("Mit echtem Kontostand abgleichen …", self.main.balance_check))
+        ar.addWidget(button("Mit echtem Kontostand abgleichen …", self.abgleichen))
         ar.addStretch()
         f3.addRow("Startkapital", ar)
         f3.addRow("", hint("Geld, das schon vor der ersten Buchung am Konto war. Es zählt nie als Einnahme. Am einfachsten "
@@ -3229,7 +3216,6 @@ class SettingsTab(QWidget):
         self.handy_danach = QComboBox()
         self.handy_danach.addItem("in den Unterordner „Erledigt“ verschieben", "verschieben")
         self.handy_danach.addItem("in den Papierkorb legen", "papierkorb")
-        self.handy_danach.activated.connect(lambda *_: self.main.config.set("handy_danach", self.handy_danach.currentData()))
         fh.addRow("Nach dem Eintragen", self.handy_danach)
         self.handy_stat = hint("")
         fh.addRow("", self.handy_stat)
@@ -3241,7 +3227,6 @@ class SettingsTab(QWidget):
         self.svs.setDecimals(2)
         self.svs.setGroupSeparatorShown(True)
         self.svs.setSuffix(" € Gewinn pro Jahr")
-        self.svs.editingFinished.connect(lambda: self.main.db.set_setting("svs_grenze", f"{self.svs.value():.2f}"))
         fs.addRow("Versicherungsgrenze", self.svs)
         fs.addRow("", hint("Wert für 2026: 6.613,20 € (Neue Selbständige, also ohne Gewerbeschein). Er kann sich jedes "
                            "Jahr ändern – aktueller Wert auf svs.at. Die Anzeige in der Übersicht lässt sich dort unter "
@@ -3253,9 +3238,7 @@ class SettingsTab(QWidget):
         self.km_satz.setRange(0, 5)
         self.km_satz.setDecimals(2)
         self.km_satz.setSuffix(" €/km")
-        self.km_satz.editingFinished.connect(lambda: self.main.db.set_setting("km_satz", self.km_satz.value()))
         self.fahrt_start = QLineEdit()
-        self.fahrt_start.editingFinished.connect(lambda: self.main.db.set_setting("fahrt_start", self.fahrt_start.text()))
         f6.addRow("Kilometergeld für dich (Steuer)", self.km_satz)
         f6.addRow("", hint("Amtlich seit 1.1.2025: 0,50 €/km für PKW, max. 30.000 km/Jahr. Das ist deine "
                            "Betriebsausgabe im Fahrtenbuch. Gilt für neue Fahrten."))
@@ -3264,7 +3247,8 @@ class SettingsTab(QWidget):
         f6.addRow("Standard-Startort", self.fahrt_start)
         pl.addWidget(g6)
         pl.addStretch()
-        self.tabs.addTab(pg, "Buchhaltung")
+        self.t_buch.insertTab(0, pg, "Buchhaltung")
+        self.t_buch.setCurrentIndex(0)
 
         # --- Sicherung
         pg, pl = _page()
@@ -3291,20 +3275,15 @@ class SettingsTab(QWidget):
                           "Tipp: Backup-Ordner in OneDrive oder auf eine externe Festplatte – den Datenordner nicht."), 3, 0, 1, 4)
         f1.setColumnStretch(1, 1)
         pl.addWidget(g1)
-        g2 = QGroupBox("Umstieg von sevdesk")
-        f2 = QHBoxLayout(g2)
-        f2.addWidget(hint("Kontoumsätze, Rechnungs-PDFs, Excel-Tabellen und den sevdesk-Export (DATEV-ZIP) übernimmst "
-                          "du über „Importieren …“ unten links – oder Datei einfach ins Fenster ziehen."), 1)
-        pl.addWidget(g2)
         pl.addStretch()
-        self.tabs.addTab(pg, "Sicherung && Import")
+        self.tabs.addTab(pg, "Sicherung")
 
         # --- Tastenkürzel
         pg, pl = _page()
         from . import hotkeys as HK
         from PySide6.QtWidgets import QKeySequenceEdit, QTableWidget
         pl.addWidget(hint("Alle Tastenkürzel von Quittly. In das Feld „Kürzel“ klicken und die neue Tastenkombination "
-                          "drücken · „×“ entfernt ein Kürzel · danach „Speichern“. Am Mac entspricht Strg der ⌘-Taste."))
+                          "drücken · „×“ entfernt ein Kürzel. Am Mac entspricht Strg der ⌘-Taste."))
         self.hk_table = QTableWidget(len(HK.HOTKEYS), 4)
         self.hk_table.setHorizontalHeaderLabels(["Funktion", "Beschreibung", "Kürzel", ""])
         self.hk_table.verticalHeader().setVisible(False)
@@ -3339,16 +3318,14 @@ class SettingsTab(QWidget):
         self.hk_info = hint("")
         hr.addWidget(self.hk_info, 1)
         hr.addWidget(button("Alle auf Standard", self.hk_reset))
-        hr.addWidget(button("Speichern", self.hk_save, "primary"))
         pl.addLayout(hr)
         pl.addStretch()
-        self.tabs.addTab(pg, "Tastenkürzel")
+        self.t_look.addTab(pg, "Tastenkürzel")
 
         # --- Passwort-Tresor
         from .vault import VaultPage
         self.vault = VaultPage(self.main.db)
         self.tabs.addTab(self.vault, icon("schluessel", "#6b7280", 16), "Passwörter")
-        self.hk_load()
 
         # --- Versionen
         pg, pl = _page()
@@ -3383,29 +3360,252 @@ class SettingsTab(QWidget):
         self.versions.setMinimumHeight(560)
         pl.addWidget(self.versions, 1)
         self.tabs.addTab(pg, "Versionen")
+        self._leiste_bauen(lay)
+
+    def _unter(self, name):
+        t = QTabWidget()
+        t.setObjectName("subTabs")
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 6, 0, 0)
+        bl.addWidget(t)
+        self.tabs.addTab(box, name)
+        return t
+
+    def zeige(self, name):
+        """Zu einem Reiter oder Unterreiter springen, z. B. „Auswahllisten“."""
+        for t in (self.t_look, self.t_buch, self.tabs):
+            for i in range(t.count()):
+                if t.tabText(i).replace("&&", "&") == name:
+                    t.setCurrentIndex(i)
+                    if t is not self.tabs:
+                        self.tabs.setCurrentWidget(t.parentWidget())
+                    return
+
+    # ------------------------------------------------------------ Übernehmen · Speichern · Abbrechen (für alle Reiter)
+    def _leiste_bauen(self, lay):
+        foot = QFrame()
+        foot.setObjectName("dlgFoot")
+        h = QHBoxLayout(foot)
+        h.setContentsMargins(4, 10, 4, 6)
+        self.st_lbl = QLabel()
+        self.st_lbl.setObjectName("hint")
+        h.addWidget(self.st_lbl, 1)
+        self.b_ueb = button("Übernehmen", self.anwenden)
+        self.b_ueb.setToolTip("Änderungen speichern und in den Einstellungen bleiben")
+        self.b_sav = button("Speichern", self.speichern, "primary")
+        self.b_sav.setToolTip("Änderungen speichern und zurück zum vorigen Bereich")
+        self.b_abb = button("Abbrechen", self.abbrechen)
+        self.b_abb.setToolTip("Änderungen verwerfen und zurück zum vorigen Bereich")
+        for b in (self.b_ueb, self.b_sav, self.b_abb):
+            h.addWidget(b)
+        lay.addWidget(foot)
+        self._mode, self._akz = "hell", T.BASE
+        self._undo = []             # Kategorien/Regeln wirken sofort – hier steht, wie man sie zurücknimmt
+        self._basis = None
+        db, cfg = self.main.db, self.main.config
+
+        def zeile(w):
+            return w.text, w.setText
+
+        def text(w):
+            return w.toPlainText, w.setPlainText
+
+        def haken(w):
+            return w.isChecked, w.setChecked
+
+        def zahl(w):
+            return (lambda: round(w.value(), 2)), w.setValue
+
+        def wahl(w):
+            return w.currentData, lambda v: w.setCurrentIndex(max(w.findData(v), 0))
+
+        def setze_mail(v):
+            self._mail_buf, self._mail_cur = dict(v), None
+            self.mail_kind_changed()
+
+        def setze_extra(v):
+            for br, cb in self.br_extra.items():
+                cb.setChecked(br in v)
+
+        def setze_hk(v):
+            for k, seq in v.items():
+                self.hk_edits[k].setKeySequence(QKeySequence(seq))
+
+        def setze_look(attr):
+            def f(v):
+                setattr(self, attr, v)
+                self._look_zeigen()
+            return f
+
+        def setze_nav(key):
+            def f(v):
+                cfg.set(key, dict(v))
+                self.main.apply_nav_colors()
+                self._look_zeigen()
+            return f
+        self.F = {"app_name": zeile(self.app_name), "firmenname": zeile(self.firmenname),
+                  "branche": (self.branche.currentText, self.branche.setCurrentText),
+                  "branche_extra": (lambda: tuple(b for b, c in self.br_extra.items() if c.isChecked()), setze_extra),
+                  "mail_weg": wahl(self.mail_weg), "anr_person": zeile(self.anr_person), "anr_firma": zeile(self.anr_firma),
+                  "mail": (lambda: (self._mail_store(), dict(self._mail_buf))[1], setze_mail),
+                  "agb_on": haken(self.agb_on), "agb_titel": zeile(self.agb_titel), "agb_text": text(self.agb_text),
+                  "fragen": text(self.fragen), "prefill": haken(self.prefill), "miet_auf": zahl(self.miet_auf),
+                  "anfang": zahl(self.anfang), "handy_danach": wahl(self.handy_danach), "svs": zahl(self.svs),
+                  "km_satz": zahl(self.km_satz), "fahrt_start": zeile(self.fahrt_start),
+                  "hk": (lambda: {k: e.keySequence().toString(QKeySequence.PortableText) for k, e in self.hk_edits.items()},
+                         setze_hk),
+                  "mode": (lambda: self._mode, setze_look("_mode")), "akzent": (lambda: self._akz, setze_look("_akz")),
+                  "nav_farben": (lambda: dict(cfg.get("nav_farben") or {}), setze_nav("nav_farben")),
+                  "nav_icons": (lambda: dict(cfg.get("nav_icons") or {}), setze_nav("nav_icons"))}
+        for k, e in self.texts.items():
+            self.F["text:" + k] = text(e)
+        self._uhr = QTimer(self)
+        self._uhr.setInterval(300)
+        self._uhr.timeout.connect(self.leiste)
+
+    SOFORT = ("nav_farben", "nav_icons")        # werden als Vorschau gleich angezeigt
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._uhr.start()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self._uhr.stop()
+
+    def _werte(self):
+        return {k: g() for k, (g, _s) in self.F.items()}
+
+    def _anders(self):
+        if self._basis is None:
+            return []
+        return [k for k, v in self._werte().items() if v != self._basis[k]]
+
+    def geaendert(self):
+        return bool(self._basis is not None and (self._undo or self._anders() or self.listen.geaendert()))
+
+    def leiste(self):
+        if getattr(self.main.db, "closing", False):
+            return
+        an = self.geaendert()
+        self.b_ueb.setEnabled(an)
+        self.st_lbl.setText("Nicht gespeicherte Änderungen" if an else "Gilt für alle Reiter der Einstellungen")
+
+    def anwenden(self):
+        """Alles speichern. False = etwas passt nicht (Hinweis kam schon), None = Quittly startet neu."""
+        db, cfg, main = self.main.db, self.main.config, self.main
+        self.setFocus()                           # Eingabe im aktuellen Feld bzw. in der Tabelle abschließen
+        ch = set(self._anders())
+        if "hk" in ch and not self.hk_pruefen():
+            self.zeige("Tastenkürzel")
+            return False
+        listen = self.listen.geaendert()
+        if not self.listen.sichern():
+            self.zeige("Auswahllisten")
+            return False
+        w = self._werte()
+        if "hk" in ch:
+            self.hk_save()
+        if ch & {"app_name", "firmenname"}:
+            self.save_branding()
+        if "branche_extra" in ch:
+            db.set_setting("branche_extra", "|".join(w["branche_extra"]))
+        if "branche" in ch:
+            db.apply_branche(w["branche"])
+        if any(k.startswith("text:") for k in ch):
+            self.save_invoice()
+        if "mail_weg" in ch:
+            docops.set_mail_weg(w["mail_weg"])
+        if ch & {"mail", "anr_person", "anr_firma"}:
+            self.save_mail()
+        if ch & {"agb_on", "agb_titel", "agb_text"}:
+            self.save_agb()
+        if "fragen" in ch:
+            self.save_fragen()
+        if ch & {"prefill", "miet_auf"}:
+            self.save_prefill()
+        for k, name in (("anfang", "bank_anfangssaldo"), ("km_satz", "km_satz"), ("fahrt_start", "fahrt_start")):
+            if k in ch:
+                db.set_setting(name, w[k])
+        if "svs" in ch:
+            db.set_setting("svs_grenze", f"{w['svs']:.2f}")
+        if "handy_danach" in ch:
+            cfg.set("handy_danach", w["handy_danach"])
+        if "mode" in ch:
+            cfg.set("darstellung", w["mode"])
+        if "akzent" in ch:
+            cfg.set("akzent", w["akzent"])
+        self._undo = []
+        self._basis = None
+        if ch or listen:
+            main.jobs.fill_filter()
+        main.apply_nav_colors()
+        main.changed()
+        if self._basis is None:
+            self.refresh()
+        self.leiste()
+        main.statusBar().showMessage("Einstellungen gespeichert", 5000)
+        if ch & {"mode", "akzent"} and QMessageBox.question(
+                self, "Neues Aussehen", "Hell/Dunkel und Farbschema gelten nach einem Neustart von Quittly.\n\n"
+                "Jetzt neu starten?") == QMessageBox.Yes:
+            from PySide6.QtCore import QProcess
+            args = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
+            QProcess.startDetached(sys.executable, args)
+            main.close()
+            return None                           # Fenster ist zu – danach nichts mehr anfassen
+        return True
+
+    def verwerfen(self):
+        if self._basis is None:
+            return
+        self.setFocus()
+        for sql, args in reversed(self._undo):
+            self.main.db.run(sql, args)
+        self._undo = []
+        for k in self.SOFORT:
+            if self.F[k][0]() != self._basis[k]:
+                self.F[k][1](self._basis[k])
+        self._basis = None
+        self.listen.laden(alle=True)
+        self.refresh()
+
+    def _zurueck(self):
+        t = self.main.tabs
+        t.setCurrentIndex(t.vorher if t.vorher is not None and t.vorher != t.currentIndex() else 0)
+
+    def speichern(self):
+        if self.anwenden():
+            self._zurueck()
+
+    def abbrechen(self):
+        self.verwerfen()
+        self._zurueck()
+
+    def darf_weg(self):
+        """Beim Verlassen: ungespeicherte Änderungen speichern oder verwerfen? False = hier bleiben."""
+        if not self.geaendert():
+            return True
+        box = QMessageBox(QMessageBox.Question, "Einstellungen", "Du hast Einstellungen geändert, aber noch nicht "
+                          "gespeichert.", parent=self)
+        sp = box.addButton("Speichern", QMessageBox.AcceptRole)
+        vw = box.addButton("Verwerfen", QMessageBox.DestructiveRole)
+        box.addButton("Hier bleiben", QMessageBox.RejectRole)
+        box.setDefaultButton(sp)
+        box.exec()
+        if box.clickedButton() is sp:
+            return bool(self.anwenden())
+        if box.clickedButton() is vw:
+            self.verwerfen()
+            return True
+        return False
+
+    def abgleichen(self):
+        if "anfang" in self._anders():            # der Abgleich rechnet das Startkapital selbst aus
+            self.anfang.setValue(self._basis["anfang"])
+        self.main.balance_check()
 
     # ------------------------------------------------------------ Branche, AGB, Fragebogen
-    def change_branche(self, *_):
-        db = self.main.db
-        b = self.branche.currentText()
-        if b == db.branche():
-            return
-        r = QMessageBox.question(self, "Branche ändern",
-                                 f"Auf „{b}“ umstellen?\n\nJa = Vorschläge für {b} zu deinen Listen hinzufügen "
-                                 "(Auftragsarten, Einheiten, Packlisten). Deine bisherigen Einträge bleiben.",
-                                 QMessageBox.Yes | QMessageBox.Cancel)
-        if r != QMessageBox.Yes:
-            self.branche.setCurrentText(db.branche())
-            return
-        db.apply_branche(b)
-        self.refresh()
-        self.main.apply_nav_colors()
-        self.main.statusBar().showMessage(f"Branche: {b} – Vorschläge, Symbole und Auftragsfelder angepasst", 6000)
-
-    def save_branche_extra(self, *_):
-        sel = [br for br, cb in self.br_extra.items() if cb.isChecked()]
-        self.main.db.set_setting("branche_extra", "|".join(sel))
-
     AGB_VORLAGE = ("# Leistungsumfang\nDer Umfang der Leistung ergibt sich aus dem Angebot. Zusätzliche Leistungen "
                    "werden gesondert vereinbart und verrechnet.\n\n"
                    "# Termin & Anzahlung\nDer Termin ist mit Eingang der Anzahlung von 30 % verbindlich reserviert. "
@@ -3477,9 +3677,9 @@ class SettingsTab(QWidget):
         from . import hotkeys as HK
         for key, default, *_ in HK.HOTKEYS:
             self.hk_edits[key].setKeySequence(QKeySequence(default))
-        self.hk_info.setText("Standard geladen – „Speichern“ drücken, um es zu übernehmen.")
+        self.hk_info.setText("Standard geladen.")
 
-    def hk_save(self):
+    def hk_pruefen(self):
         from . import hotkeys as HK
         vals = {k: e.keySequence().toString(QKeySequence.PortableText) for k, e in self.hk_edits.items()}
         names = {h[0]: h[2] for h in HK.HOTKEYS}
@@ -3494,11 +3694,14 @@ class SettingsTab(QWidget):
             seen[v] = k
         if clash:
             QMessageBox.warning(self, "Doppelt belegt", "Diese Kürzel sind mehrfach vergeben:\n\n" + "\n".join(clash))
-            return
-        HK.set_all(vals)
+            return False
+        return True
+
+    def hk_save(self):
+        from . import hotkeys as HK
+        HK.set_all({k: e.keySequence().toString(QKeySequence.PortableText) for k, e in self.hk_edits.items()})
         self.main.hotkeys.apply()
         self.main.update_save_tip()
-        self.hk_info.setText("Gespeichert – die Kürzel gelten ab sofort.")
 
     def save_prefill(self):
         db = self.main.db
@@ -3512,9 +3715,41 @@ class SettingsTab(QWidget):
 
     # ------------------------------------------------------------ Laden
     def refresh(self):
+        """Neu laden. Was gerade geändert, aber noch nicht gespeichert ist, bleibt stehen."""
+        offen = {}
+        if self._basis is not None:
+            w = self._werte()
+            offen = {k: w[k] for k in self._anders()}
+        alt = self._basis
+        self._laden()
+        self._basis = self._werte()
+        for k, v in offen.items():
+            if k in self.SOFORT:
+                self._basis[k] = alt[k]
+            else:
+                self.F[k][1](v)
+        self.listen.laden()
+        self.leiste()
+
+    def _look_zeigen(self):
+        for k, b in self.mode_btns.items():
+            b.setChecked(k == self._mode)
+        for b in self.swatches:
+            b.setChecked(b.property("farbe").upper() == self._akz)
+        name = next((n for n, c in T.SCHEMES if c.upper() == self._akz), "Eigene Farbe")
+        self.accent_lbl.setText(f"Gewählt: {name} ({self._akz})" + ("" if self._akz == T.accent() else " – gilt nach einem Neustart"))
+        for key, (ic, b) in self.nav_btns.items():
+            col = self.main.nav_color(key)
+            ic.setIcon(icon(self.main.nav_icon(key), col, 20))
+            b.setIcon(_dot_icon(col))
+            custom = key in (self.main.config.get("nav_farben") or {})
+            b.setText(f"  {col.upper()}" + ("" if custom else "  (Standard)"))
+
+    def _laden(self):
         from PySide6.QtGui import QPixmap
         db = self.main.db
         o = db.own_contact()
+        self.hk_load()
         self.branche.setCurrentText(db.branche())
         _ex = (db.setting("branche_extra") or "").split("|")
         for _br, _cb in self.br_extra.items():
@@ -3546,20 +3781,9 @@ class SettingsTab(QWidget):
         self.info_cards["steuer"].setText(block(("Rechtsform", o["rechtsform"] or "Einzelunternehmen"),
                                                 ("Steuer-Nr.", o["steuernummer"]), ("USt-ID", o["uid"]),
                                                 ("GISA", o["gisa"])))
-        mode = self.main.config.get("darstellung") or "hell"
-        for k, b in self.mode_btns.items():
-            b.setChecked(k == mode)
-        cur = T.accent()
-        for b in self.swatches:
-            b.setChecked(b.property("farbe").upper() == cur)
-        name = next((n for n, c in T.SCHEMES if c.upper() == cur), "Eigene Farbe")
-        self.accent_lbl.setText(f"Aktuell: {name} ({cur})")
-        for key, (ic, b) in self.nav_btns.items():
-            col = self.main.nav_color(key)
-            ic.setIcon(icon(self.main.nav_icon(key), col, 20))
-            b.setIcon(_dot_icon(col))
-            custom = key in (self.main.config.get("nav_farben") or {})
-            b.setText(f"  {col.upper()}" + ("" if custom else "  (Standard)"))
+        self._mode = self.main.config.get("darstellung") or "hell"
+        self._akz = (self.main.config.get("akzent") or T.BASE).upper()
+        self._look_zeigen()
         self.app_name.setText(db.setting("app_name", "Quittly"))
         self.firmenname.setText(db.setting("firmenname"))
         logo = db.resolve(db.setting("logo_pfad"))
@@ -3615,8 +3839,11 @@ class SettingsTab(QWidget):
                                        cell("Einnahme" if art == "E" else "Ausgabe", color=GREEN if art == "E" else RED)])
             self.rules.item(row, 2).setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             self.rules.setCellWidget(row, 1, category_combo(db, art, r["kategorie_id"],
-                                                            lambda k, rid=r["id"]: db.run(
-                                                                "UPDATE rules SET kategorie_id=? WHERE id=?", (k, rid))))
+                                                            lambda k, rid=r["id"], alt=r["kategorie_id"]: (
+                                                                self._undo.append(("UPDATE rules SET kategorie_id=? WHERE "
+                                                                                   "id=?", (alt, rid))),
+                                                                db.run("UPDATE rules SET kategorie_id=? WHERE id=?",
+                                                                       (k, rid)))))
         self.rules.blockSignals(False)
         if not self.rules.property("sized"):
             _apply_widths(self.rules)
@@ -3662,21 +3889,9 @@ class SettingsTab(QWidget):
         self.refresh()
 
     def set_accent(self, col):
-        if col.upper() == T.accent():
-            self.refresh()
-            return
-        self.main.config.set("akzent", col.upper())
-        if QMessageBox.question(self, "Farbschema",
-                                "Das neue Farbschema wird nach einem Neustart von Quittly übernommen.\n\n"
-                                "Jetzt neu starten?") == QMessageBox.Yes:
-            from PySide6.QtCore import QProcess
-            args = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
-            QProcess.startDetached(sys.executable, args)
-            self.main.close()
-            return True        # Fenster ist zu – danach nichts mehr anfassen
-        T.set_accent(col)
-        self.refresh()
-        return False
+        self._akz = col.upper()
+        self._look_zeigen()
+        self.leiste()
 
     def _color_menu(self, key):
         from PySide6.QtWidgets import QMenu
@@ -3730,35 +3945,19 @@ class SettingsTab(QWidget):
         self.refresh()
 
     def reset_look(self):
-        if QMessageBox.question(self, "Auf Standard zurücksetzen",
-                                "Farbschema (Orange), alle Bereichsfarben und Symbole auf Standard zurücksetzen?") != QMessageBox.Yes:
-            return
         self.main.config.set("nav_farben", {})
         self.main.config.set("nav_icons", {})
         self.main.apply_nav_colors()
-        self.main.config.set("darstellung", self.main.config.get("darstellung") or "hell")
-        if T.accent() != T.BASE and self.set_accent(T.BASE):      # fragt nach Neustart
-            return
-        self.refresh()
+        self.set_accent(T.BASE)
 
     def set_mode(self, mode):
-        old = self.main.config.get("darstellung") or "hell"
-        if mode == old:
-            self.refresh()
-            return
-        self.main.config.set("darstellung", mode)
-        if QMessageBox.question(self, "Darstellung", "Die neue Darstellung wird nach einem Neustart von Quittly "
-                                "übernommen.\n\nJetzt neu starten?") == QMessageBox.Yes:
-            from PySide6.QtCore import QProcess
-            args = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
-            QProcess.startDetached(sys.executable, args)
-            self.main.close()
-            return
-        self.refresh()
+        self._mode = mode
+        self._look_zeigen()
+        self.leiste()
 
     def custom_accent(self):
         from PySide6.QtWidgets import QColorDialog
-        c = QColorDialog.getColor(QColor(T.accent()), self, "Eigene Akzentfarbe")
+        c = QColorDialog.getColor(QColor(self._akz), self, "Eigene Akzentfarbe")
         if c.isValid():
             self.set_accent(c.name())
 
@@ -3955,10 +4154,16 @@ class SettingsTab(QWidget):
         cid = self.cats.item(it.row(), 0).data(Qt.UserRole)
         col = {1: "name", 2: "kz"}.get(it.column())
         if col:
-            self.main.db.run(f"UPDATE categories SET {col}=? WHERE id=?", (it.text().strip(), cid))
+            db = self.main.db
+            alt = db.one(f"SELECT {col} v FROM categories WHERE id=?", (cid,))["v"]
+            if alt != it.text().strip():
+                self._undo.append((f"UPDATE categories SET {col}=? WHERE id=?", (alt, cid)))
+                db.run(f"UPDATE categories SET {col}=? WHERE id=?", (it.text().strip(), cid))
 
     def add_cat(self, art):
-        self.main.db.run("INSERT INTO categories(art,name,kz,sort) VALUES(?,?,?,500)", (art, "Neue Kategorie", ""))
+        cid = self.main.db.run("INSERT INTO categories(art,name,kz,sort) VALUES(?,?,?,500)", (art, "Neue Kategorie", ""))
+        self._undo.append(("DELETE FROM categories WHERE id=? AND NOT EXISTS (SELECT 1 FROM bookings WHERE kategorie_id=?)",
+                           (cid, cid)))
         self.refresh()
 
     def del_cat(self):
@@ -3970,25 +4175,42 @@ class SettingsTab(QWidget):
         if n:
             QMessageBox.information(self, "Wird verwendet", f"Die Kategorie wird bei {n} Buchung(en) verwendet.")
             return
+        self._merke_zeilen("rules", "kategorie_id", cid)
+        self._merke_zeilen("categories", "id", cid)
         self.main.db.run("DELETE FROM rules WHERE kategorie_id=?", (cid,))
         self.main.db.run("DELETE FROM categories WHERE id=?", (cid,))
         self.refresh()
 
+    def _merke_zeilen(self, table, col, val):
+        """Zeilen vor dem Löschen merken, damit „Abbrechen“ sie zurückholt."""
+        for r in self.main.db.q(f"SELECT * FROM {table} WHERE {col}=?", (val,)):
+            ks = list(r.keys())
+            self._undo.append((f"INSERT INTO {table}({','.join(ks)}) VALUES({','.join('?' * len(ks))})", tuple(r)))
+
     def rule_changed(self, it):
         if it.column() == 0:
+            rid = it.data(Qt.UserRole)
+            alt = self.main.db.one("SELECT muster FROM rules WHERE id=?", (rid,))["muster"]
+            if alt == it.text().strip():
+                return
+            self._undo.append(("UPDATE rules SET muster=? WHERE id=?", (alt, rid)))
             self.main.db.run("UPDATE rules SET muster=? WHERE id=?", (it.text().strip(), it.data(Qt.UserRole)))
 
     def add_rule(self, art):
         k = self.main.db.unassigned_category(art)
-        self.main.db.run("INSERT INTO rules(muster, art, kategorie_id) VALUES(?,?,?)", ("NEUER SUCHTEXT", art, k))
+        rid = self.main.db.run("INSERT INTO rules(muster, art, kategorie_id) VALUES(?,?,?)", ("NEUER SUCHTEXT", art, k))
+        self._undo.append(("DELETE FROM rules WHERE id=?", (rid,)))
         self.fill_rules()
 
     def del_rule(self):
         for rid in selected_ids(self.rules):
+            self._merke_zeilen("rules", "id", rid)
             self.main.db.run("DELETE FROM rules WHERE id=?", (rid,))
         self.fill_rules()
 
     def apply_rules(self):
+        if self.geaendert() and not self.anwenden():      # Regeln wirken auf Buchungen – vorher speichern
+            return
         n = self.main.db.apply_rules()
         self.main.changed()
         QMessageBox.information(self, "Regeln angewendet", f"{n} Buchung(en) automatisch zugeordnet.")

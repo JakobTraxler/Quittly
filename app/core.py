@@ -10,7 +10,7 @@ from pathlib import Path
 APP_NAME = "Quittly"
 APP_TITLE = "Quittly"
 OLD_APP_NAMES = ("Belegwerk", "FotoBuchhaltung")
-VERSION = "0.17.0"
+VERSION = "0.17.1"
 
 
 # ---------------------------------------------------------------- Hilfen
@@ -269,6 +269,7 @@ MIGRATIONS = [
     # 0.17
     ("equipment", "garantie_bis", "TEXT"), ("equipment", "garantie_notiz", "TEXT DEFAULT ''"),
     ("documents", "zahlungstext", "TEXT"),
+    ("bookings", "zahlungsart_name", "TEXT DEFAULT ''"),
 ]
 
 # Standard-Status für Aufträge – in Quittly frei anpassbar (Name, Farbe, Reihenfolge, „abgeschlossen“)
@@ -349,7 +350,12 @@ BRANCHEN_LISTEN = {
         "packvorlagen": {"Standard": ["Unterlagen", "Laptop", "Ladegeräte"]},
     },
 }
-LISTEN = {"auftragsart": "Auftragsart", "einheiten": "Einheiten / Preisarten", "equipmentgruppen": "Equipment-Gruppen"}
+LISTEN = {"auftragsart": "Auftragsarten", "einheiten": "Einheiten / Preisarten", "equipmentgruppen": "Equipment-Gruppen",
+          "anreden": "Anreden", "rechtsformen": "Rechtsformen"}
+LISTEN_STANDARD = {            # Listen, die nicht von der Branche abhängen
+    "anreden": ["Frau", "Herr", "Divers"],
+    "rechtsformen": ["Einzelunternehmen", "e.U.", "OG", "KG", "GmbH", "FlexCo", "GmbH & Co KG", "AG", "Verein", "Sonstige"],
+}
 BRANCHEN_LISTEN["Fotograf"]["equipmentgruppen"] = ["Kamera", "Objektive", "Beleuchtung", "Zubehör", "IT & Software",
                                                   "Sonstiges"]
 BRANCHEN_LISTEN["DJ"]["equipmentgruppen"] = ["Audio", "Licht & Effekte", "Controller & Laptop", "Kabel & Zubehör",
@@ -403,7 +409,7 @@ BRANCHEN_FELDER = {   # (Schlüssel, Bezeichnung, Art: text | lang | zahl)
     "Sonstiges": [],
 }
 
-RECHTSFORMEN = ["Einzelunternehmen", "e.U.", "OG", "KG", "GmbH", "FlexCo", "GmbH & Co KG", "AG", "Verein", "Sonstige"]
+RECHTSFORMEN = LISTEN_STANDARD["rechtsformen"]
 ICON_AUSWAHL = ["uebersicht", "auftraege", "rechnung", "kontakte", "produkte", "buchungen", "fahrten", "auto",
                 "equipment", "werkzeug", "laptop", "lautsprecher", "musik", "video", "pinsel", "box", "koffer",
                 "kalender", "dokumente", "ordner", "bank", "stern", "herz", "einstellungen"]
@@ -784,6 +790,12 @@ class Database:
         for opt in ("steuerjahr", "leistungsdatum", "privat"):   # nur wenn mitgegeben
             if opt in d:
                 cols.append(opt)
+        d = dict(d)
+        za = d.get("zahlungsart") or "Bank"
+        if za not in ("Bank", "Bar"):                             # eigene Zahlungsart, z. B. PayPal
+            d["zahlungsart"], d["zahlungsart_name"] = self.zahlungsart_konto(za), za
+        d["zahlungsart_name"] = d.get("zahlungsart_name") or ""
+        cols.append("zahlungsart_name")
         if d.get("contact_id") and self.MARK_NO_CONTACT in (d.get("notiz") or ""):   # neu zugeordnet → Hinweis weg
             d = dict(d)
             d["notiz"] = "\n".join(ln for ln in (d["notiz"] or "").split("\n")
@@ -1236,9 +1248,7 @@ class Database:
 
     def save_job_statuses(self, statuses, renames=None):
         """renames = {alter Name: neuer Name} – bestehende Aufträge werden mit umbenannt."""
-        for old, new in (renames or {}).items():
-            if old != new:
-                self.run("UPDATE jobs SET status=? WHERE status=?", (new, old))
+        self._umbenennen("jobs", "status", renames)
         self.set_setting("auftrag_status", json.dumps(statuses, ensure_ascii=False))
 
     def job_status_info(self, name):
@@ -1295,17 +1305,70 @@ class Database:
         except ValueError:
             val = None
         if val is None:
-            val = BRANCHEN_LISTEN[self.branche()][key]
+            val = LISTEN_STANDARD[key] if key in LISTEN_STANDARD else BRANCHEN_LISTEN[self.branche()][key]
         return val
 
+    LISTEN_FELDER = {"auftragsart": [("jobs", "art")], "einheiten": [("document_items", "einheit"), ("products", "einheit")],
+                     "equipmentgruppen": [("equipment", "gruppe")], "anreden": [("contacts", "anrede")],
+                     "rechtsformen": [("contacts", "rechtsform")]}
+
+    def _umbenennen(self, table, col, renames):
+        """Alle Umbenennungen in einem Schritt – so funktioniert auch Tauschen (A→B und B→A)."""
+        r = [(o, n) for o, n in (renames or {}).items() if o and n and o != n]
+        if r:
+            self.run(f"UPDATE {table} SET {col}=CASE {col} " + "WHEN ? THEN ? " * len(r) + f"ELSE {col} END WHERE {col} IN "
+                     f"({','.join('?' * len(r))})", [x for p in r for x in p] + [o for o, _ in r])
+
+    # ------------------------------------------------ Zahlungsarten
+    # bookings.zahlungsart ist immer „Bank“ oder „Bar“ (= wo das Geld zählt); eigene Arten stehen in zahlungsart_name.
+    def zahlungsarten(self):
+        try:
+            own = json.loads(self.setting("liste_zahlungsarten", "") or "[]")
+        except ValueError:
+            own = []
+        return [{"name": "Bank", "konto": "Bank"}, {"name": "Bar", "konto": "Bar"}] + \
+               [{"name": x["name"], "konto": "Bar" if x.get("konto") == "Bar" else "Bank"} for x in own if x.get("name")]
+
+    def save_zahlungsarten(self, rows, renames=None):
+        own = [{"name": x["name"], "konto": x["konto"]} for x in rows if x["name"] not in ("Bank", "Bar")]
+        self.set_setting("liste_zahlungsarten", json.dumps(own, ensure_ascii=False))
+        self._umbenennen("bookings", "zahlungsart_name", renames)
+        for r in self.q("SELECT id, daten FROM recurring"):
+            try:
+                d = json.loads(r["daten"] or "{}")
+            except ValueError:
+                continue
+            if (renames or {}).get(d.get("zahlungsart")):
+                d["zahlungsart"] = renames[d["zahlungsart"]]
+                self.run("UPDATE recurring SET daten=? WHERE id=?", (json.dumps(d, ensure_ascii=False), r["id"]))
+        for x in own:                     # „zählt zu“ gilt auch für bestehende Buchungen
+            self.run("UPDATE bookings SET zahlungsart=? WHERE zahlungsart_name=? AND zahlungsart<>?",
+                     (x["konto"], x["name"], x["konto"]))
+
+    def zahlungsart_konto(self, name):
+        """Zählt diese Zahlungsart zum Konto („Bank“) oder zur Kassa („Bar“)?"""
+        for x in self.zahlungsarten():
+            if x["name"] == name:
+                return x["konto"]
+        r = self.one("SELECT zahlungsart FROM bookings WHERE zahlungsart_name=?", (name,))   # Art wurde entfernt
+        return r["zahlungsart"] if r else "Bank"
+
+    @staticmethod
+    def zahlungsart_text(b):
+        return b["zahlungsart_name"] or ("Bar" if b["zahlungsart"] == "Bar" else "Bank")
+
     def save_liste(self, key, values, renames=None):
+        renames = {o: n for o, n in (renames or {}).items() if o and n and o != n}
+        if key == "equipmentgruppen" and renames:          # Unterordner („Kamera/Objektive“) ziehen mit
+            pfade = set(values) | {e["gruppe"] for e in self.q("SELECT DISTINCT gruppe FROM equipment") if e["gruppe"]}
+            for p in sorted(pfade):
+                alt = next((o for o in renames if p.startswith(o + "/")), None)
+                if alt and p not in renames:
+                    renames[p] = renames[alt] + p[len(alt):]
+            values = list(dict.fromkeys(renames.get(v, v) if v not in renames.values() else v for v in values))
         self.set_setting(f"liste_{key}", json.dumps(values, ensure_ascii=False))
-        for old, new in (renames or {}).items():
-            if key == "auftragsart":
-                self.run("UPDATE jobs SET art=? WHERE art=?", (new, old))
-            elif key == "einheiten":
-                self.run("UPDATE document_items SET einheit=? WHERE einheit=?", (new, old))
-                self.run("UPDATE products SET einheit=? WHERE einheit=?", (new, old))
+        for table, col in self.LISTEN_FELDER.get(key, []):
+            self._umbenennen(table, col, renames)
 
     def apply_branche(self, branche, replace=False):
         """Listen auf die Vorschläge einer Branche setzen (replace) oder fehlende Einträge ergänzen."""
@@ -1748,7 +1811,7 @@ class Database:
         return did
 
     def next_number(self, typ, year):
-        """Nächste freie Nummer im eingestellten Format (Einstellungen → Rechnungen & Texte)."""
+        """Nächste freie Nummer im eingestellten Format (Einstellungen → Buchhaltung & Texte)."""
         from .nummern import naechste
         return naechste(self, typ, int(year))
 

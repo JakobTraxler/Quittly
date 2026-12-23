@@ -142,6 +142,93 @@ def compose_url(konto, to, betreff, text):
     return u.format(*q)
 
 
+# Läuft in der Mailseite (auch in ihren Unterrahmen). Prüft, ob der Dateiname des PDFs in der Mail steht (nicht im
+# geschriebenen Text), und warnt beim Klick auf „Senden“, solange es fehlt.
+_JS_STAND = r"""
+(function(name, warnen){
+  const norm = t => (t||'').replace(/\s+/g,' ').toLowerCase(), ziel = norm(name);
+  function da(root){
+    for (const e of root.querySelectorAll('*')) {
+      if (e.shadowRoot && da(e.shadowRoot)) return true;
+      if (e.closest('[contenteditable=""],[contenteditable="true"],textarea,input,script,style')) continue;
+      for (const a of ['title','aria-label','download','data-filename'])
+        if (norm(e.getAttribute(a)).includes(ziel)) return true;
+      let eigen = '';
+      for (const c of e.childNodes) if (c.nodeType === 3) eigen += c.data;
+      if (norm(eigen).includes(ziel)) return true;
+      if (!e.children.length || e.children.length > 4) continue;
+      const t = norm(e.textContent);
+      if (t.length < ziel.length + 60 && t.includes(ziel)) return true;
+    }
+    return false;
+  }
+  const ok = da(document);
+  window.__quittlyFehlt = warnen && !ok;
+  if (!window.__quittlyWache) {
+    window.__quittlyWache = true;
+    document.addEventListener('click', ev => {
+      if (!window.__quittlyFehlt || !ev.target.closest) return;
+      const b = ev.target.closest('button,[role=button],input[type=submit],a');
+      if (!b) return;
+      const t = [b.getAttribute('aria-label'), b.title, b.value, b.textContent].map(x => (x||'').trim());
+      if (!t.some(x => /^(jetzt )?(senden|send|absenden|abschicken)\b/i.test(x))) return;
+      if (!confirm('Das PDF „' + name + '“ ist noch nicht angehängt.\n\nTrotzdem senden?')) {
+        ev.preventDefault(); ev.stopImmediatePropagation();
+      } else { window.__quittlyFehlt = false; }
+    }, true);
+  }
+  const eingaben = [...document.querySelectorAll('input[type=file]')].filter(i => {
+    const a = (i.accept||'').toLowerCase();
+    return !i.disabled && (!a || a.includes('pdf') || a.includes('*/*') || a.includes('application/'));
+  }).length;
+  const felder = [...document.querySelectorAll('[contenteditable=""],[contenteditable="true"]')].filter(
+    e => e.getBoundingClientRect().height > 40).length;
+  return JSON.stringify({da: ok, eingaben: eingaben, felder: felder});
+})(%s, %s)
+"""
+
+# PDF in die Mail legen: zuerst über das Datei-Feld der Seite, sonst wie „hineinziehen“ auf das Textfeld.
+_JS_ANHAENGEN = r"""
+(function(name, daten, weg){
+  const roh = atob(daten), b = new Uint8Array(roh.length);
+  for (let i = 0; i < roh.length; i++) b[i] = roh.charCodeAt(i);
+  const dt = new DataTransfer();
+  dt.items.add(new File([b], name, {type: 'application/pdf'}));
+  if (weg === 'feld') {
+    const f = [...document.querySelectorAll('input[type=file]')].filter(i => {
+      const a = (i.accept||'').toLowerCase();
+      return !i.disabled && (!a || a.includes('pdf') || a.includes('*/*') || a.includes('application/'));
+    });
+    if (!f.length) return false;
+    const i = f[f.length - 1];
+    i.files = dt.files;
+    i.dispatchEvent(new Event('input', {bubbles: true}));
+    i.dispatchEvent(new Event('change', {bubbles: true}));
+    return true;
+  }
+  const z = [...document.querySelectorAll('[contenteditable=""],[contenteditable="true"]')].filter(
+    e => e.getBoundingClientRect().height > 40).pop();
+  if (!z) return false;
+  const r = z.getBoundingClientRect(), o = {bubbles: true, cancelable: true, composed: true, dataTransfer: dt,
+    clientX: r.x + r.width / 2, clientY: r.y + Math.min(r.height / 2, 60)};
+  for (const n of ['dragenter', 'dragover', 'drop']) z.dispatchEvent(new DragEvent(n, o));
+  return true;
+})(%s, %s, %s)
+"""
+
+
+def _rahmen(page):
+    """Hauptseite und alle Unterrahmen (manche Webmails zeigen die neue Mail in einem Rahmen)."""
+    try:
+        out, i = [page.mainFrame()], 0
+        while i < len(out) and len(out) < 40:
+            out += list(out[i].children())
+            i += 1
+        return out
+    except AttributeError:                  # älteres Qt: nur die Hauptseite
+        return [page]
+
+
 class _ComposeBar(QFrame):
     """Streifen über der Seite, solange eine Mail aus Quittly vorbereitet ist: PDF zum Ziehen, Texte zum Kopieren."""
 
@@ -169,18 +256,134 @@ class _ComposeBar(QFrame):
         self.pdf.itemDoubleClicked.connect(lambda it: panel.open_file(it.data(Qt.UserRole)))
         lay.addWidget(self.pdf)
         row = QHBoxLayout()
-        for name, key in (("Empfänger kopieren", "to"), ("Betreff kopieren", "betreff"), ("Text kopieren", "text")):
+        kl = QLabel("Kopieren:")
+        kl.setObjectName("hint")
+        row.addWidget(kl)
+        for name, key in (("Empfänger", "to"), ("Betreff", "betreff"), ("Text", "text")):
             b = QPushButton(name)
+            b.setToolTip(f"{name} kopieren")
             b.clicked.connect(lambda _=0, k=key, n=name: self.copy(k, n))
             row.addWidget(b)
         row.addStretch()
         lay.addLayout(row)
+        self.b_an = QPushButton("PDF anhängen")
+        self.b_an.setObjectName("primary")
+        self.b_an.setToolTip("Quittly legt das PDF in die geöffnete Mail")
+        self.b_an.clicked.connect(lambda *_: self.anhaengen())
+        self.st = QLabel()
+        self.st.setWordWrap(True)
+        sr = QHBoxLayout()
+        sr.addWidget(self.st, 1)
+        sr.addWidget(self.b_an, 0, Qt.AlignTop)
+        lay.insertLayout(1, sr)
         self.mail = None
+        self.da = False
+        self.uhr = QTimer(self)
+        self.uhr.setInterval(1500)
+        self.uhr.timeout.connect(self.pruefen)
         self.hide()
+
+    # ------------------------------------------------------------ Ist das PDF in der Mail?
+    def _seite(self):
+        v = self.panel.compose_view
+        try:
+            return v.page() if v is not None else None
+        except RuntimeError:
+            return None
+
+    def _js(self, js, fertig=None):
+        """In allen Rahmen der Seite ausführen; fertig(Liste der Ergebnisse) kommt einmal zurück."""
+        from PySide6.QtWebEngineCore import QWebEngineScript
+        page = self._seite()
+        if page is None:
+            return
+        fr = _rahmen(page)
+        erg, rest = [], [len(fr)]
+
+        def einer(x):
+            erg.append(x)
+            rest[0] -= 1
+            if rest[0] == 0 and fertig:
+                fertig(erg)
+        for f in fr:
+            f.runJavaScript(js, QWebEngineScript.ScriptWorldId.ApplicationWorld, einer)
+
+    def pruefen(self):
+        import json
+        if not self.mail or not self.mail["pdf"]:
+            return
+        name, mail = Path(self.mail["pdf"]).name, self.mail
+
+        def fertig(erg):
+            if self.mail is not mail:
+                return
+            st = []
+            for x in erg:
+                try:
+                    st.append(json.loads(x))
+                except (TypeError, ValueError):
+                    pass
+            self._status(any(x["da"] for x in st))
+            offen = any(x["felder"] for x in st)            # das Schreibfeld ist da → die Mail ist offen
+            if offen and not self.da and self.mail["auto"] and not self.mail.get("versucht"):
+                self.anhaengen()
+        self._js(_JS_STAND % (json.dumps(name), "true"), fertig)
+
+    def _status(self, da):
+        self.da = da
+        laeuft = not da and self.mail.get("laeuft")
+        self.b_an.setVisible(not da)
+        self.b_an.setEnabled(not laeuft)
+        col, text = (("#16a34a", "PDF ist angehängt") if da else ("#6b7280", "PDF wird angehängt …") if laeuft else
+                     ("#dc2626", "PDF ist noch nicht angehängt"))
+        self.st.setText(f"<b style='color:{T.c(col)}'>{text}</b>" + (
+            " – das hat nicht automatisch geklappt. Bitte in der Mail auf „Anfügen“ klicken (Quittly nimmt gleich das "
+            "richtige PDF) oder das PDF von hier in die Mail ziehen." if not da and self.mail.get("fehlgeschlagen") else ""))
+
+    def anhaengen(self):
+        """PDF in die offene Mail legen: erst Datei-Feld, nach ein paar Sekunden ohne Erfolg „hineinziehen“."""
+        import base64
+        import json
+        if not self.mail or not self.mail["pdf"] or self.mail.get("laeuft"):
+            return
+        pdf, mail = Path(self.mail["pdf"]), self.mail
+        try:
+            daten = base64.b64encode(pdf.read_bytes()).decode()
+        except OSError as e:
+            QMessageBox.warning(self, "PDF nicht lesbar", str(e))
+            return
+        mail.update(versucht=True, laeuft=True, fehlgeschlagen=False)
+        self._status(False)
+
+        def schritt(wege):
+            if self.mail is not mail:
+                return
+            if self.da or not wege:
+                mail["laeuft"] = False
+                mail["fehlgeschlagen"] = not self.da
+                self._status(self.da)
+                return
+            js = _JS_ANHAENGEN % (json.dumps(pdf.name), json.dumps(daten), json.dumps(wege[0]))
+            self._einmal(js, lambda ok: QTimer.singleShot(5000 if ok else 0, self, lambda: schritt(wege[1:])))
+        schritt(["feld", "ziehen"])
+
+    def _einmal(self, js, fertig):
+        """Nur im ersten Rahmen ausführen, in dem es klappt – sonst hinge das PDF doppelt an der Mail."""
+        from PySide6.QtWebEngineCore import QWebEngineScript
+        page = self._seite()
+        fr = _rahmen(page) if page is not None else []
+
+        def weiter(i):
+            if i >= len(fr):
+                fertig(False)
+                return
+            fr[i].runJavaScript(js, QWebEngineScript.ScriptWorldId.ApplicationWorld,
+                                lambda ok: fertig(True) if ok else weiter(i + 1))
+        weiter(0)
 
     def copy(self, key, name):
         QApplication.clipboard().setText(self.mail[key] or "")
-        self.panel.main.statusBar().showMessage(name.replace(" kopieren", " kopiert – mit Strg+V einfügen"), 4000)
+        self.panel.main.statusBar().showMessage(f"{name} kopiert – mit Strg+V einfügen", 4000)
 
     def start(self, mail, fertig):
         import html
@@ -191,15 +394,24 @@ class _ComposeBar(QFrame):
         self.pdf.clear()
         self.pdf.setVisible(bool(mail["pdf"]))
         if mail["pdf"]:
-            t += ("Dann in der Mail auf „Anfügen“ → „Diesen Computer durchsuchen“ klicken – Quittly nimmt automatisch "
-                  "dieses PDF. Oder das PDF hier in die Mail ziehen:")
+            t += ("Quittly hängt das PDF selbst an." if fertig else "Danach „PDF anhängen“ drücken.")
             it = QListWidgetItem(icon("clip", "#6b7280", 16), Path(mail["pdf"]).name)
             it.setData(Qt.UserRole, str(mail["pdf"]))
             self.pdf.addItem(it)
         self.lbl.setText(t)
+        mail["auto"] = fertig                   # nur wenn Quittly die neue Mail selbst geöffnet hat
+        self.da = False
+        self.st.setVisible(bool(mail["pdf"]))
+        self.b_an.setVisible(bool(mail["pdf"]))
+        if mail["pdf"]:
+            self._status(False)
+            self.uhr.start()
         self.show()
 
     def done(self):
+        if self.mail and self.mail["pdf"]:      # Warnung beim Senden wieder ausschalten
+            self._js("window.__quittlyFehlt = false")
+        self.uhr.stop()
         self.mail = None
         self.hide()
 
@@ -208,7 +420,7 @@ class _ComposeBar(QFrame):
         if not self.mail or not self.mail["pdf"] or self.mail.get("genommen") or not Path(self.mail["pdf"]).exists():
             return None
         self.mail["genommen"] = True
-        self.panel.main.statusBar().showMessage(f"{Path(self.mail['pdf']).name} angehängt", 6000)
+        self.panel.main.statusBar().showMessage(f"{Path(self.mail['pdf']).name} ausgewählt", 6000)
         return str(self.mail["pdf"])
 
 
@@ -231,6 +443,15 @@ def _web_classes():
                 if pdf:
                     return [pdf]
             return super().chooseFiles(mode, alt, typen)
+
+        def javaScriptConfirm(self, origin, text):
+            if self.panel is None or not text.startswith("Das PDF „"):
+                return super().javaScriptConfirm(origin, text)
+            box = QMessageBox(QMessageBox.Warning, "PDF fehlt", text.replace("\n\nTrotzdem senden?", ""), parent=self.panel.main)
+            weiter = box.addButton("Trotzdem senden", QMessageBox.AcceptRole)
+            box.setDefaultButton(box.addButton("Zurück zur Mail", QMessageBox.RejectRole))
+            box.exec()
+            return box.clickedButton() is weiter
 
         def createWindow(self, typ):
             T_ = QWebEnginePage.WebWindowType

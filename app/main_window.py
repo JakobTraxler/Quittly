@@ -252,12 +252,22 @@ class NavTabs(QWidget):
         self.stack.setMinimumWidth(780)      # darf neben dem Browser schmal werden (sonst wächst das Fenster)
         self.nav.currentRowChanged.connect(self._changed)
 
+        self.wache = None           # wird vor dem Wechsel gefragt; False = hier bleiben
+        self.vorher = None          # voriger Bereich (Einstellungen → „Speichern“ geht dorthin zurück)
         self.rows = []              # Zeile im Menü → Seitenindex (None = Gruppenüberschrift)
 
     def _changed(self, row):
         i = self.rows[row] if 0 <= row < len(self.rows) else None
         if i is None:
             return
+        alt = self.stack.currentIndex()
+        if i != alt and self.wache and not self.wache():
+            self.nav.blockSignals(True)
+            self.nav.setCurrentRow(self.rows.index(alt))
+            self.nav.blockSignals(False)
+            return
+        if i != alt:
+            self.vorher = alt
         self.stack.setCurrentIndex(i)
         self.currentChanged.emit(i)
 
@@ -407,6 +417,7 @@ class MainWindow(QMainWindow):
         self._pages = pages
         self.apply_nav_colors()
         self.tabs.currentChanged.connect(lambda _: self.refresh())
+        self.tabs.wache = lambda: self.tabs.currentWidget() is not self.settings or self.settings.darf_weg()
 
         central = QWidget()
         hl = QHBoxLayout(central)
@@ -732,6 +743,9 @@ class MainWindow(QMainWindow):
             pass
 
     def closeEvent(self, ev):
+        if not getattr(self, "_final_done", False) and not self.settings.darf_weg():
+            ev.ignore()
+            return
         self.statusBar().showMessage("Sicherung wird erstellt …")
         QApplication.setOverrideCursor(Qt.WaitCursor)
         QApplication.processEvents()

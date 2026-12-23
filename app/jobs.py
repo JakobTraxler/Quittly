@@ -507,7 +507,7 @@ def _prefill_info(items):
     parts = ([f"{n_t} Fahrt(en)"] if n_t else []) + ([f"{n_m} Mietgegenstand/-gegenstände"] if n_m else []) + \
         (["Verlängerung"] if n_v else [])
     return ("Aus dem Auftrag übernommen: " + ", ".join(parts) + ".\nBitte prüfen – was nicht passt, einfach "
-            "löschen. (Abschalten: Einstellungen → Rechnungen & Texte)")
+            "löschen. (Abschalten: Einstellungen → Buchhaltung & Texte → Rechnungen)")
 
 
 def _offer_items(db, jid):
@@ -1634,7 +1634,7 @@ class JobDialog(QDialog):
                 right.addRow(label, w)
                 self.bf[key] = w
         fb = button("mail|Fragebogen per E-Mail …", self.send_fragebogen)
-        fb.setToolTip("Schickt dem Kunden die Fragen (Einstellungen → Rechnungen & Texte) als E-Mail-Entwurf. "
+        fb.setToolTip("Schickt dem Kunden die Fragen (Einstellungen → Buchhaltung & Texte → Aufträge) als E-Mail-Entwurf. "
                       "Die Antworten trägst du dann hier ein.")
         right.addRow("", fb)
         rw = QWidget()
@@ -2089,7 +2089,7 @@ class JobDialog(QDialog):
 
 
 # ====================================================================== Status anpassen
-class JobStatusDialog(QDialog):
+class JobStatusDialog(D.Einbettbar, QDialog):
     """Eigene Status für Aufträge: Name, Farbe, Bedeutung, Reihenfolge."""
     FARBEN = ["#e0e7ff", "#dbeafe", "#cffafe", "#fef3c7", "#fde68a", "#fed7aa", "#fecaca", "#fbcfe8", "#e9d5ff",
               "#d1fae5", "#a7f3d0", "#f3f4f6"]
@@ -2132,6 +2132,11 @@ class JobStatusDialog(QDialog):
         bb.addWidget(ok)
         bb.addWidget(c)
         lay.addLayout(bb)
+        self.nur_fenster = [ok, c]
+        self.ersatz = {}            # entfernter Status → neuer Status für bestehende Aufträge (erst beim Speichern)
+
+    def stand(self):
+        return [(x["name"], x["farbe"], x["phase"]) for x in self._rows()]
 
     def _color_btn(self, farbe):
         from PySide6.QtWidgets import QToolButton, QMenu
@@ -2214,7 +2219,7 @@ class JobStatusDialog(QDialog):
                                             "sie stattdessen bekommen?", others, 0, False)
             if not ok:
                 return
-            self.db.run("UPDATE jobs SET status=? WHERE status=?", (ziel, orig))
+            self.ersatz[orig] = ziel
         del rows[r]
         self._load(rows)
 
@@ -2233,6 +2238,9 @@ class JobStatusDialog(QDialog):
         renames = {x["orig"]: x["name"] for x in rows if x["orig"]}
         missing = [u for u in used if u and u not in renames and u not in names]
         for u in missing:
+            if self.ersatz.get(u) in names:
+                renames[u] = self.ersatz[u]
+                continue
             ziel, ok = QInputDialog.getItem(self, "Status fehlt", f"Einige Aufträge haben den Status „{u}“, den es "
                                             "nicht mehr gibt. Welchen sollen sie bekommen?", names, 0, False)
             if not ok:
