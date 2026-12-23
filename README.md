@@ -105,12 +105,31 @@ Schon bei sevdesk? Quittly kann den sevdesk-Export (Buchungsstapel + Belege) üb
 
 Alle Daten (Buchungen, Rechnungen, Belege, Sicherungen) liegen **nur lokal** in deinem Datenordner.
 Quittly hat kein Konto und keinen Server. Ins Internet geht es nur für die Karte im Fahrtenbuch
-(OpenStreetMap) und die Update-Suche (GitHub).
+(eingegebene Adressen gehen dabei an Kartendienste wie OpenStreetMap), für die Update-Suche (GitHub) und wenn du
+das eingebaute Mail-Fenster benutzt.
 
-> Quittly ersetzt keine Steuerberatung. Bitte prüfe die Zahlen vor der Abgabe.
+## Bitte vorher lesen
+
+Quittly ist ein **Hobbyprojekt**, der Code ist großteils mit Hilfe von KI entstanden.
+
+- **Keine Steuerberatung, ohne Gewähr:** Prüfe alle Zahlen selbst, bevor du sie ans Finanzamt schickst.
+- **Nur für Kleinunternehmer in Österreich** mit Einnahmen-Ausgaben-Rechnung. Umsatzsteuer, doppelte Buchhaltung und
+  Registrierkasse kann Quittly nicht.
+- **Kein Änderungsprotokoll:** Buchungen lassen sich nachträglich ändern und löschen, ohne dass das festgehalten wird
+  (siehe § 131 BAO). Heb Kontoauszüge, Originalbelege und Sicherungen auf. Wer ein Protokoll braucht, sollte ein anderes
+  Programm verwenden.
+- Das Programm ist nicht zertifiziert und nicht signiert.
 
 ## Selbst bauen
 
 - Windows: `build.bat` · Mac: `bash build_mac.sh`
 - Neue Version veröffentlichen: Versionsnummer in `app/core.py` erhöhen und auf `main` hochladen →
   GitHub baut automatisch und legt ein Release an.
+
+## Lizenz
+
+[GNU General Public License v3.0](LICENSE): Du darfst Quittly frei nutzen, ansehen, ändern und weitergeben. Gibst du
+eine geänderte Version weiter, muss auch ihr Code unter dieser Lizenz offen sein.
+
+Enthaltene Teile anderer: Schrift „Jost“ (SIL Open Font License, `app/assets/fonts/OFL-Jost.txt`) und Leaflet
+(`app/assets/leaflet/LICENSE.txt`).
