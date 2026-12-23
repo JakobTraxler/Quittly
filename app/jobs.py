@@ -630,8 +630,7 @@ def offer_to_invoice(db, offer_id, parent):
             art = "schluss"
     today = date.today()
     nd = dict(typ="Rechnung", datum=today.isoformat(),
-              faellig=(today + timedelta(days=int(db.payment_days(d["contact_id"]) or tpl.get("tage") or 7)))
-              .isoformat(),
+              faellig=db.default_due("Rechnung", today.isoformat(), d["contact_id"], tpl.get("id")),
               contact_id=d["contact_id"], empfaenger=d["empfaenger"], betreff=d["betreff"],
               einleitung=tpl.get("einleitung", ""), schluss=tpl.get("schluss", ""), lieferdatum=today.isoformat(),
               anrede=d["anrede"], kundennummer=d["kundennummer"], vorlage_id=tpl.get("id"), job_id=jid,

@@ -4,13 +4,13 @@ import os
 import shutil
 import sqlite3
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 APP_NAME = "Quittly"
 APP_TITLE = "Quittly"
 OLD_APP_NAMES = ("Belegwerk", "FotoBuchhaltung")
-VERSION = "0.16.3"
+VERSION = "0.17.0"
 
 
 # ---------------------------------------------------------------- Hilfen
@@ -266,6 +266,9 @@ MIGRATIONS = [
     ("contacts", "privat", "INTEGER DEFAULT 0"), ("documents", "bezahlt_ohne_buchung", "INTEGER DEFAULT 0"),
     # 0.16.2
     ("equipment", "verkauf_buchung", "INTEGER"),
+    # 0.17
+    ("equipment", "garantie_bis", "TEXT"), ("equipment", "garantie_notiz", "TEXT DEFAULT ''"),
+    ("documents", "zahlungstext", "TEXT"),
 ]
 
 # Standard-Status für Aufträge – in Quittly frei anpassbar (Name, Farbe, Reihenfolge, „abgeschlossen“)
@@ -992,10 +995,18 @@ class Database:
         elif e:
             self.run("DELETE FROM equipment WHERE id=?", (e["id"],))
 
+    def is_gwg(self, e):
+        """Geringwertig? Es zählt der volle Preis, auch wenn wegen Privatnutzung nur ein Teil abgesetzt wird."""
+        voll = e["preis"] or 0
+        if e["booking_id"]:
+            b = self.one("SELECT betrag FROM bookings WHERE id=?", (e["booking_id"],))
+            voll = max(voll, (b["betrag"] or 0) if b else 0)
+        return voll <= self.GWG_GRENZE
+
     def afa_plan(self, e):
         """{Jahr: Betrag} – Halbjahresregel: Kauf in 2. Jahreshälfte → halbe AfA im 1. Jahr."""
         preis = e["preis"] or 0
-        if preis <= self.GWG_GRENZE or not e["kaufdatum"]:
+        if self.is_gwg(e) or not e["kaufdatum"]:
             return {int((e["kaufdatum"] or "0000")[:4]): preis} if e["kaufdatum"] else {}
         nd = max(int(e["nutzungsdauer"] or 5), 1)
         jahr, monat = int(e["kaufdatum"][:4]), int(e["kaufdatum"][5:7])
@@ -1035,7 +1046,7 @@ class Database:
         rows = self.bookings(year=None)
         if cutoff:
             rows = [r for r in rows if r["datum"][5:10] <= cutoff]
-        afa_items = {e["booking_id"]: e for e in self.equipment() if e["booking_id"] and (e["preis"] or 0) > self.GWG_GRENZE}
+        afa_items = {e["booking_id"]: e for e in self.equipment() if e["booking_id"] and not self.is_gwg(e)}
         afa_kat = self.one("SELECT name, kz FROM categories WHERE art='A' AND name LIKE 'Abschreibung%' LIMIT 1")
         afa_key = ("A", afa_kat["name"] if afa_kat else "Abschreibung (AfA)", afa_kat["kz"] if afa_kat else "9130")
         ein = aus = 0.0
@@ -1127,7 +1138,8 @@ class Database:
                     if src:
                         nd = {k: src[k] for k in ("typ", "contact_id", "empfaenger", "betreff", "einleitung",
                                                   "schluss", "anrede", "kundennummer", "vorlage_id")}
-                        nd.update(typ="Rechnung", datum=nxt, faellig=None, lieferdatum=nxt)
+                        nd.update(typ="Rechnung", datum=nxt, lieferdatum=nxt,
+                                  faellig=self.default_due("Rechnung", nxt, src["contact_id"], src["vorlage_id"]))
                         items = [dict(beschreibung=i["beschreibung"], details=i["details"], menge=i["menge"],
                                       einheit=i["einheit"], preis=i["preis"]) for i in self.document_items(src["id"])]
                         self.save_document(nd, items)
@@ -1151,7 +1163,7 @@ class Database:
         from datetime import date as _d
         d0, d1 = _d.fromisoformat(von), _d.fromisoformat(bis)
         rows = [r for r in self.bookings() if von <= self.tax_date(r) <= bis]
-        afa_items = {e["booking_id"]: e for e in self.equipment() if e["booking_id"] and (e["preis"] or 0) > self.GWG_GRENZE}
+        afa_items = {e["booking_id"]: e for e in self.equipment() if e["booking_id"] and not self.is_gwg(e)}
         afa_kat = self.one("SELECT name, kz FROM categories WHERE art='A' AND name LIKE 'Abschreibung%' LIMIT 1")
         afa_key = ("A", afa_kat["name"] if afa_kat else "Abschreibung (AfA)", afa_kat["kz"] if afa_kat else "9130")
         per_cat, ein, aus = {}, 0.0, 0.0
@@ -1572,6 +1584,13 @@ class Database:
             out.append((self.contact_label(c) if c else "Ohne Kunde", r["summe"] or 0.0, r["anzahl"]))
         return out[:n]
 
+    def warranties_ending(self, days=30):
+        """Geräte, deren Garantie in den nächsten Tagen endet."""
+        h = date.today()
+        return self.q("SELECT * FROM equipment WHERE garantie_bis IS NOT NULL AND garantie_bis BETWEEN ? AND ? "
+                      "AND COALESCE(ausgeschieden_am,'')='' ORDER BY garantie_bis",
+                      (h.isoformat(), (h + timedelta(days=days)).isoformat()))
+
     def todo_counts(self, year=None):
         """Offene Punkte für die Übersicht."""
         y = str(year) if year else None
@@ -1630,7 +1649,7 @@ class Database:
     # -- Vorlagen
     TEMPLATE_KEYS = ["anrede", "einleitung", "schluss", "kleinunternehmer_text", "zahlungsbedingungen",
                      "zahlungshinweis", "gruss", "tage", "akzent", "logo_pfad", "logo_breite", "titel", "stil",
-                     "qr_code"]
+                     "qr_code", "ohne_faellig"]
 
     def templates(self, typ=None):
         if typ:
@@ -1655,7 +1674,7 @@ class Database:
                     schluss="" if re_ else g("angebot_schluss"), kleinunternehmer_text=g("kleinunternehmer_text"),
                     zahlungsbedingungen=g("zahlungsbedingungen") if re_ else "",
                     zahlungshinweis=g("zahlungshinweis") if re_ else "", gruss=g("gruss"),
-                    tage=int(g("zahlungsziel_tage" if re_ else "angebot_gueltig_tage", "7") or 7),
+                    tage=int(g("zahlungsziel_tage" if re_ else "angebot_gueltig_tage", "7") or 7), ohne_faellig="0",
                     akzent="#E74011", logo_pfad=g("logo_pfad"), logo_breite=17.6,
                     titel="Rechnung" if re_ else "Angebot", stil="klassisch")
 
@@ -1686,6 +1705,12 @@ class Database:
                     data = dict(base, stil=stil, akzent=farbe or base.get("akzent") or "#E74011")
                     self.save_template(typ, name, data)
             self.set_setting("design_vorlagen_v1", "1")
+        if self.setting("faellig_optional_v1") != "1":       # vor 0.17 hieß „leer“ nicht „sofort fällig“
+            for d in self.q("SELECT id, typ, datum, contact_id, vorlage_id FROM documents WHERE status='Entwurf' "
+                            "AND faellig IS NULL AND datum IS NOT NULL"):
+                self.run("UPDATE documents SET faellig=? WHERE id=?",
+                         (self.default_due(d["typ"], d["datum"], d["contact_id"], d["vorlage_id"]), d["id"]))
+            self.set_setting("faellig_optional_v1", "1")
 
     # -- Rechnungen / Angebote
     def documents(self, typ=None):
@@ -1706,7 +1731,7 @@ class Database:
 
     def save_document(self, d, items, did=None):
         cols = ["typ", "datum", "faellig", "contact_id", "empfaenger", "betreff", "einleitung", "schluss",
-                "lieferdatum", "anrede", "kundennummer", "vorlage_id"]
+                "lieferdatum", "anrede", "kundennummer", "vorlage_id", "zahlungstext"]
         for opt in ("job_id", "rechnungsart"):       # nur setzen, wenn mitgegeben (sonst bleibt der Wert)
             if opt in d and (d.get(opt) is not None or did):
                 cols.append(opt)
@@ -1723,21 +1748,27 @@ class Database:
         return did
 
     def next_number(self, typ, year):
-        """Format wie bisher in sevdesk: RE-<Jahr><laufende Nummer>, z. B. RE-20261000."""
-        prefix = "RE" if typ == "Rechnung" else "AN"
-        key = "rechnung_nummer_start" if typ == "Rechnung" else "angebot_nummer_start"
-        try:
-            start = int(self.setting(key, "1000"))
-        except ValueError:
-            start = 1000
-        n = start - 1
-        head = f"{prefix}-{year}"
-        for r in self.q("SELECT nummer FROM documents WHERE typ=? AND nummer LIKE ?", (typ, head + "%")):
-            try:
-                n = max(n, int(r["nummer"][len(head):]))
-            except ValueError:
-                pass
-        return f"{head}{n + 1}"
+        """Nächste freie Nummer im eingestellten Format (Einstellungen → Rechnungen & Texte)."""
+        from .nummern import naechste
+        return naechste(self, typ, int(year))
+
+    def default_due(self, typ, datum, contact_id=None, vorlage_id=None):
+        """Fälligkeit bzw. Gültigkeit laut Kunde/Vorlage; None = kein Datum („sofort fällig“)."""
+        tpl = self.template(vorlage_id, typ)
+        days = self.payment_days(contact_id) if typ == "Rechnung" and contact_id else None
+        if typ == "Rechnung" and not days and self.no_due(tpl):
+            return None
+        days = days if days else self.template_days(tpl)
+        return (date.fromisoformat((datum or heute_iso())[:10]) + timedelta(days=int(days))).isoformat()
+
+    @staticmethod
+    def no_due(tpl):
+        return str(tpl.get("ohne_faellig") or "0") in ("1", "True", "true")
+
+    @staticmethod
+    def template_days(tpl):
+        t = tpl.get("tage")
+        return 7 if t is None or t == "" else int(t)
 
     def customer_number_taken(self, nr, cid=None):
         nr = (nr or "").strip()

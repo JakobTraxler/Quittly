@@ -60,7 +60,7 @@ if errorlevel 8 (
 )
 cd /d "%BSRC%"
 
-"%VENV%\Scripts\pyinstaller.exe" --noconfirm --windowed --name Quittly --icon app\assets\icon.ico --add-data "app\assets\fonts;app\assets\fonts" --add-data "app\assets\icon.png;app\assets" --add-data "app\assets\adler.png;app\assets" --add-data "app\assets\icon.ico;app\assets" --add-data "app\assets\leaflet;app\assets\leaflet" main.py
+"%VENV%\Scripts\pyinstaller.exe" --noconfirm --windowed --name Quittly --icon app\assets\icon.ico --add-data "app\assets\fonts;app\assets\fonts" --add-data "app\assets\icon.png;app\assets" --add-data "app\assets\adler.png;app\assets" --add-data "app\assets\icon.ico;app\assets" --add-data "app\assets\leaflet;app\assets\leaflet" --add-data "LICENSE;." --collect-all pi_heif --hidden-import _pi_heif main.py
 if errorlevel 1 (
   echo Fehler beim Bauen - bitte Screenshot an Claude schicken.
   pause

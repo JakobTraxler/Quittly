@@ -229,7 +229,7 @@ NAV = [("uebersicht", "Übersicht", "#E74011"), ("auftraege", "Aufträge", "#db2
        ("buchungen", "Buchungen", "#2563eb"), ("fahrten", "Fahrtenbuch", "#0891b2"),
        ("equipment", "Equipment", "#7c3aed"),
        ("produkte", "Kalkulation & Produkte", "#E74011"),
-       ("dokumente", "Dokumente", "#0f766e"),
+       ("dokumente", "Dokumente", "#0f766e"), ("wiki", "Steuer-Wiki", "#0f766e"),
        ("einstellungen", "Einstellungen", "#6b7280")]
 # Gruppen im Menü (nach Arbeitsablauf): Überschrift vor dem jeweiligen Bereich
 NAV_GRUPPEN = {"uebersicht": "ARBEIT", "buchungen": "GELD", "produkte": "PREISE", "dokumente": "ABLAGE",
@@ -391,10 +391,12 @@ class MainWindow(QMainWindow):
         self.trips = TripsTab(self)
         self.products = ProductsTab(self)
         self.contacts = ContactsTab(self)
+        from .wiki import WikiTab
+        self.wiki = WikiTab(self)
         self.settings = SettingsTab(self)
         by_key = {"uebersicht": self.overview, "auftraege": self.jobs, "rechnung": self.docs,
                   "kontakte": self.contacts, "produkte": self.products, "buchungen": self.buchungen,
-                  "fahrten": self.trips, "equipment": self.equipment, "dokumente": self.files,
+                  "fahrten": self.trips, "equipment": self.equipment, "dokumente": self.files, "wiki": self.wiki,
                   "einstellungen": self.settings}
         pages = [by_key[k] for k, _n, _c in NAV]
         for w, (key, name, color) in zip(pages, NAV):
@@ -418,6 +420,9 @@ class MainWindow(QMainWindow):
         self.timer_widget = StatusTimer(self)
         self.statusBar().addPermanentWidget(self.timer_widget)
 
+        from .handybelege import Waechter
+        self.handy = Waechter(self)              # neue Belege vom Handy (Einstellungen → Buchhaltung)
+        self.handy.geaendert.connect(lambda *_: self.tabs.currentWidget() is self.overview and self.overview.refresh())
         self.apply_branding()
         self.update_save_tip()
         self.fill_years()
@@ -547,6 +552,12 @@ class MainWindow(QMainWindow):
         """Zu einem Bereich springen (art = Filter in Buchungen, z. B. 'E', 'A', 'offen', 'ohne_beleg')."""
         if key == "bank":
             key = "buchungen"
+        if key == "handy":
+            from .handybelege import oeffnen
+            oeffnen(self)
+            return
+        if key == "equipment" and art == "garantie":
+            self.equipment.show_old.setCurrentIndex(3)
         keys = [k for k, _n, _c in NAV]
         if key in keys:
             already = self.tabs.currentWidget() is self._pages[keys.index(key)]
@@ -555,6 +566,12 @@ class MainWindow(QMainWindow):
                 if art == "kontakt_fehlt":
                     self.buchungen.search.setText("Kontakt fehlt")
             self.tabs.setCurrentIndex(keys.index(key))
+
+    def balance_check(self, *_):
+        """Kontostand mit dem echten Konto abgleichen (Startkapital ausrechnen)."""
+        from .kontostand import KontostandDialog
+        if KontostandDialog(self.db, self).exec():
+            self.changed()
 
     def check_updates(self):
         try:
@@ -790,6 +807,16 @@ def dark_palette():
     return p
 
 
+def checkbox_palette(app):
+    """Rahmen leerer Kästchen im dunklen Design sichtbar machen (Qt leitet ihn aus der Fensterfarbe ab)."""
+    if T.dark():
+        p = dark_palette()
+        for group in (QPalette.Active, QPalette.Inactive, QPalette.Disabled):
+            p.setColor(group, QPalette.Window, QColor("#a8b0bd"))
+        for cls in ("QCheckBox", "QRadioButton"):
+            app.setPalette(p, cls)
+
+
 def wants_dark(app, mode):
     """mode: 'hell' | 'dunkel' | 'system'."""
     if mode == "dunkel":
@@ -827,14 +854,18 @@ QComboBox::down-arrow:on {{ top: 1px; }}
 
 def tidy_forms(w):
     """Einheitliche Abstände: Beschriftungen stoßen nie an Eingabefelder (Formulare + Zeilen mit Label → Feld)."""
-    from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QDialogButtonBox, QFormLayout, QMessageBox, QHBoxLayout, QLabel, QLineEdit,
                                    QPlainTextEdit)
+    # Hinweisfenster nie anfassen: Das Durchgehen ihrer Knopfzeile macht die Python-Verweise auf eigene Knöpfe
+    # ungültig – danach wurde z. B. „trotzdem löschen“ nicht mehr erkannt.
+    if isinstance(w, QMessageBox):
+        return
     inputs = (QLineEdit, QComboBox, QAbstractSpinBox, QPlainTextEdit)
     for fl in w.findChildren(QFormLayout):
         if fl.horizontalSpacing() < 16:
             fl.setHorizontalSpacing(16)
     for hl in w.findChildren(QHBoxLayout):
-        if hl.property("_tidy"):
+        if hl.property("_tidy") or isinstance(hl.parentWidget(), QDialogButtonBox):
             continue
         hl.setProperty("_tidy", True)
         items = [hl.itemAt(i) for i in range(hl.count())]
@@ -887,6 +918,7 @@ def run():
         pass
     app.setStyle("Fusion")
     app.setPalette(dark_palette() if T.dark() else light_palette())
+    checkbox_palette(app)
     load_fonts()
     app.setStyleSheet(T.css(STYLE) + combo_arrow_qss())
     app.installEventFilter(_ComboPolish(app))

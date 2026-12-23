@@ -66,16 +66,29 @@ def fetch_latest(timeout=12):
                 assets={a["name"]: a["browser_download_url"] for a in d.get("assets", [])})
 
 
+def mac_ist_apple():
+    """Hat dieser Mac einen Apple-Chip? Auch dann True, wenn gerade die Intel-Version läuft (Rosetta)."""
+    import platform
+    if platform.machine().lower() in ("arm64", "aarch64"):
+        return True
+    for name in ("hw.optional.arm64", "sysctl.proc_translated"):
+        try:
+            r = subprocess.run(["/usr/sbin/sysctl", "-n", name], capture_output=True, text=True, timeout=3)
+            if r.stdout.strip() == "1":
+                return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return False
+
+
 def asset_for_platform(info):
+    """(Name, Adresse) der passenden Datei oder None. Nie eine Datei für einen anderen Chip."""
     names = info["assets"]
     if sys.platform == "win32":
         return next(((n, u) for n, u in names.items() if n.lower().endswith("setup.exe")), None)
     if sys.platform == "darwin":
-        import platform
-        arm = platform.machine().lower() in ("arm64", "aarch64")
-        want = "applesilicon" if arm else "intel"
-        hit = next(((n, u) for n, u in names.items() if n.lower().endswith(".dmg") and want in n.lower()), None)
-        return hit or next(((n, u) for n, u in names.items() if n.lower().endswith(".dmg")), None)
+        want = "applesilicon" if mac_ist_apple() else "intel"
+        return next(((n, u) for n, u in names.items() if n.lower().endswith(".dmg") and want in n.lower()), None)
     return None
 
 
@@ -134,7 +147,8 @@ def check_on_start(main):
         return
 
     def done(info):
-        if is_newer(info["version"]) and info["tag"] != skipped():
+        if is_newer(info["version"]) and info["tag"] != skipped() and (sys.platform != "darwin"
+                                                                       or asset_for_platform(info)):
             try:
                 UpdateDialog(main, info).exec()
             except RuntimeError:
@@ -148,7 +162,12 @@ def check_manual(parent, on_finished=None):
 
     def done(info):
         QApplication.restoreOverrideCursor()
-        if is_newer(info["version"]):
+        if is_newer(info["version"]) and sys.platform == "darwin" and not asset_for_platform(info):
+            QMessageBox.information(parent, "Update noch nicht fertig",
+                                    f"Quittly {info['version']} gibt es schon, aber die Datei für deinen Mac "
+                                    f"({'Apple-Chip' if mac_ist_apple() else 'Intel'}) wird noch gebaut. Quittly meldet sich, "
+                                    f"sobald sie da ist.\n\nDu hast Version {VERSION}.")
+        elif is_newer(info["version"]):
             UpdateDialog(parent, info).exec()
         else:
             QMessageBox.information(parent, "Quittly ist aktuell",

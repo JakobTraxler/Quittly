@@ -308,7 +308,10 @@ class BookingDialog(QDialog):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        files = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile() and Path(u.toLocalFile()).is_file()]
+        self.add_new_files([u.toLocalFile() for u in e.mimeData().urls()
+                            if u.isLocalFile() and Path(u.toLocalFile()).is_file()])
+
+    def add_new_files(self, files):
         for fn in files:
             it = QListWidgetItem(icon("clip", "#16a34a", 16), f"{Path(fn).name}  (neu)")
             it.setData(Qt.UserRole, ("new", None, fn))
@@ -319,12 +322,7 @@ class BookingDialog(QDialog):
     def add_file(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Beleg auswählen", "",
                                                 "Belege (*.pdf *.jpg *.jpeg *.png *.heic *.webp);;Alle Dateien (*)")
-        for fn in files:
-            it = QListWidgetItem(icon("clip", "#16a34a", 16), f"{Path(fn).name}  (neu)")
-            it.setData(Qt.UserRole, ("new", None, fn))
-            self.list.addItem(it)
-        if files:
-            self.recognize(files[0])
+        self.add_new_files(files)
 
     def recognize(self, fn):
         """Belegerkennung: leere Felder aus dem PDF vorschlagen (Betrag, Datum, Händler)."""
@@ -766,11 +764,14 @@ class DocumentDialog(QDialog):
         self.doc_row = d
         # Angebote bleiben immer bearbeitbar; fertige Rechnungen nur über „Trotzdem bearbeiten“
         final = bool(d and d["status"] != "Entwurf" and d["nummer"])
-        self.readonly = bool(final and typ == "Rechnung" and not force_edit and d["status"] != "Storniert"
+        # (die gibt es nur noch bei importierten Rechnungen – in Quittly geschriebene bleiben gesperrt)
+        imported = bool(d and d["importiert"])
+        self.readonly = bool(final and typ == "Rechnung" and not (force_edit and imported) and d["status"] != "Storniert"
                              or (final and d["status"] == "Storniert"))
         self.final_edit = bool(final and not self.readonly)
         re_ = typ == "Rechnung"
-        title = ("Rechnung" if re_ else "Angebot") + (f" {d['nummer']}" if d and d["nummer"] else " (Entwurf)")
+        self.draft = not (d and d["nummer"])
+        title = ("Rechnung" if re_ else "Angebot") + (f" {d['nummer']}" if not self.draft else " (Entwurf)")
         self.setWindowTitle(title + (" – festgeschrieben, nur ansehen" if self.readonly else
                                      " – bearbeiten" if self.final_edit else ""))
         self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
@@ -812,10 +813,22 @@ class DocumentDialog(QDialog):
         self.datum = date_edit(d["datum"] if d and d["datum"] else today)
         self.liefer = date_edit(d["lieferdatum"] if d and d["lieferdatum"] else today)
         tpl = db.template(self.vorlage.currentData(), typ)
-        self.tage = int(tpl.get("tage") or 7)
+        self.tage = db.template_days(tpl)
         self.faellig = date_edit(d["faellig"] if d and d["faellig"]
                                  else (datetime.now().date() + timedelta(days=self.tage)).isoformat())
         self.datum.dateChanged.connect(lambda q: self.faellig.setDate(q.addDays(self.tage)))
+        self.faellig_on = QCheckBox()
+        self.faellig_on.setToolTip("Ausgeschaltet: kein Fälligkeitsdatum, auf der Rechnung steht „sofort fällig“.\n"
+                                   "Die Rechnung wird dann nicht von selbst „Überfällig“.")
+        self.faellig_on.setChecked(bool(d["faellig"]) if d else not db.no_due(tpl))
+        self.faellig_lbl = QLabel("sofort fällig")
+        self.faellig_lbl.setObjectName("hint")
+        self.nr_btn = QPushButton()
+        self.nr_btn.setObjectName("nrLink")
+        self.nr_btn.setCursor(Qt.PointingHandCursor)
+        self.nr_btn.setStyleSheet("QPushButton#nrLink { border:none; background:transparent; text-align:left; "
+                                  "padding:2px 0; font-weight:700; }")
+        self.nr_btn.clicked.connect(self.edit_number_format)
         self.betreff = QLineEdit(d["betreff"] if d else "")
         self.betreff.setPlaceholderText("optional, erscheint nach der Nummer im Titel")
         self.anrede = QLineEdit(d["anrede"] if d else tpl.get("anrede", ""))
@@ -827,11 +840,32 @@ class DocumentDialog(QDialog):
         top.addWidget(QLabel("Empfänger"), 1, 0, Qt.AlignTop)
         top.addWidget(self.empf, 1, 1, 3, 1)
         g2 = QFormLayout()
+        name_nr = "Rechnungsnummer" if re_ else "Angebotsnummer"
+        if self.draft:
+            nv = QVBoxLayout()
+            nv.setSpacing(0)
+            nv.addWidget(self.nr_btn)
+            nh = QLabel("voraussichtlich – fix beim Fertigstellen")
+            nh.setObjectName("hint")
+            nv.addWidget(nh)
+            g2.addRow(name_nr, nv)
+        else:
+            nl = QLabel(f"<b>{d['nummer']}</b>")
+            nl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            g2.addRow(name_nr, nl)
         g2.addRow("Kundennummer", self.kdnr)
         g2.addRow("Rechnungsdatum" if re_ else "Angebotsdatum", self.datum)
         if re_:
             g2.addRow("Lieferdatum", self.liefer)
-        g2.addRow("Fällig am" if re_ else "Gültig bis", self.faellig)
+        if re_:
+            fr = QHBoxLayout()
+            fr.setSpacing(6)
+            fr.addWidget(self.faellig_on)
+            fr.addWidget(self.faellig, 1)
+            fr.addWidget(self.faellig_lbl, 1)
+            g2.addRow("Fällig am", fr)
+        else:
+            g2.addRow("Gültig bis", self.faellig)
         top.addLayout(g2, 0, 2, 4, 1)
         top.setColumnStretch(1, 1)
         fl.addLayout(top)
@@ -925,7 +959,24 @@ class DocumentDialog(QDialog):
         fl.addWidget(QLabel("Schlusstext"))
         fl.addWidget(self.schluss)
         if re_:
-            note = QLabel("Zahlungsbedingungen, Kleinunternehmer-Hinweis und Grußformel kommen aus der gewählten Vorlage.")
+            zr = QHBoxLayout()
+            zr.addWidget(QLabel("Zahlungstext"))
+            self.zahl_reset = QToolButton()
+            self.zahl_reset.setText("wieder aus der Vorlage")
+            self.zahl_reset.setObjectName("linkBtn")
+            self.zahl_reset.setStyleSheet("QToolButton { border:none; background:transparent; color:#6b7280; }")
+            self.zahl_reset.setCursor(Qt.PointingHandCursor)
+            self.zahl_reset.clicked.connect(lambda: self.set_payment_text(None))
+            zr.addWidget(self.zahl_reset)
+            zr.addStretch()
+            fl.addLayout(zr)
+            self.zahltext = QPlainTextEdit()
+            self.zahltext.setMaximumHeight(78)
+            self.zahltext.setToolTip("Gilt nur für diese Rechnung. Den Standardtext änderst du unter Angebote & "
+                                     "Rechnungen → Vorlagen.")
+            fl.addWidget(self.zahltext)
+            self._zahl_eigen = d["zahlungstext"] if d else None
+            note = QLabel("Kleinunternehmer-Hinweis und Grußformel kommen aus der gewählten Vorlage.")
             note.setStyleSheet("color:#8b93a1")
             fl.addWidget(note)
 
@@ -939,6 +990,7 @@ class DocumentDialog(QDialog):
         self.pdfdoc = QPdfDocument(self)
         self.pdfview = QPdfView()
         self.pdfview.setDocument(self.pdfdoc)
+        self.pdfview.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)   # sonst blendet Qt den Balken endlos ein und aus
         self.pdfview.setPageMode(QPdfView.PageMode.MultiPage)
         self.pdfview.setZoomMode(QPdfView.ZoomMode.FitToWidth)
         self.pdfview.setStyleSheet("background:#8a8a8a")
@@ -963,8 +1015,9 @@ class DocumentDialog(QDialog):
         banner.setWordWrap(True)
         if self.readonly:
             banner.setObjectName("bannerLocked")
-            banner.setText(img("schloss", "#1e40af") + f"&nbsp; <b>Festgeschrieben</b> ({d['nummer']}) – nur ansehen. Sauber ändern: „Korrigieren“ in "
-                           f"der Liste (Storno + neue {name}). Oder unten „Trotzdem bearbeiten“.")
+            banner.setText(img("schloss", "#1e40af") + f"&nbsp; <b>Festgeschrieben</b> ({d['nummer']}) – nur ansehen. Fehler drin? In der "
+                           f"Liste Rechtsklick → „Korrigieren“ (Storno + neue {name})."
+                           + (" Importierte Rechnungen kannst du unten auch direkt berichtigen." if imported and re_ else ""))
         elif self.final_edit and re_:
             banner.setObjectName("bannerLocked")
             banner.setText(img("warnung", "#b45309") + f"&nbsp; Du bearbeitest die <b>schon fertige Rechnung {d['nummer']}</b>. Beim Speichern wird das "
@@ -976,8 +1029,8 @@ class DocumentDialog(QDialog):
                            "erstellt, die bisherige Fassung bleibt als „…_v1.pdf“ erhalten.")
         else:
             banner.setObjectName("bannerDraft")
-            banner.setText(img("stift", "#92400e") + f"&nbsp; <b>Entwurf</b> – noch keine Nummer, jederzeit änderbar. Erst „Fertigstellen“ vergibt "
-                           f"die {name}snummer und sperrt das Dokument.")
+            banner.setText(img("stift", "#92400e") + f"&nbsp; <b>Entwurf</b> – jederzeit änderbar. Erst „Fertigstellen“ vergibt die "
+                           f"{name}snummer fix" + (" und sperrt die Rechnung." if re_ else "."))
         fl.insertWidget(0, banner)
 
         bb = QHBoxLayout()
@@ -988,9 +1041,9 @@ class DocumentDialog(QDialog):
             self.btn_mail.clicked.connect(lambda: self.action("mail"))
             bb.addWidget(self.btn_export)
             bb.addWidget(self.btn_mail)
-        if self.readonly and re_ and d["status"] != "Storniert":
-            ub = push("stift", "Trotzdem bearbeiten …")
-            ub.setToolTip("Die fertige Rechnung direkt ändern (alte PDF-Fassung wird aufgehoben)")
+        if self.readonly and re_ and d["status"] != "Storniert" and imported:
+            ub = push("stift", "Import berichtigen …")
+            ub.setToolTip("Beim Import falsch erkannte Angaben ändern (alte PDF-Fassung wird aufgehoben)")
             ub.clicked.connect(self.unlock)
             bb.addWidget(ub)
         bb.addStretch()
@@ -1031,7 +1084,7 @@ class DocumentDialog(QDialog):
             c = db.one("SELECT * FROM contacts WHERE id=?", (d["contact_id"],))
             kname = db.contact_label(c) if c else ""
         sub = " · ".join(x for x in (kname, iso_to_de(d["datum"]) if d else "") if x) or \
-            f"Neues {name} – Kunde wählen und Positionen eintragen"
+            f"{'Neues' if name == 'Angebot' else 'Neue'} {name} – Kunde wählen und Positionen eintragen"
         self.head = DialogHeader("rechnung", "#E74011", title, sub)
         if d:
             st = db.effective_status(d)
@@ -1050,7 +1103,7 @@ class DocumentDialog(QDialog):
         lay.addWidget(foot)
         self.recalc()
         if self.readonly:
-            for w in (self.kunde, self.empf, self.kdnr, self.datum, self.liefer, self.faellig, self.betreff,
+            for w in (self.kunde, self.empf, self.kdnr, self.datum, self.liefer, self.faellig, self.faellig_on, self.betreff,
                       self.anrede, self.einl, self.schluss, self.btn_add, self.btn_prod, self.btn_del, self.btn_up,
                       self.btn_down, btn_new, self.vorlage):
                 w.setEnabled(False)
@@ -1064,7 +1117,78 @@ class DocumentDialog(QDialog):
                 w.textChanged.connect(self.timer.start)
             for w in (self.datum, self.liefer, self.faellig):
                 w.dateChanged.connect(self.timer.start)
+        self.head_title = title
+        self.faellig_on.toggled.connect(self.due_changed)
+        for w in (self.datum, self.faellig):
+            w.dateChanged.connect(lambda *_: self.payment_changed())
+        self.datum.dateChanged.connect(lambda *_: self.show_number())
+        if re_:
+            self.set_payment_text(self._zahl_eigen)
+            self.zahltext.textChanged.connect(self.payment_edited)
+            if self.readonly:
+                self.zahltext.setEnabled(False)
+                self.zahl_reset.setVisible(False)
+        self.due_changed()
+        self.show_number()
         self.update_preview()
+
+    # -- Nummer (voraussichtlich) und Fälligkeit
+    def expected_number(self):
+        return self.db.next_number(self.typ, self.datum.date().year())
+
+    def show_number(self):
+        if not self.draft:
+            return
+        nr = self.expected_number()
+        self.nr_btn.setText(nr)
+        self.nr_btn.setToolTip("Diese Nummer bekommt das Dokument, wenn du es jetzt fertigstellst.\n"
+                               "Klick: Nummernformat einstellen")
+        name = "Rechnung" if self.typ == "Rechnung" else "Angebot"
+        self.head.title.setText(f"{name} {nr} <span style='font-weight:400; color:#9ca3af'>(voraussichtlich)</span>")
+        self.setWindowTitle(f"{name} {nr} (Entwurf)")
+
+    def edit_number_format(self):
+        from .nummernformat import NumberFormatDialog
+        if NumberFormatDialog(self.db, self.typ, self).exec():
+            self.show_number()
+            self.update_preview()
+
+    def due_iso(self):
+        if self.typ == "Rechnung" and not self.faellig_on.isChecked():
+            return None
+        return self.faellig.date().toString("yyyy-MM-dd")
+
+    def due_changed(self, *_):
+        on = self.typ != "Rechnung" or self.faellig_on.isChecked()
+        self.faellig.setVisible(on)
+        self.faellig_lbl.setVisible(not on)
+        self.payment_changed()
+        if not self.readonly:
+            self.timer.start()
+
+    def payment_changed(self):
+        """Zahlungstext aus der Vorlage nachziehen – außer er wurde für diese Rechnung selbst geschrieben."""
+        if self.typ == "Rechnung" and self._zahl_eigen is None:
+            self.set_payment_text(None)
+
+    def set_payment_text(self, eigen):
+        from .pdf_rechnung import payment_text
+        self._zahl_eigen = eigen
+        text = eigen if eigen is not None else payment_text(
+            self.db.template(self.vorlage.currentData(), self.typ), self.datum.date().toString("yyyy-MM-dd"),
+            self.due_iso())
+        if self.zahltext.toPlainText() != text:
+            self.zahltext.blockSignals(True)
+            self.zahltext.setPlainText(text)
+            self.zahltext.blockSignals(False)
+        self.zahl_reset.setVisible(eigen is not None and not self.readonly)
+        if not self.readonly:
+            self.timer.start()
+
+    def payment_edited(self):
+        self._zahl_eigen = self.zahltext.toPlainText().strip()
+        self.zahl_reset.setVisible(True)
+        self.timer.start()
 
     # -- Kunde
     def on_customer(self):
@@ -1080,6 +1204,7 @@ class DocumentDialog(QDialog):
         days = self.db.payment_days(cid)
         if days and not self.readonly:
             self.tage = int(days)
+            self.faellig_on.setChecked(True)
             self.faellig.setDate(self.datum.date().addDays(self.tage))
         self.doc_suggestions()
 
@@ -1264,7 +1389,8 @@ class DocumentDialog(QDialog):
     # -- Daten
     def data(self):
         return dict(typ=self.typ, datum=self.datum.date().toString("yyyy-MM-dd"),
-                    faellig=self.faellig.date().toString("yyyy-MM-dd"), contact_id=self.kunde.currentData(),
+                    faellig=self.due_iso(), contact_id=self.kunde.currentData(),
+                    zahlungstext=self._zahl_eigen if self.typ == "Rechnung" else None,
                     empfaenger=self.empf.toPlainText().strip(), betreff=self.betreff.text().strip(),
                     einleitung=self.einl.toPlainText().strip(), schluss=self.schluss.toPlainText().strip(),
                     lieferdatum=self.liefer.date().toString("yyyy-MM-dd") if self.typ == "Rechnung" else None,
@@ -1273,11 +1399,14 @@ class DocumentDialog(QDialog):
 
     def apply_template(self):
         tpl = self.db.template(self.vorlage.currentData(), self.typ)
-        self.tage = int(tpl.get("tage") or 7)
+        self.tage = self.db.payment_days(self.kunde.currentData()) or self.db.template_days(tpl)
+        self.faellig_on.setChecked(not self.db.no_due(tpl) or bool(self.db.payment_days(self.kunde.currentData())))
         self.anrede.setText(tpl.get("anrede", ""))
         self.einl.setPlainText(tpl.get("einleitung", ""))
         self.schluss.setPlainText(tpl.get("schluss", ""))
         self.faellig.setDate(self.datum.date().addDays(self.tage))
+        if self.typ == "Rechnung":
+            self.set_payment_text(self._zahl_eigen)
         self.timer.start()
 
     def save(self, close=True):
@@ -1418,6 +1547,8 @@ class DocumentDialog(QDialog):
                 self.prev_label.setText("<b>Vorschau</b> (gespeichertes PDF)")
             else:
                 doc = dict(self.data(), nummer=self.doc_row["nummer"] if self.doc_row else "")
+                if self.draft:
+                    doc["nummer"] = doc["nummer_vorschau"] = self.expected_number()
                 try:
                     items = self.items()
                 except ValueError:
@@ -1427,7 +1558,7 @@ class DocumentDialog(QDialog):
                 render_pdf(self.db, doc, items, path)
                 self._preview_files.append(path)
                 self.prev_label.setText("<b>Vorschau</b>" if self.final_edit else
-                                        "<b>Vorschau</b> – die Nummer wird beim Festschreiben vergeben")
+                                        "<b>Vorschau</b> – graue Nummer = voraussichtlich")
             self.pdfdoc.close()
             load_pdf_copy(self.pdfdoc, path, self)
         except Exception as e:
@@ -1435,11 +1566,11 @@ class DocumentDialog(QDialog):
 
     # -- Exportieren / Mail
     def unlock(self):
-        if QMessageBox.question(self, "Fertige Rechnung bearbeiten?",
-                                f"Die Rechnung {self.doc_row['nummer']} ist schon fertig (und vielleicht verschickt).\n\n"
-                                "Du kannst sie trotzdem direkt ändern – die bisherige PDF-Fassung wird als „…_v1.pdf“ "
-                                "aufgehoben. Bei verschickten Rechnungen ist „Korrigieren“ (Storno + neue Rechnung) "
-                                "rechtlich sauberer.\n\nTrotzdem bearbeiten?") != QMessageBox.Yes:
+        if QMessageBox.question(self, "Import berichtigen?",
+                                f"Die Rechnung {self.doc_row['nummer']} wurde importiert. Du kannst falsch erkannte Angaben "
+                                "direkt ändern, die bisherige PDF-Fassung wird als „…_v1.pdf“ aufgehoben.\n\n"
+                                "Beim Kunden liegt weiterhin die ursprüngliche Rechnung – ändere hier also nur, was der "
+                                "Import falsch gelesen hat.\n\nBearbeiten?") != QMessageBox.Yes:
             return
         self.hide()
         dlg = DocumentDialog(self.db, self.typ, self.did, self.parent(), force_edit=True)
@@ -1456,8 +1587,10 @@ class DocumentDialog(QDialog):
                 return
             name = "Rechnung" if self.typ == "Rechnung" else "Angebot"
             if QMessageBox.question(self, "Festschreiben?",
-                                    f"Zum Versenden wird die {name} jetzt festgeschrieben: Sie bekommt ihre "
-                                    "fortlaufende Nummer und kann danach nicht mehr bearbeitet werden. Fortfahren?"
+                                    ("Die Rechnung" if self.typ == "Rechnung" else "Das Angebot") +
+                                    f" bekommt jetzt fix die Nummer {self.expected_number()}"
+                                    + (" und kann danach nicht mehr bearbeitet oder gelöscht werden (nur storniert). "
+                                       if self.typ == "Rechnung" else ". ") + "Fortfahren?"
                                     ) != QMessageBox.Yes:
                 return
             docops.finalize(self.db, self.did)
@@ -1468,7 +1601,7 @@ class DocumentDialog(QDialog):
             self.accept()
             return
         if kind == "export":
-            fn, _ = QFileDialog.getSaveFileName(self, "PDF exportieren", str(Path.home() / "Downloads" / f"{d['nummer']}.pdf"),
+            fn, _ = QFileDialog.getSaveFileName(self, "PDF exportieren", str(Path.home() / "Downloads" / f"{docops.datei_name(d['nummer'])}.pdf"),
                                                 "PDF (*.pdf)")
             if not fn:
                 self.accept()
@@ -2111,7 +2244,7 @@ class EquipmentDialog(QDialog):
         e = db.one("SELECT * FROM equipment WHERE id=?", (eid,)) if eid else None
         linked = bool(e and e["booking_id"])
         self.setWindowTitle("Equipment bearbeiten" if e else "Equipment hinzufügen (nur Inventar)")
-        self.resize(520, 420)
+        self.resize(600, 500)
         f = QFormLayout(self)
         self.name = QLineEdit(e["name"] if e else "")
         self.kauf = date_edit(e["kaufdatum"] if e else None)
@@ -2134,6 +2267,29 @@ class EquipmentDialog(QDialog):
         f.addRow("Anschaffungspreis", self.preis)
         f.addRow("Nutzungsdauer (AfA)", self.nd)
         f.addRow("Seriennummer", self.sn)
+        self.gar_on = QCheckBox("bis")
+        self.gar = date_edit(e["garantie_bis"] if e and e["garantie_bis"] else None)
+        self.gar_on.setChecked(bool(e and e["garantie_bis"]))
+        self.gar.setEnabled(self.gar_on.isChecked())
+        self.gar_on.toggled.connect(self.gar.setEnabled)
+        gr = QHBoxLayout()
+        gr.addWidget(self.gar_on)
+        gr.addWidget(self.gar)
+        gr.addSpacing(8)
+        gr.addWidget(QLabel("ab Kauf:"))
+        for j in (1, 2, 3, 5):
+            gb = QPushButton(f"{j} J.")
+            gb.setObjectName("chip")
+            gb.setCursor(Qt.PointingHandCursor)
+            gb.setToolTip(f"{j} Jahr{'e' if j > 1 else ''} ab dem Kaufdatum")
+            gb.clicked.connect(lambda _=False, j=j: (self.gar_on.setChecked(True),
+                                                     self.gar.setDate(self.kauf.date().addYears(j))))
+            gr.addWidget(gb)
+        gr.addStretch()
+        f.addRow("Garantie", gr)
+        self.gar_n = QLineEdit(e["garantie_notiz"] or "" if e else "")
+        self.gar_n.setPlaceholderText("z. B. beim Hersteller registriert, Garantienummer")
+        f.addRow("", self.gar_n)
         f.addRow("Notiz", self.notiz)
         wr = QHBoxLayout()
         wr.addWidget(self.weg_d)
@@ -2222,6 +2378,8 @@ class EquipmentDialog(QDialog):
         vals = dict(name=self.name.text().strip(), kaufdatum=self.kauf.date().toString("yyyy-MM-dd"),
                     preis=self.preis.value(), nutzungsdauer=self.nd.value(), seriennummer=self.sn.text().strip(),
                     notiz=self.notiz.toPlainText().strip(),
+                    garantie_bis=self.gar.date().toString("yyyy-MM-dd") if self.gar_on.isChecked() else None,
+                    garantie_notiz=self.gar_n.text().strip(),
                     ausgeschieden_am=self.weg_d.date().toString("yyyy-MM-dd") if self.weg.isChecked() else None,
                     verkaufspreis=self.vk.value() if self.weg.isChecked() else None)
         cols = list(vals)
@@ -2855,6 +3013,10 @@ class TemplateEditor(QDialog):
         self.f["zahlungshinweis"] = QPlainTextEdit()
         g3.addRow("Steuerhinweis", self.f["kleinunternehmer_text"])
         g3.addRow("Zahlungsziel / gültig", self.f["tage"])
+        self.f["ohne_faellig"] = QCheckBox("Neue Rechnungen ohne Fälligkeitsdatum („sofort fällig“)")
+        self.f["ohne_faellig"].setToolTip("Lässt sich in jeder Rechnung umstellen (Häkchen bei „Fällig am“).")
+        self.f["ohne_faellig"].toggled.connect(lambda *_: self.timer.start())
+        g3.addRow("", self.f["ohne_faellig"])
         g3.addRow("Zahlungsbedingungen\n{tage}", self.f["zahlungsbedingungen"])
         g3.addRow("Zahlungshinweis\n{faellig}", self.f["zahlungshinweis"])
         self.f["qr_code"] = QCheckBox("QR-Code zum Bezahlen auf Rechnungen drucken")
@@ -2889,6 +3051,7 @@ class TemplateEditor(QDialog):
         self.pdfdoc = QPdfDocument(self)
         self.view = QPdfView()
         self.view.setDocument(self.pdfdoc)
+        self.view.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)   # sonst blendet Qt den Balken endlos ein und aus
         self.view.setPageMode(QPdfView.PageMode.MultiPage)
         self.view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
         from .preview import PdfZoom
@@ -2979,7 +3142,11 @@ class TemplateEditor(QDialog):
         typ = self.typ_cb.currentText()
         from datetime import date
         today = date.today().isoformat()
-        doc = dict(typ=typ, nummer="", datum=today, faellig=today, lieferdatum=today,
+        from datetime import timedelta as _td
+        faellig = (date.today() + _td(days=int(v["tage"] or 0))).isoformat()
+        if typ == "Rechnung" and v["ohne_faellig"] == "1":
+            faellig = None
+        doc = dict(typ=typ, nummer="", datum=today, faellig=faellig, lieferdatum=today,
                    empfaenger="Musterfirma GmbH\nMaria Muster\nHauptstraße 1\n4020 Linz\nÖsterreich",
                    betreff="", anrede=v["anrede"], einleitung=v["einleitung"], schluss=v["schluss"],
                    kundennummer="1001", _tpl=dict(self.db.default_template(typ), **v))
@@ -3459,7 +3626,7 @@ class ReminderDialog(QDialog):
         f.addRow("Stufe", QLabel(f"<b>{titel}</b>"))
         f.addRow("Neue Zahlungsfrist", self.frist)
         f.addRow("Mahnspesen (optional)", self.gebuehr)
-        f.addRow(QLabel("Die Texte der Stufen änderst du in Einstellungen → Rechnungen & Mahnungen, den E-Mail-Text unter Einstellungen → E-Mail."))
+        f.addRow(QLabel("Die Texte der Stufen änderst du in Einstellungen → Rechnungen & Texte, dort steht auch der E-Mail-Text."))
         bb = QDialogButtonBox()
         b1 = bb.addButton("Erstellen & anzeigen", QDialogButtonBox.AcceptRole)
         b2 = bb.addButton("Erstellen & per E-Mail senden", QDialogButtonBox.ActionRole)
@@ -3544,10 +3711,11 @@ class YearEndDialog(QDialog):
         if dopp:
             item(False, f"{len(dopp)} Buchung(en) vermutlich doppelt (Abo + Bankumsatz) – Buchungen → Rechtsklick → "
                         "Vorschläge prüfen")
-        nums = sorted(int(d["nummer"][len(f"RE-{y}"):]) for d in db.documents("Rechnung")
-                      if (d["nummer"] or "").startswith(f"RE-{y}") and d["nummer"][len(f"RE-{y}"):].isdigit())
+        from . import nummern as N
+        nf = N.laden(db, "Rechnung")
+        nums = sorted(N.vergeben(db, "Rechnung", nf, y)) if nf["neu"] else []
         gaps = [n for n in range(nums[0], nums[-1]) if n not in nums] if nums else []
-        item(not gaps, "Lücken in der Rechnungsnummerierung: " + ", ".join(f"RE-{y}{n}" for n in gaps) if gaps
+        item(not gaps, "Lücken in der Rechnungsnummerierung: " + ", ".join(N.bauen(nf, y, n) for n in gaps[:12]) if gaps
              else "Rechnungsnummern lückenlos")
         with db.only_business():
             s = db.summary(y)
@@ -3922,7 +4090,8 @@ class ImportDialog(QDialog):
     KINDS = [("bank", "bank", "#2563eb", "Kontoumsätze", "CSV oder JSON aus George && Co."),
              ("pdf", "rechnung", "#ea580c", "Rechnungs-PDFs", "Bestehende Rechnungen übernehmen"),
              ("excel", "buchungen", "#16a34a", "Excel-Tabelle", "Einnahmen/Ausgaben aus der Quittly-Vorlage"),
-             ("sevdesk", "import", "#7c3aed", "sevdesk-Export", "Umstieg mit allen Daten (DATEV-ZIP)")]
+             ("sevdesk", "import", "#7c3aed", "sevdesk-Export", "Umstieg mit allen Daten (DATEV-ZIP)"),
+             ("handy", "clip", "#0f766e", "Handy-Belege", "Scans && Fotos aus deinem Cloud-Ordner")]
 
     def __init__(self, main, files=None):
         super().__init__(main)
@@ -4011,6 +4180,11 @@ class ImportDialog(QDialog):
     def run(self, kind, files=None):
         m, db = self.main, self.main.db
         done = False
+        if kind == "handy":
+            from .handybelege import oeffnen
+            if oeffnen(m, self):
+                self.accept()
+            return
         if kind == "bank":
             dlg = CsvImportDialog(db, self)
             if files:

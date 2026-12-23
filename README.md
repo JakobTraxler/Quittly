@@ -15,7 +15,7 @@ Die neueste Version gibt es unter **[Releases](../../releases/latest)**:
 | System | Datei |
 |---|---|
 | Windows 10/11 | `Quittly-Setup.exe` |
-| Mac mit Apple-Chip (M1–M4) | `Quittly-Mac-AppleSilicon.dmg` |
+| Mac mit Apple-Chip (M1 und neuer) | `Quittly-Mac-AppleSilicon.dmg` |
 | Mac mit Intel-Chip | `Quittly-Mac-Intel.dmg` |
 
 Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit einem Klick
@@ -32,10 +32,15 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Kontoauszug importieren (CSV/Excel), automatische Kategorie-Regeln, Zahlungen mit Rechnungen abgleichen –
   auch Sammel- und Teilzahlungen
 - Abschreibung (AfA), geringwertige Wirtschaftsgüter, Privatanteile, wiederkehrende Buchungen
+- Handy-Belege: am Handy in einen Cloud-Ordner scannen (PDF, JPG, PNG, HEIC), am PC zuordnen
+- Equipment mit Garantie und Erinnerung vor Ablauf, Kontostand mit dem echten Konto abgleichen
+- Steuer-Wiki: die wichtigsten Regeln für Kleinunternehmer in Österreich zum Nachschlagen, mit Suche
 - Export: Einnahmen-Ausgaben-Rechnung, E1a-Kennzahlen, ZIP für die Steuerberatung
 
 **Rechnungen & Angebote**
-- Eigene Vorlagen mit Logo und Farben, fortlaufende Nummern, Kleinunternehmer-Hinweis
+- Eigene Vorlagen mit Logo und Farben, Nummernformat zum Zusammenklicken, Kleinunternehmer-Hinweis
+- Fertige Rechnungen sind gesperrt: Änderungen nur über Storno oder Korrektur
+- Fälligkeitsdatum oder „sofort fällig“, Zahlungstext pro Rechnung änderbar
 - QR-Code zum Bezahlen (EPC/SEPA), Mahnungen, Storno/Korrektur, E-Mail-Versand
 - Angebot → Anzahlung → Schlussrechnung mit einem Klick
 
@@ -84,6 +89,8 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 | **Kalkulation** – Leistungen, Equipment, Stundenlohn | **Zeiterfassung** – Timer pro Auftrag |
 | ![Filter](docs/screenshots/filter-monate.png) | ![Stundensatz](docs/screenshots/stundensatz.png) |
 | **Filter & Monatsgruppen** mit Zwischensummen | **Produkte & Preise** – Vorlagen und Stundensatz-Rechner |
+| ![Handy-Belege](docs/screenshots/handybelege.png) | ![Steuer-Wiki](docs/screenshots/steuerwiki.png) |
+| **Handy-Belege** – scannen, zuordnen, fertig | **Steuer-Wiki** – Regeln mit Suche |
 | ![Fahrtenbuch](docs/screenshots/fahrtenbuch.png) | ![Suche](docs/screenshots/suche.png) |
 | **Fahrtenbuch** | **Überall suchen** (Strg+K) |
 

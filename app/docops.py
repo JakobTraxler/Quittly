@@ -11,10 +11,15 @@ from .core import eur, heute_iso, iso_to_de
 from .pdf_rechnung import render_document_pdf
 
 
+def datei_name(nummer):
+    """Nummer als Dateiname (RE/2026/001 → RE-2026-001)."""
+    return re.sub(r'[\\/:*?"<>|]+', "-", nummer or "")
+
+
 def pdf_target(db, d):
     folder = "Rechnungen" if d["typ"] == "Rechnung" else "Angebote"
     year = (d["datum"] or heute_iso())[:4]
-    return db.data_dir / folder / year / f"{d['nummer']}.pdf"
+    return db.data_dir / folder / year / f"{datei_name(d['nummer'])}.pdf"
 
 
 def finalize(db, did):
@@ -149,10 +154,18 @@ def mail_kind(d, reminder=False):
     return "mahnung" if reminder else ("rechnung" if d["typ"] == "Rechnung" else "angebot")
 
 
+def _ohne_datum(text):
+    """Ohne Fälligkeitsdatum: „bis {faellig}“ → „sofort nach Erhalt“."""
+    text = re.sub(r"\b(spätestens\s+)?bis\s+(spätestens\s+)?(zum\s+)?\{faellig\}", "sofort nach Erhalt", text or "")
+    return text.replace("{faellig}", "sofort")
+
+
 def mail_texts(db, d, reminder=False):
     kind = mail_kind(d, reminder)
     vals = mail_values(db, d, reminder)
     text = db.setting(f"mail_text_{kind}") or db.setting("mail_text")
+    if not d["faellig"]:
+        text = _ohne_datum(text)
     return _replace(db.setting(f"mail_betreff_{kind}"), vals), _replace(text, vals)
 
 
@@ -264,7 +277,7 @@ def create_reminder(db, d, frist_tage=7, gebuehr=0.0):
     rid = db.run("INSERT INTO reminders(document_id, stufe, datum, frist, gebuehr) VALUES(?,?,?,?,?)",
                  (d["id"], stufe, heute.isoformat(), (heute + timedelta(days=frist_tage)).isoformat(), gebuehr))
     year = (d["datum"] or heute.isoformat())[:4]
-    path = db.data_dir / "Rechnungen" / year / "Mahnungen" / f"{d['nummer']}-M{stufe}.pdf"
+    path = db.data_dir / "Rechnungen" / year / "Mahnungen" / f"{datei_name(d['nummer'])}-M{stufe}.pdf"
     render_reminder_pdf(db, rid, path)
     db.run("UPDATE reminders SET pdf_pfad=? WHERE id=?", (path.relative_to(db.data_dir).as_posix(), rid))
     return rid, path

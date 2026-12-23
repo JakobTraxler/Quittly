@@ -47,6 +47,39 @@ def geld(v):
     return eur(v, zeichen=False) + " EUR"
 
 
+SOFORT = "Der Rechnungsbetrag ist sofort nach Erhalt ohne Abzüge fällig."
+
+
+def payment_text(tpl, datum, faellig):
+    """Zahlungsabsätze laut Vorlage (durch Leerzeilen getrennt). Ohne Fälligkeitsdatum heißt es „sofort fällig“."""
+    import re
+    from datetime import date
+    bed = (tpl.get("zahlungsbedingungen") or "").replace("\\n", "\n").strip()
+    hin = (tpl.get("zahlungshinweis") or "").replace("\\n", "\n").strip()
+    tage = None
+    if faellig and datum:
+        try:
+            tage = (date.fromisoformat(faellig[:10]) - date.fromisoformat(datum[:10])).days
+        except ValueError:
+            pass
+    if not faellig or (tage is not None and tage <= 0):
+        if "{tage}" in bed or "{faellig}" in bed:
+            vorne = "Zahlungsbedingungen: " if bed.lower().startswith("zahlungsbedingungen:") else ""
+            bed = vorne + SOFORT
+    if not faellig:                                # Sätze mit dem Datum weglassen, der Rest bleibt
+        zeilen = []
+        for z in hin.split("\n"):
+            if "{faellig}" in z:
+                z = " ".join(x for x in re.split(r"(?<=[.!?])\s+", z) if "{faellig}" not in x)
+            if z.strip():
+                zeilen.append(z)
+        hin = "\n".join(zeilen)
+    datum_de = iso_to_de(faellig) if faellig else ""
+    out = [t.replace("{tage}", str(max(tage if tage is not None else int(tpl.get("tage") or 0), 0)))
+           .replace("{faellig}", datum_de) for t in (bed, hin)]
+    return "\n\n".join(t for t in out if t.strip())
+
+
 class _Layout:
     BOTTOM = 258.0      # unterhalb davon beginnt der Fußbereich
     TOP_NEXT = 30.0     # Startposition auf Folgeseiten
@@ -112,6 +145,9 @@ class _Layout:
         if not self.p:
             return
         self.p.setFont(self.font(size, bold, spacing, family))
+        vor = self.doc["nummer_vorschau"] if self.doc and "nummer_vorschau" in self.doc.keys() else None
+        if vor and vor in s:                       # voraussichtliche Nummer (nur Vorschau): grau
+            color = QColor("#9ca3af")
         self.p.setPen(color)
         if align == "right":
             r = QRectF(mm(x - 150), mm(y), mm(150), mm(20))
@@ -370,11 +406,9 @@ class _Layout:
         d, o = self.doc, self.own
         paras = []
         if self.is_re:
-            tage = str(self.tpl.get("tage") or 7)
-            if self.tpl.get("zahlungsbedingungen"):
-                paras.append(self.tpl["zahlungsbedingungen"].replace("{tage}", tage))
-            if self.tpl.get("zahlungshinweis"):
-                paras.append(self.tpl["zahlungshinweis"].replace("{faellig}", iso_to_de(d["faellig"])))
+            eigen = d["zahlungstext"] if "zahlungstext" in d.keys() else None
+            text = eigen if eigen is not None else payment_text(self.tpl, d["datum"], d["faellig"])
+            paras += [p for p in text.split("\n\n") if p.strip()]
         if d["schluss"]:
             paras.append(d["schluss"].replace("{gueltig}", iso_to_de(d["faellig"])))
         paras.append((self.tpl.get("gruss") or "Mit freundlichen Grüßen") + "\n" + o["name"])

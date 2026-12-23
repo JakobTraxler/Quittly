@@ -365,7 +365,8 @@ class ZoomBar(QWidget):
         self.plus = QPushButton("+")
         self.fit = QPushButton("Einpassen")
         for b in (self.minus, self.plus):
-            b.setFixedWidth(30)
+            b.setFixedWidth(32)
+            b.setStyleSheet("padding-left: 0; padding-right: 0")
         self.minus.setToolTip("Verkleinern (Strg −)")
         self.plus.setToolTip("Vergrößern (Strg +)")
         self.fit.setToolTip("An Fenster anpassen (Strg 0)")
@@ -497,6 +498,7 @@ class FilePreview(QWidget):
         self.pdfdoc = QPdfDocument(self)
         self.pdfview = QPdfView()
         self.pdfview.setDocument(self.pdfdoc)
+        self.pdfview.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)   # sonst blendet Qt den Balken endlos ein und aus
         self.pdfview.setPageMode(QPdfView.PageMode.MultiPage)
         self.pdfview.setZoomMode(QPdfView.ZoomMode.FitToWidth)
         _wheel(self.pdfview, self)

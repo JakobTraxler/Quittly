@@ -21,7 +21,7 @@ def _sheet_equipment(db, wb, eq, year, fill, font):
     money = '#,##0.00 "€"'
     w = wb.create_sheet("Equipment")
     w.append(["Bezeichnung", "Kaufdatum", "Anschaffung", "Nutzungsdauer", f"Abschreibung {year}" if year else "Abschreibung",
-              "Restwert", "Verkauft am", "Verkaufspreis", "Seriennummer", "Notiz"])
+              "Restwert", "Verkauft am", "Verkaufspreis", "Seriennummer", "Notiz", "Garantie bis"])
     for c in w[1]:
         c.fill, c.font = fill, font
     for e in eq:
@@ -30,10 +30,11 @@ def _sheet_equipment(db, wb, eq, year, fill, font):
                   plan.get(int(year), 0.0) if year else sum(plan.values()),
                   db.restwert(e, year) if e["booking_id"] else e["preis"],
                   iso_to_de(e["ausgeschieden_am"]) if e["ausgeschieden_am"] else "", e["verkaufspreis"] or None,
-                  e["seriennummer"], e["notiz"] or ("nur Inventar, nicht abgesetzt" if not e["booking_id"] else "")])
+                  e["seriennummer"], e["notiz"] or ("nur Inventar, nicht abgesetzt" if not e["booking_id"] else ""),
+                  iso_to_de(e["garantie_bis"]) if e["garantie_bis"] else ""])
         for col in (3, 5, 6, 8):
             w.cell(w.max_row, col).number_format = money
-    for col, width in zip("ABCDEFGHIJ", (40, 12, 14, 14, 18, 14, 12, 14, 20, 40)):
+    for col, width in zip("ABCDEFGHIJK", (40, 12, 14, 14, 18, 14, 12, 14, 20, 40, 13)):
         w.column_dimensions[col].width = width
     w.freeze_panes = "A2"
 
@@ -197,7 +198,7 @@ def export_pdf(db, year, path):
                  "<th class='r'>Restwert</th></tr>")
         for e in eq:
             plan = db.afa_plan(e)
-            art = "GWG sofort" if (e["preis"] or 0) <= db.GWG_GRENZE else f"AfA {e['nutzungsdauer']} J."
+            art = "GWG sofort" if db.is_gwg(e) else f"AfA {e['nutzungsdauer']} J."
             afa = plan.get(y, 0) if year else sum(plan.values())
             rw = db.restwert(e, year) if year else db.restwert(e)
             h.append(f"<tr><td>{escape(e['name'])}{' (ausgeschieden)' if e['ausgeschieden_am'] else ''}</td>"
@@ -378,12 +379,12 @@ def export_e1a_pdf(db, von, bis, path):
     svs = kz.get("9225", 0.0)
     blocks += [("h", "Zum Vergleich: Kleinunternehmerpauschalierung"),
                ("p", "Statt der tatsächlichen Ausgaben kann ein Kleinunternehmer Pauschalen absetzen (45 % der "
-                     "Einnahmen, bei Dienstleistungsbetrieben 20 %) – dazu kommen Sozialversicherungsbeiträge. "
+                     "Einnahmen, höchstens 24.750 €; bei Dienstleistungsbetrieben 20 %, höchstens 11.000 €) – dazu kommen Sozialversicherungsbeiträge. "
                      "Welcher Satz für dich gilt und ob sich das lohnt, klär bitte mit FinanzOnline-Hilfe, WKO oder "
                      "Steuerberatung."),
                ("table", [130.0, 40.0],
-                [["Gewinn bei 20 % Pauschale (Dienstleistung)", eur(s["einnahmen"] * 0.8 - svs)],
-                 ["Gewinn bei 45 % Pauschale", eur(s["einnahmen"] * 0.55 - svs)],
+                [["Gewinn bei 20 % Pauschale (Dienstleistung)", eur(s["einnahmen"] - min(s["einnahmen"] * 0.2, 11000) - svs)],
+                 ["Gewinn bei 45 % Pauschale", eur(s["einnahmen"] - min(s["einnahmen"] * 0.45, 24750) - svs)],
                  ["Gewinn mit tatsächlichen Ausgaben (oben)", eur(s["gewinn"])]]),
                ("p", "Ausfüllhilfe aus Quittly – ersetzt keine Steuerberatung. Bitte die Werte vor dem Absenden "
                      "prüfen.")]

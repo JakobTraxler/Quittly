@@ -22,6 +22,35 @@ Mahnungen, Equipment (AfA), Fahrtenbuch, Jahresabschluss.
 Gleicher Programmcode. Auf einem Mac Python 3.13 (python.org) installieren und im Terminal `bash build_mac.sh`
 ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffnen“ (nicht signiert).
 
+## Neu in Version 0.17
+
+### Neu
+- Steuer-Wiki (Menü → Ablage): die wichtigsten Steuerregeln für Kleinunternehmer in Österreich, kurz erklärt, mit Beispiel, Gesetzesstelle, Links zu offiziellen Seiten und „So rechnet Quittly“. Mit Suchfeld (z. B. „gwg“), funktioniert ohne Internet
+- Handy-Belege: einmal einen Ordner in einer beliebigen Cloud wählen (Einstellungen → Buchhaltung oder Importieren …). Am Handy hineinscannen, Quittly meldet „neue Handy-Belege“ in der Übersicht. Beleg ansehen, neue Buchung anlegen oder an eine bestehende hängen, auch mehrere Seiten zusammen. PDFs und Bilder, iPhone-Fotos (HEIC) werden in JPG umgewandelt. Erledigte Originale wandern in „Erledigt“ oder in den Papierkorb
+- Garantie beim Equipment: „Garantie bis“ mit Schnellwahl 1, 2, 3 oder 5 Jahre ab Kauf, eigene Spalte, Filter „Noch Garantie“ und Hinweis in der Übersicht 30 Tage vor Ablauf
+- Kontostand abgleichen: Klick auf den Kontostand in den Buchungen, echten Kontostand eingeben, Quittly rechnet das Startkapital aus. Stimmt es später nicht mehr, siehst du den Unterschied. Zählt nie als Einnahme
+
+### Rechnungen & Angebote
+- Voraussichtliche Rechnungsnummer: sichtbar im Rechnungsfenster, in der Vorschau (grau) und in der Liste. Fix wird sie erst beim Fertigstellen
+- Nummernformat zum Zusammenklicken (Einstellungen → Rechnungen & Texte oder Klick auf die Nummer): Text, Jahr, Trennzeichen, Stellen, nächste Nummer, mit Vorschau. Bestehende Nummern ändern sich nie
+- „Fällig am“ ist jetzt abschaltbar: Dann steht „sofort fällig“ auf der Rechnung und sie wird nicht von selbst „Überfällig“. Pro Vorlage voreinstellbar
+- Zahlungstext direkt in der Rechnung änderbar, ohne die Vorlage anzufassen
+- Fertige Rechnungen aus Quittly lassen sich nicht mehr ändern oder löschen, nur stornieren oder korrigieren. Importierte Rechnungen kannst du weiterhin berichtigen und löschen
+
+### Fehler behoben
+- Rückfragen mit eigenen Knöpfen haben nicht reagiert: Löschen, Stornieren und „Festschreiben“ aus der Rechnungsliste, „Datenordner wechseln“ und „Anzeigen“ nach dem Speichern eines Auftrags
+- Mac: Das Update nimmt nie mehr die Datei für den falschen Chip. Ein Mac mit Apple-Chip, auf dem gerade die Intel-Version läuft, wechselt beim nächsten Update zurück
+- PDF-Vorschau: Bei bestimmten Fenstergrößen konnte das Programm hängen bleiben, weil der Rollbalken endlos ein- und ausgeblendet wurde
+- Dunkles Design: leere Kästchen sind jetzt sichtbar; Plus und Minus bei der Vorschau sind wieder da
+- Zahlungsziel 0 Tage: Auf der Rechnung stand trotzdem „7 Tage“. Der Text richtet sich jetzt immer nach dem eingestellten Datum
+- Duplizierte Rechnungen bekommen wieder das richtige Zahlungsziel statt „heute“
+- GWG-Grenze: Es zählt der volle Preis eines Geräts, auch wenn du wegen Privatnutzung nur einen Teil absetzt
+- Kleinunternehmer-Grenze: Verkäufe von eigenem Equipment zählen nicht mehr mit
+- E1a-Export: Vergleich mit der Pauschalierung berücksichtigt die Höchstbeträge
+
+### Lizenz
+- Quittly ist jetzt Open Source unter der GNU General Public License 3.0. Hinweise und Grenzen des Programms stehen im Steuer-Wiki unter „Was Quittly nicht kann“
+
 ## Neu in Version 0.16.3
 
 - **Browser-Tabs** in der Mail-Leiste: „+“ (Strg+T) öffnet einen Tab mit Adresszeile, Strg+W schließt ihn. Postfächer sind feste

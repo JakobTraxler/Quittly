@@ -22,6 +22,8 @@ python3 -m venv .venv-mac
 source .venv-mac/bin/activate
 pip install -q --upgrade pip
 pip install -q "PySide6>=6.6" "openpyxl>=3.1" "pypdf>=4.0" "segno>=1.5" pyinstaller
+# für den Passwort-Tresor im Mail-Fenster; fehlt ein fertiges Paket für diesen Mac, geht es ohne weiter
+pip install -q --only-binary=:all: "cryptography>=42" || echo "Hinweis: cryptography nicht verfügbar"
 
 # App-Icon (.icns) aus icon.png erzeugen – nach Apple-Vorgabe (Rand + runde Ecken), sonst wirkt es im Dock zu groß
 rm -rf build/icon.iconset && mkdir -p build/icon.iconset
@@ -46,6 +48,7 @@ pyinstaller --noconfirm --windowed --name Quittly \
   --add-data "app/assets/leaflet:app/assets/leaflet" \
   --add-data "app/assets/icon.png:app/assets" \
   --add-data "app/assets/adler.png:app/assets" \
+  --add-data "LICENSE:." \
   main.py
 
 # Version + deutsche Sprache in die App eintragen
