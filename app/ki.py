@@ -418,10 +418,15 @@ def fragen(g, ktx):
     if g.quelle != "pdf":
         with tempfile.TemporaryDirectory() as t:
             p = Path(g.pfad)
-            b = E.pdf_bilder(p, t, 1, 1300) if p.suffix.lower() == ".pdf" else [E.bild_vorbereiten(p, t, 1600)]
-            if not b or not b[0]:
+            n["images"] = []
+            for i, p in enumerate([p] + list(g.weitere)[:2]):        # höchstens drei Seiten, sonst dauert es zu lange
+                o = Path(t) / str(i)
+                o.mkdir()
+                b = E.pdf_bilder(p, o, 1, 1300) if Path(p).suffix.lower() == ".pdf" else [E.bild_vorbereiten(p, o, 1600)]
+                if b and b[0]:
+                    n["images"].append(base64.b64encode(Path(b[0]).read_bytes()).decode())
+            if not n["images"]:
                 raise KiFehler("Das Bild lässt sich nicht öffnen.")
-            n["images"] = [base64.b64encode(Path(b[0]).read_bytes()).decode()]
     a = dienst.ruf("/api/chat", dict(model=modell(), messages=[n], stream=False, format=SCHEMA,
                                      options=dict(temperature=0, num_ctx=8192, num_predict=1800)), 420)
     try:
@@ -433,7 +438,7 @@ def fragen(g, ktx):
         raise KiFehler("Die KI hat keine brauchbare Antwort gegeben.") from e
 
 
-def zusammen(r, d, g):
+def zusammen(r, d, g, ich=""):
     """KI-Antwort mit dem abgleichen, was im Text steht: Erfundenes fliegt raus, Widersprüche werden gekennzeichnet."""
     r = dict(r, ki=True, unsicher=list(r["unsicher"]))
     flach = E._norm(g.text)
@@ -471,6 +476,11 @@ def zusammen(r, d, g):
     w = s("waehrung").upper().replace("€", "EUR").replace("$", "USD")
     if re.fullmatch(r"[A-Z]{3}", w) and (w != "EUR") == (r["waehrung"] != "EUR" or w in g.text.upper()):
         r["waehrung"] = w
+    ich = E._norm(ich)
+    if r["art"] == "eigene" and len(ich) >= 6 and len(E._norm(s("aussteller"))) >= 4 and steht(s("aussteller")) \
+            and ich not in E._norm(s("aussteller")) and E._norm(s("aussteller")) not in ich and (
+                ich in E._norm(s("empfaenger")) or len(E._norm(s("empfaenger"))) >= 6 and E._norm(s("empfaenger")) in ich):
+        r["art"] = "beleg"                       # ein Einkauf, auf dem der eigene Name öfter vorkommt
     if s("aussteller") and r["art"] not in ("eigene", "angebot"):
         r["name"] = s("aussteller")[:80]
     r["empfaenger"] = s("empfaenger")[:200]
@@ -527,7 +537,7 @@ class KiZeile(QWidget):
 
         def lauf():
             try:
-                e = zusammen(r, fragen(g, ktx), g)
+                e = zusammen(r, fragen(g, ktx), g, ktx["ich"])
             except Exception as x:  # noqa: BLE001
                 e = x
             try:

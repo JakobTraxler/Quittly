@@ -1,6 +1,7 @@
 """Dialoge: Buchung, Kontakt, Rechnung/Angebot, CSV-Import, Wiederherstellen."""
 import csv
 import hashlib
+import html
 import io
 import re
 from datetime import datetime, timedelta
@@ -124,6 +125,11 @@ class BookingDialog(QDialog):
         f.addRow("Betrag (brutto)", self.betrag)
         f.addRow("Kontakt", self.kontakt)
         f.addRow("Kategorie", self.kategorie)
+        self.warn = QLabel()
+        self.warn.setWordWrap(True)
+        self.warn.setTextFormat(Qt.RichText)
+        self.warn.hide()
+        f.addRow("", self.warn)
         self.sugg = SuggestRow()
         f.addRow("", self.sugg)
         self.form = f
@@ -372,7 +378,14 @@ class BookingDialog(QDialog):
                 name = self.kontakt.itemText(self.kontakt.findData(crow["c"]))
                 items.append((f"Kontakt: {name}",
                               lambda _=False, c=crow["c"]: self.kontakt.setCurrentIndex(self.kontakt.findData(c))))
+        n = len(getattr(self, "_ki_items", []))
+        if n > 1:
+            items.insert(0, ("Alles vom Beleg übernehmen", self._alle_vorschlaege))
         self.sugg.set_items(items)
+
+    def _alle_vorschlaege(self, *_):
+        for _t, fn in list(self._ki_items):
+            fn()
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -387,6 +400,7 @@ class BookingDialog(QDialog):
             it = QListWidgetItem(icon("clip", "#16a34a", 16), f"{Path(fn).name}  (neu)")
             it.setData(Qt.UserRole, ("new", None, fn))
             self.list.addItem(it)
+        self._schon_da()
         if files and erkennen:
             self.recognize(files[0])
 
@@ -395,8 +409,36 @@ class BookingDialog(QDialog):
                                                 "Belege (*.pdf *.jpg *.jpeg *.png *.heic *.webp);;Alle Dateien (*)")
         self.add_new_files(files)
 
+    def _schon_da(self, r=None):
+        """Warnen, wenn der Beleg schon an einer anderen Buchung hängt oder dieselbe Ausgabe schon gebucht ist."""
+        from . import erkennung as E
+        db, texte = self.db, []
+        try:
+            da = E.vorhandene_belege(db)
+            for i in range(self.list.count()):
+                kind, _, p = self.list.item(i).data(Qt.UserRole)
+                if kind != "new" or not Path(p).is_file():
+                    continue
+                for bid, q in da.get(Path(p).stat().st_size, []):
+                    if bid != self.bid and E.pruefsumme(p) == E.pruefsumme(q):
+                        b = db.one("SELECT * FROM bookings WHERE id=?", (bid,))
+                        if b:
+                            texte.append(f"{html.escape(Path(p).name)} hängt schon an „{html.escape(b['beschreibung'] or 'ohne Text')}“ vom "
+                                         f"{iso_to_de(b['datum'])}, {eur(b['betrag'])}.")
+                            break
+            if r and not texte and not self.bid and r["betrag"]:
+                a = E.abgleich(db, r, da)
+                b = db.one("SELECT * FROM bookings WHERE id=?", (a["treffer"][0],)) if a["treffer"] else None
+                if b:
+                    texte.append(f"Vielleicht schon gebucht: „{html.escape(b['beschreibung'] or 'ohne Text')}“ vom {iso_to_de(b['datum'])}, "
+                                 f"{eur(b['betrag'])}.")
+        except OSError:
+            pass
+        self.warn.setText(img("warnung", "#c2410c") + "&nbsp; " + "<br>".join(texte) if texte else "")
+        self.warn.setVisible(bool(texte))
+
     def recognize(self, fn):
-        """Belegerkennung: leere Felder aus PDF oder Foto vorschlagen (Betrag, Datum, Händler)."""
+        """Belegerkennung: Betrag, Datum und Händler aus PDF oder Foto als Vorschläge zum Anklicken."""
         if self.betrag.value() and self.beschreibung.text().strip():
             return
         from . import erkennung
@@ -406,25 +448,14 @@ class BookingDialog(QDialog):
         finally:
             QApplication.restoreOverrideCursor()
         self.ki.lesen(g, r)
-        r = dict(betrag=abs(r["betrag"]) if r["betrag"] and r["waehrung"] == "EUR" else None, haendler=r["name"], datum=r["datum"])
-        filled = []
-        if r["betrag"] and not self.betrag.value():
-            self.betrag.setValue(r["betrag"])
-            filled.append(f"Betrag {eur(r['betrag'])}")
-        if r["haendler"] and not self.beschreibung.text().strip():
-            self.beschreibung.setText(r["haendler"])
-            filled.append("Beschreibung")
-        if r["datum"] and not getattr(self, "_bid_existing", False) and filled:
-            from PySide6.QtCore import QDate as _QD
-            y, m, d = map(int, r["datum"].split("-"))
-            self.datum.setDate(_QD(y, m, d))
-            filled.append(f"Datum {iso_to_de(r['datum'])}")
-        if filled:
-            QMessageBox.information(self, "Beleg erkannt", "Aus dem Beleg vorgeschlagen: " + ", ".join(filled)
-                                    + ".\nBitte kurz prüfen.")
+        self._schon_da(r)
+        self._beleg_vorschlaege(r, "Beleg")
 
     def _ki_fertig(self, r):
-        """Was die KI anders oder zusätzlich gelesen hat, erscheint als Knopf. Eingetragen wird es erst beim Anklicken."""
+        self._beleg_vorschlaege(r, "KI")
+
+    def _beleg_vorschlaege(self, r, wer):
+        """Was gelesen wurde, erscheint als Knöpfe. Eingetragen wird es erst beim Anklicken."""
         items = []
 
         def dazu(text, fn):
@@ -434,18 +465,25 @@ class BookingDialog(QDialog):
                 QTimer.singleShot(0, self.update_suggestions)
             items.append((text, klick))
         if r["betrag"] is not None and r["waehrung"] == "EUR" and abs(abs(r["betrag"]) - self.betrag.value()) > 0.004:
-            dazu(f"KI: Betrag {eur(abs(r['betrag']))}", lambda: self.betrag.setValue(abs(r["betrag"])))
-        if r["datum"] and r["datum"] != self.datum.date().toString("yyyy-MM-dd"):
-            dazu(f"KI: Datum {iso_to_de(r['datum'])}", lambda: self.datum.setDate(QDate.fromString(r["datum"], "yyyy-MM-dd")))
+            dazu(f"{wer}: Betrag {eur(abs(r['betrag']))}", lambda: self.betrag.setValue(abs(r["betrag"])))
+        if r["datum"] and not self._bid_existing and r["datum"] != self.datum.date().toString("yyyy-MM-dd"):   # gebucht: Zahltag bleibt
+            dazu(f"{wer}: Datum {iso_to_de(r['datum'])}", lambda: self.datum.setDate(QDate.fromString(r["datum"], "yyyy-MM-dd")))
         text = r["name"] + (f" – {r['text']}" if r["name"] and r["text"] else r["text"])
         if text and text != self.beschreibung.text().strip():
-            dazu(f"KI: {text[:46]}", lambda: self.beschreibung.setText(text))
+            dazu(f"{wer}: {text[:46]}", lambda: self.beschreibung.setText(text))
         k = self.db.one("SELECT id FROM categories WHERE art=? AND name=?", (self.art, r["kategorie"])) if r["kategorie"] else None
         i = self.kategorie.findData(k["id"]) if k else -1
         if i >= 0 and i != self.kategorie.currentIndex():
-            dazu(f"KI: Kategorie {r['kategorie'][:36]}", lambda: self.kategorie.setCurrentIndex(i))
+            dazu(f"{wer}: Kategorie {r['kategorie'][:36]}", lambda: self.kategorie.setCurrentIndex(i))
         self._ki_items = items
         self.update_suggestions()
+        if items or self.warn.isVisible():
+            QTimer.singleShot(60, self._zeig_vorschlaege)
+
+    def _zeig_vorschlaege(self):
+        """Der Beleg wird unten angehängt, Warnung und Vorschläge stehen oben – dorthin scrollen."""
+        for r in self.findChildren(Rollflaeche):
+            r.ensureWidgetVisible(self.warn if self.warn.isVisible() else self.sugg, 0, 90)
 
     def done(self, r):
         self.ki.schluss()
@@ -466,6 +504,7 @@ class BookingDialog(QDialog):
         if kind == "db":
             self.removed.append(aid)
         self.list.takeItem(self.list.row(it))
+        self._schon_da()
 
     def save(self):
         if self.betrag.value() <= 0 and not self.beschreibung.text().strip():

@@ -1,5 +1,6 @@
 """Ein Fenster für alles, was hereinkommt: Kontoauszüge, Rechnungen, Belege, Fotos, Handy-Belege, Excel, sevdesk.
 Quittly erkennt die Dateien, vergleicht sie mit den vorhandenen Daten und schlägt etwas vor. Gespeichert wird erst per Klick."""
+import html
 import queue
 import shutil
 import tempfile
@@ -26,7 +27,7 @@ DATEN = {"bank": "Kontoumsätze", "excel": "Excel-Tabelle", "sevdesk": "sevdesk-
 WAS = {"beleg": "Beleg", "gutschrift": "Gutschrift", "eigene": "Deine Rechnung", "angebot": "Dein Angebot", "mahnung": "Mahnung",
        "anderes": "Unklar"}
 A_TEXT = {"neu_a": "Neue Ausgabe", "neu_e": "Neue Einnahme", "anhaengen": "An Buchung hängen", "rechnung": "Als eigene Rechnung",
-          "nichts": "Nichts tun"}
+          "nichts": "Nichts tun", "weg": "Aus dem Handy-Ordner wegräumen"}
 
 
 def art_der_datei(fn):
@@ -54,10 +55,19 @@ class Zeile:
         self.dateien, self.kind, self.handy = [Path(pfad)], kind, handy
         self.g = self.r = self.a = None
         self.stand = "liest" if kind == "doc" else "bereit"      # liest | ki | bereit
-        self.haken = self.beruehrt = False
+        self.haken = False
+        self.hand = set()                                        # Felder, die der Mensch selbst geändert hat – die bleiben immer
+        self.gs, self.nr = [], 0                                 # gelesene Seiten; nr: ältere KI-Antworten gelten nicht mehr
+        self.dopp = None                                         # gleicher Beleg weiter oben in der Liste
+        self.quelle = None                                       # aufgeteiltes PDF: das Original
+        self.gut = None                                          # Gutschrift: Buchung, zu der sie gehört
         self.ki = ""                                             # "" | wartet | liest | gelesen | fehler
         self.aktion, self.buchung = "nichts", None
         self.text, self.datum, self.betrag, self.kategorie, self.zahlungsart = "", "", None, None, "Bank"
+
+    @property
+    def beruehrt(self):
+        return bool(self.hand)
 
     def bereit(self):
         if self.kind != "doc":
@@ -66,9 +76,22 @@ class Zeile:
             return False
         if self.aktion == "anhaengen":
             return bool(self.buchung)
-        if self.aktion == "rechnung":
+        if self.aktion in ("rechnung", "weg"):
             return True
         return bool(self.betrag and self.datum)
+
+    def hash(self):
+        if not hasattr(self, "_hash"):
+            try:
+                self._hash = E.pruefsumme(self.dateien[0])
+            except OSError:
+                self._hash = ""
+        return self._hash
+
+    def vollstaendig(self):
+        """Ohne offene Fragen – nur solche Zeilen werden von selbst oder mit „Alle vollständigen anhaken“ angehakt."""
+        return self.bereit() and not self.fehler_text() and not self.dopp and not (
+            self.kind == "doc" and self.aktion in ("neu_a", "neu_e") and self.a and self.a["treffer"])
 
     def fehler_text(self):
         """Was fehlt noch, bevor die Zeile übernommen werden kann?"""
@@ -99,6 +122,7 @@ class ImportDialog(QDialog):
         self.zeilen, self.fertig_n, self.geaendert, self.zu = [], 0, False, False
         self.tmp = Path(tempfile.mkdtemp(prefix="quittly_import_"))
         self._jpg = {}
+        self.teile = {}                                          # aufgeteiltes PDF: {Original: Seiten, die noch offen sind}
         self.setWindowTitle("Importieren")
         self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
         self.setAcceptDrops(True)
@@ -177,6 +201,8 @@ class ImportDialog(QDialog):
         dl.setSpacing(6)
         self.d_hin = QLabel()
         self.d_hin.setWordWrap(True)
+        self.d_hin.setTextFormat(Qt.RichText)
+        self.d_hin.linkActivated.connect(self._hinweis_klick)
         dl.addWidget(self.d_hin)
         f = QFormLayout()
         self.d_akt = QComboBox()
@@ -206,6 +232,10 @@ class ImportDialog(QDialog):
         f.addRow("Beschreibung", self.d_text)
         f.addRow("Bezahlt am", self.w_zeile)
         f.addRow("Kategorie", self.d_kat)
+        self.d_gut = QComboBox()
+        self.d_gut.setToolTip("Dann sinken die Ausgaben beim richtigen Kauf und in der richtigen Kategorie")
+        self.d_gut.currentIndexChanged.connect(lambda *_: self._feld("gut", self.d_gut.currentData()))
+        f.addRow("Gehört zu", self.d_gut)
         self.d_mehr = QPushButton("Alle Felder …")
         self.d_mehr.setToolTip("Öffnet das normale Buchungsfenster mit den erkannten Werten (Kontakt, Auftrag, Privatanteil …)")
         self.d_mehr.clicked.connect(self.im_fenster)
@@ -279,6 +309,7 @@ class ImportDialog(QDialog):
         self.b_plus.clicked.connect(self.waehlen)
         self.b_alle = QToolButton()
         self.b_alle.setText("Alle vollständigen anhaken")
+        self.b_alle.setToolTip("Hakt alles an, wo nichts mehr fehlt. Mögliche Doppelte und Zeilen ohne Kategorie bleiben frei.")
         self.b_alle.clicked.connect(self.alle)
         self.l_stand = QLabel()
         self.l_stand.setObjectName("hint")
@@ -396,7 +427,10 @@ class ImportDialog(QDialog):
             z = q.get()
             if z is None or self.zu:
                 return
-            g = E.lesen(z.dateien[0])
+            try:
+                g = E.lesen(z.dateien[0])
+            except Exception as x:  # noqa: BLE001 – eine kaputte Datei darf die anderen nicht aufhalten
+                g = E.Gelesen(z.dateien[0], [], "leer", f"Datei nicht lesbar ({x}).")
             try:
                 self.sig.gelesen.emit(z, g)
             except RuntimeError:
@@ -407,7 +441,8 @@ class ImportDialog(QDialog):
             z = q.get()
             if z is None or self.zu:
                 return
-            if z.stand != "ki" or z not in self.zeilen:   # „Ohne KI weiter“ oder aus der Liste genommen
+            z, nr = z
+            if z.stand != "ki" or z not in self.zeilen or nr != z.nr:   # „Ohne KI weiter“, aus der Liste genommen, Seiten geändert
                 continue
             try:
                 self.sig.ki_start.emit(z)
@@ -418,27 +453,34 @@ class ImportDialog(QDialog):
             except Exception as x:  # noqa: BLE001
                 e = x
             try:
-                self.sig.ki.emit(z, e)
+                self.sig.ki.emit(z, (nr, e))
             except RuntimeError:
                 return
 
     def _gelesen(self, z, g):
         if z not in self.zeilen or self.zu:
             return
-        z.g = g
+        z.gs = [g]
+        self._deuten(z)
+
+    def _deuten(self, z):
+        """Gelesenen Text (alle Seiten zusammen) deuten, Vorschlag machen und bei Bedarf die KI fragen."""
+        z.nr += 1
+        g = z.g = z.gs[0] if len(z.gs) == 1 else E.zusammengelegt(z.gs)
         z.r = E.deuten(g, self.db)
         if z.handy and g.fehler and not HB._lesbar(z.dateien[0]):
             z.r["fehler"] = "Wird gerade noch aus der Cloud geladen (oder ist beschädigt). Bitte in einer Minute noch einmal öffnen."
-        z.stand = "bereit"
-        if KI.aktiv() and (g.woerter or z.dateien[0].suffix.lower() != ".pdf") and not g.fehler.startswith(("Das PDF", "Das Bild")):
+        z.stand, z.ki = "bereit", ""
+        self.vorschlagen(z)
+        da = z.a["vorschlag"] == "vorhanden" or (z.dopp and z.dopp[1])          # schon da: die KI braucht es nicht zu lesen
+        if KI.aktiv() and not da and (g.woerter or z.dateien[0].suffix.lower() != ".pdf") and not g.fehler.startswith(("Das PDF", "Das Bild")):
             z.stand, z.ki = "ki", "wartet"
             if not self.uhr.isActive():
                 self.ki_ges = self.ki_n = 0
                 self.ki_z = None
                 self.uhr.start()
             self.ki_ges += 1
-            self.q2.put(z)
-        self.vorschlagen(z)
+            self.q2.put((z, z.nr))
         self._neu(z)
 
     def _ki_start(self, z):
@@ -474,24 +516,32 @@ class ImportDialog(QDialog):
         self.anzeigen()
 
     def _ki(self, z, e):
+        nr, e = e
         self.ki_n += 1
         self.ki_z = None
-        if z not in self.zeilen or self.zu or z.stand != "ki":
+        if z not in self.zeilen or self.zu or z.stand != "ki" or nr != z.nr:
             self._ki_anzeige()
             return
         z.stand = "bereit"
         if isinstance(e, Exception):
             z.r, z.ki = dict(z.r, ki_fehler=str(e)), "fehler"
         else:
-            z.r, z.ki = KI.zusammen(z.r, e, z.g), "gelesen"
+            z.r, z.ki = KI.zusammen(z.r, e, z.g, self.ktx["ich"]), "gelesen"
         self._ki_anzeige()
-        if not z.beruehrt:                       # was der Mensch schon geändert hat, bleibt
-            self.vorschlagen(z)
+        self.vorschlagen(z)                      # was der Mensch schon geändert hat, bleibt
         self._neu(z)
 
     def vorschlagen(self, z):
-        z.a = a = E.abgleich(self.db, z.r, self._belege())
+        hand = {f: getattr(z, f) for f in z.hand}
         r = z.r
+        such = dict(r)
+        if hand.get("betrag"):                   # selbst eingetragener Euro-Betrag zählt mehr als der gelesene
+            such.update(betrag=hand["betrag"], waehrung="EUR")
+        if hand.get("datum"):
+            such["datum"] = hand["datum"]
+        if hand.get("aktion") in ("neu_a", "neu_e", "anhaengen") and r["art"] in ("eigene", "angebot", "mahnung", "anderes"):
+            such["art"] = "gutschrift" if hand["aktion"] == "neu_e" else "beleg"
+        z.a = a = E.abgleich(self.db, such, self._belege())
         if a["buchung"] and a["vorschlag"] == "anhaengen":
             andere = {x.buchung for x in self.zeilen if x is not z and x.aktion == "anhaengen"}
             if a["buchung"] in andere:           # zwei gleiche Belege: nicht beide an dieselbe Buchung
@@ -503,14 +553,49 @@ class ImportDialog(QDialog):
         z.buchung = a["buchung"]
         z.aktion = {"neu": "neu_e" if r["art"] == "gutschrift" else "neu_a", "anhaengen": "anhaengen", "rechnung": "rechnung"}.get(
             a["vorschlag"], "nichts")
+        if z.handy and a["vorschlag"] == "vorhanden" and not a.get("anders"):
+            z.aktion = "weg"
         z.text = r["name"] + (f" – {r['text']}" if r["text"] and r["name"] else r["text"])
         z.datum = r["datum"] or (HB.aufnahmedatum(z.dateien[0]).isoformat() if z.handy else "")
         z.betrag = abs(r["betrag"]) if r["betrag"] is not None and r["waehrung"] == "EUR" else None
         z.kategorie = a["kategorie_id"]
+        z.gut = a["gut"][0] if a["gut"] and a["gut_sicher"] else None
         t = z.g.text.lower()
         z.zahlungsart = "Bar" if ("gegeben" in t or "rückgeld" in t or "retourgeld" in t or "barzahlung" in t) and "karte" not in t else "Bank"
+        for f, v in hand.items():
+            setattr(z, f, v)
+        if "buchung" not in hand and z.aktion != "anhaengen":
+            z.buchung = a["buchung"]
+        self._doppelte()
         doppelt = any("Gleicher Betrag" in h or "derselbe" in h for h in a["hinweise"])
-        z.haken = z.bereit() and not r["unsicher"] and not doppelt and (z.aktion in ("anhaengen", "rechnung") or bool(z.kategorie))
+        z.haken = z.vollstaendig() and not doppelt and not a.get("anders") and (not r["unsicher"] or z.aktion == "weg") and (
+            such["waehrung"] == "EUR") and (z.aktion != "weg" or bool(a.get("datei"))) and (r["art"] != "gutschrift" or bool(z.gut)
+                                                                                         or z.aktion != "neu_e")
+
+    # ------------------------------------------------------------ Derselbe Beleg zweimal in der Liste
+    def _schluessel(self, z):
+        return E._norm(z.r["name"])[:8], E._norm(z.r["nummer"])
+
+    def _doppelte(self):
+        """Merkt sich bei jeder Zeile, ob weiter oben schon derselbe Beleg steht: (Zeile, ist es dieselbe Datei?)."""
+        docs = [z for z in self.zeilen if z.kind == "doc" and z.r]
+        for i, z in enumerate(docs):
+            alt, z.dopp = z.dopp, None
+            for o in docs[:i]:
+                if o.dopp:
+                    continue
+                gleich = z.hash() and z.hash() == o.hash()
+                (n1, r1), (n2, r2) = self._schluessel(z), self._schluessel(o)
+                if gleich or (z.betrag and o.betrag and abs(z.betrag - o.betrag) < 0.006 and z.datum == o.datum and not (
+                        r1 and r2 and r1 != r2) and ((r1 and r1 == r2) or (n1 and n1 == n2))):
+                    z.dopp = (o, bool(gleich))
+                    break
+            if z.dopp and not alt:
+                z.haken = False
+            if (z.dopp is None) != (alt is None) and self.zeilen.index(z) < self.tab.rowCount():
+                self.tab.blockSignals(True)
+                self._male(self.zeilen.index(z))
+                self.tab.blockSignals(False)
 
     def _belege(self):
         if not hasattr(self, "_vorh") or self._vorh is None:
@@ -564,6 +649,8 @@ class ImportDialog(QDialog):
             vor = A_TEXT[z.aktion]
             if z.a and z.a["vorschlag"] == "vorhanden" and z.aktion == "nichts":
                 vor, farbe = "Schon vorhanden", grau
+            elif z.dopp:
+                vor, farbe = "Doppelt in der Liste?", orange
             elif z.fehler_text():
                 vor, farbe = z.fehler_text(), orange
         name = z.dateien[0].name + (f"  + {len(z.dateien) - 1} Seite{'n' if len(z.dateien) > 2 else ''}" if len(z.dateien) > 1 else "")
@@ -595,7 +682,7 @@ class ImportDialog(QDialog):
 
     def alle(self):
         for z in self.zeilen:
-            z.haken = z.bereit()
+            z.haken = z.haken or z.vollstaendig()
         self.anzeigen()
 
     def gewaehlte(self):
@@ -639,8 +726,8 @@ class ImportDialog(QDialog):
         doc = z.kind == "doc" and z.stand != "liest"
         self.d_akt.clear()
         if doc:
-            for k in (("rechnung", "nichts", "neu_e") if z.r["art"] in ("eigene", "angebot") else
-                      ("neu_a", "neu_e", "anhaengen", "rechnung", "nichts")):
+            for k in (("rechnung", "neu_a", "neu_e", "anhaengen", "nichts") if z.r["art"] in ("eigene", "angebot") else
+                      ("neu_a", "neu_e", "anhaengen", "rechnung", "nichts")) + (("weg",) if z.handy else ()):
                 self.d_akt.addItem(A_TEXT[k], k)
             if self.d_akt.findData(z.aktion) < 0:
                 self.d_akt.addItem(A_TEXT[z.aktion], z.aktion)
@@ -652,17 +739,38 @@ class ImportDialog(QDialog):
             self._kategorien(z)
         self._voll = False
         self._felder(z, doc)
+        self._hinweise(z)
+
+    def _hinweis_klick(self, link):
+        z = self.zeile()
+        if not z:
+            return
+        if link == "heute":
+            self._feld("datum", self.d_dat.date().toString("yyyy-MM-dd"))
+        elif link == "teilen":
+            self.aufteilen(z)
+
+    def _hinweise(self, z):
+        doc = z.kind == "doc" and z.stand != "liest"
         h = []
         if z.kind == "backup":
             h = ["Das ist eine Quittly-Sicherung. Zurückspielen kannst du sie unter Einstellungen → Sicherung."]
         elif z.kind != "doc":
             h = ["Beim Übernehmen öffnet sich eine Vorschau, in der du jede Zeile an- und abhaken kannst."]
         elif doc:
-            h = list(z.a["hinweise"]) if z.a else []
+            h = [html.escape(x) for x in z.a["hinweise"]] if z.a else []
+            if z.dopp:
+                h.insert(0, ("Dieselbe Datei steht" if z.dopp[1] else "Derselbe Beleg steht vielleicht") +
+                         f" schon weiter oben in der Liste: {html.escape(z.dopp[0].dateien[0].name)}.")
+            if z.r.get("mehrere"):
+                h.append(f"Auf {z.r['mehrere']} Seiten stehen eigene Beträge – sind das mehrere Belege? "
+                         "<a href='teilen'>In einzelne Seiten aufteilen</a>")
+            if not z.datum and z.aktion in ("neu_a", "neu_e"):
+                h.append(f"Kein Datum erkannt. <a href='heute'>{self.d_dat.date().toString('dd.MM.yyyy')} nehmen</a> oder oben ändern.")
             if z.r["fehler"]:
-                h.append(z.r["fehler"])
+                h.append(html.escape(z.r["fehler"]))
             if z.r.get("ki_fehler"):
-                h.append("Ohne KI gelesen: " + z.r["ki_fehler"])
+                h.append("Ohne KI gelesen: " + html.escape(z.r["ki_fehler"]))
             if "datum" in z.r["unsicher"] or "nummer" in z.r["unsicher"]:
                 h.append("Datum oder Nummer bitte prüfen.")
             if z.aktion in ("neu_a",) and z.zahlungsart == "Bank" and not z.a["treffer"]:
@@ -684,27 +792,52 @@ class ImportDialog(QDialog):
         self.form.setRowVisible(self.d_akt, doc)
         for w in (self.d_text, self.w_zeile, self.d_kat, self.d_mehr):
             self.form.setRowVisible(w, neu)
+        gut = neu and z.aktion == "neu_e" and self.d_kat.currentText().startswith("Storno")
+        self.form.setRowVisible(self.d_gut, gut)
+        if gut:
+            self._gut_liste(z)
         self.w_buch.setVisible(doc and z.aktion == "anhaengen")
         if doc and z.aktion == "anhaengen":
             self.buchungen()
+
+    def _gut_liste(self, z):
+        """Zu welchem Kauf gehört die Gutschrift? Passende zuerst."""
+        self.d_gut.blockSignals(True)
+        self.d_gut.clear()
+        self.d_gut.addItem("— bitte wählen (sonst: Übrige Ausgaben) —", None)
+        for bid in (z.a["gut"] if z.a else []) or E.gutschrift_kaeufe(self.db, z.r, z.datum)[0]:
+            b = self.db.one("SELECT datum, beschreibung, betrag FROM bookings WHERE id=?", (bid,))
+            if b:
+                self.d_gut.addItem(f"{iso_to_de(b['datum'])} · {(b['beschreibung'] or '')[:40]} · {eur(b['betrag'])}", bid)
+        self.d_gut.setCurrentIndex(max(self.d_gut.findData(z.gut), 0))
+        self.d_gut.blockSignals(False)
 
     def _feld(self, name, wert):
         z = self.zeile()
         if self._voll or not z or z.kind != "doc" or z.stand == "liest" or getattr(z, name) == wert:
             return
         setattr(z, name, wert)
-        z.beruehrt = True
+        z.hand.add(name)
+        if name == "aktion":
+            z.hand -= {"kategorie", "gut"}
+            if wert != "anhaengen":
+                z.hand.discard("buchung")
+        if name in ("aktion", "betrag", "datum"):        # neu vergleichen: gibt es dazu schon eine Buchung?
+            akt = z.aktion
+            self.vorschlagen(z)
+            z.aktion = akt                                # beim Tippen nicht umschalten, der Hinweis genügt
         if name == "aktion":
             self._voll = True
             if wert in ("neu_a", "neu_e"):
-                z.kategorie = None
                 self._kategorien(z)
                 z.kategorie = self.d_kat.currentData()
             self._voll = False
             self._felder(z, True)
-        if not z.datum and z.aktion in ("neu_a", "neu_e") and name != "aktion":
-            z.datum = self.d_dat.date().toString("yyyy-MM-dd")
-        z.haken = z.bereit()
+        elif name == "kategorie":
+            self._felder(z, True)
+        self._doppelte()
+        z.haken = z.vollstaendig()
+        self._hinweise(z)
         i = self.zeilen.index(z)
         self.tab.blockSignals(True)
         self._male(i)
@@ -771,6 +904,8 @@ class ImportDialog(QDialog):
             m.addAction("Als Seiten eines Belegs zusammenfassen", lambda: self.zusammenfassen(docs))
         if len(zs) == 1 and len(zs[0].dateien) > 1:
             m.addAction("Seiten wieder trennen", lambda: self.trennen(zs[0]))
+        if len(docs) == len(zs) == 1 and docs[0].stand != "liest" and len(docs[0].dateien) == 1 and E.pdf_seiten(docs[0].dateien[0]) > 1:
+            m.addAction("In einzelne Seiten aufteilen", lambda: self.aufteilen(docs[0]))
         m.addAction("Aus der Liste nehmen", lambda: self.raus(zs))
         if any(z.handy for z in zs):
             m.addSeparator()
@@ -781,19 +916,51 @@ class ImportDialog(QDialog):
         erst = zs[0]
         for z in zs[1:]:
             erst.dateien += z.dateien
-            if erst.betrag is None and z.betrag is not None and not erst.beruehrt:    # Summe steht oft auf der letzten Seite
-                erst.betrag = z.betrag
+            erst.gs += z.gs
+            z.nr += 1
             self.zeilen.remove(z)
-        erst.haken = erst.bereit()
+        self._deuten(erst)                       # alle Seiten zusammen neu lesen: Die Summe steht oft auf der letzten Seite
         self.anzeigen()
+        self.gewaehlt()
 
     def trennen(self, z):
-        rest, z.dateien = z.dateien[1:], z.dateien[:1]
-        self.dazu(rest, z.handy)
+        i = self.zeilen.index(z) + 1
+        for f, g in zip(z.dateien[1:], z.gs[1:]):
+            n = Zeile(f, "doc", z.handy)
+            n.quelle, n.gs = z.quelle, [g]
+            self.zeilen.insert(i, n)
+            i += 1
+        z.dateien, z.gs, z.hand = z.dateien[:1], z.gs[:1], set()
+        for n in self.zeilen[self.zeilen.index(z):i]:
+            self._deuten(n)
         self.anzeigen()
+        self.gewaehlt()
+
+    def aufteilen(self, z):
+        """Mehrere Belege in einem PDF: jede Seite wird eine eigene Zeile."""
+        f = z.dateien[0]
+        try:
+            seiten = E.pdf_teilen(f, Path(tempfile.mkdtemp(dir=self.tmp)))
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Nicht aufgeteilt", f"Das PDF ließ sich nicht aufteilen: {e}")
+            return
+        i = self.zeilen.index(z)
+        z.nr += 1
+        self.zeilen.remove(z)
+        self._zeigt = None
+        self.teile[f] = set(map(str, seiten))
+        for k, s in enumerate(seiten):
+            n = Zeile(s, "doc", z.handy)
+            n.quelle = f
+            self.zeilen.insert(i + k, n)
+            self.q1.put(n)
+        self.tab.clearSelection()
+        self.anzeigen()
+        self.tab.selectRow(i)
 
     def raus(self, zs):
         self.zeilen = [z for z in self.zeilen if z not in zs]
+        self._doppelte()
         self._zeigt = None
         self.tab.clearSelection()
         self.anzeigen()
@@ -807,8 +974,15 @@ class ImportDialog(QDialog):
         self.view.release()
         for z in zs:
             for f in z.dateien:
-                HB.aufraeumen(self.main.config, f)
+                self._original_weg(z, f)
         self.raus(zs)
+
+    def _original_weg(self, z, f):
+        """Handy-Original wegräumen. Bei einem aufgeteilten PDF erst, wenn alle Seiten erledigt sind."""
+        if z.quelle and str(f) in self.teile.get(z.quelle, ()):
+            self.teile[z.quelle].discard(str(f))
+            return bool(self.teile[z.quelle]) or HB.aufraeumen(self.main.config, z.quelle)
+        return HB.aufraeumen(self.main.config, f)
 
     # ------------------------------------------------------------ Übernehmen
     def im_fenster(self):
@@ -820,9 +994,16 @@ class ImportDialog(QDialog):
         art = "E" if z.aktion == "neu_e" else "A"
         dlg = BookingDialog(self.db, art, parent=self, defaults=dict(
             datum=z.datum or None, betrag=z.betrag or 0, beschreibung=z.text, kategorie_id=z.kategorie, zahlungsart=z.zahlungsart,
-            contact_id=z.a["contact_id"] if z.a else None))
+            contact_id=z.a["contact_id"] if z.a else None, gutschrift_zu=z.gut if art == "E" else None))
         dlg.add_new_files([str(self.vorschau(f)) for f in z.dateien], erkennen=False)
-        if dlg.exec() and dlg.bid:
+        try:
+            stand = self.main.backup.vor_import()
+        except OSError:
+            stand = None
+        ok = dlg.exec() and dlg.bid
+        if stand:                                # auch dieser Weg gehört zu „Letzten Import rückgängig“
+            (self.main.backup.import_fertig if ok else self.main.backup.verwerfen)(stand)
+        if ok:
             self.geaendert = True
             self._wegraeumen(z, dlg.bid)
             self._vorh = None
@@ -847,16 +1028,17 @@ class ImportDialog(QDialog):
             if t:
                 texte.append(t)
                 erledigt.append(z)
-        belege = [z for z in zs if z.kind == "doc" and z.aktion != "rechnung"]
+        belege = [z for z in zs if z.kind == "doc" and z.aktion not in ("rechnung", "weg")]
         if erledigt and any(z.kind == "doc" for z in self.zeilen):          # nach neuen Umsätzen passen Belege vielleicht zu Buchungen
             self._vorh = None
             anders = 0
             for z in self.zeilen:
-                if z.kind == "doc" and z.r and not z.beruehrt:
-                    alt = (z.aktion, z.buchung)
-                    z.buchung = None
+                if z.kind == "doc" and z.r and z.aktion != "rechnung":
+                    alt = (z.aktion, z.buchung if z.aktion == "anhaengen" else None)
+                    if z.aktion in ("neu_a", "neu_e"):        # auch wenn selbst bearbeitet: Vielleicht ist die Zahlung jetzt da
+                        z.hand -= {"aktion"}
                     self.vorschlagen(z)
-                    anders += (z.aktion, z.buchung) != alt
+                    anders += (z.aktion, z.buchung if z.aktion == "anhaengen" else None) != alt
             if anders:
                 belege = []
                 texte.append(f"Bei {anders} Beleg{'en' if anders > 1 else ''} gibt es jetzt einen neuen Vorschlag – bitte kurz ansehen und noch "
@@ -864,21 +1046,35 @@ class ImportDialog(QDialog):
         rech = [z for z in zs if z.kind == "doc" and z.aktion == "rechnung"]
         if rech and not (erledigt and not belege and any(z.kind == "doc" and z not in rech for z in zs)):
             from .dialogs import InvoiceImportDialog
-            dlg = InvoiceImportDialog(self.db, [str(z.dateien[0]) for z in rech], self,
-                                      vor={str(z.dateien[0]): (z.r, z.g) for z in rech})
+            wege = {}
+            for z in rech:
+                try:
+                    wege[z] = str(z.dateien[0] if len(z.dateien) == 1 else E.pdf_binden(z.dateien, Path(tempfile.mkdtemp(dir=self.tmp))))
+                except Exception as e:  # noqa: BLE001
+                    QMessageBox.warning(self, "Seiten nicht verbunden", f"{z.dateien[0].name}: {e}")
+            dlg = InvoiceImportDialog(self.db, list(wege.values()), self,
+                                      vor={p: (dict(z.r, datei=p), z.g) for z, p in wege.items()})
             if dlg.exec():
                 da = {n for n in dlg.importierte}
-                fertig = [z for z in rech if str(z.dateien[0]) in da]
+                fertig = [z for z, p in wege.items() if p in da]
                 erledigt += fertig
                 for z in fertig:
                     if z.handy:
-                        HB.aufraeumen(self.main.config, z.dateien[0])
+                        for f in z.dateien:
+                            self._original_weg(z, f)
                 if fertig:
                     texte.append(f"{len(fertig)} Rechnung{'en' if len(fertig) > 1 else ''} übernommen.")
-        neu = dran = 0
+        neu = dran = weg = 0
         fehl = []
         self.view.release()
         self._zeigt = None
+        for z in [z for z in zs if z.kind == "doc" and z.aktion == "weg" and z not in erledigt]:
+            nicht = [f.name for f in z.dateien if not self._original_weg(z, f)]
+            if nicht:
+                fehl.append(f"{', '.join(nicht)}: ließ sich nicht wegräumen")
+            else:
+                weg += 1
+                erledigt.append(z)
         for z in belege:
             try:
                 if z.aktion == "anhaengen":
@@ -890,11 +1086,14 @@ class ImportDialog(QDialog):
                     art = "E" if z.aktion == "neu_e" else "A"
                     kat = self.db.one("SELECT id FROM categories WHERE id=? AND art=?", (z.kategorie, art))
                     r = z.r
+                    gut = {"gutschrift_zu": z.gut} if art == "E" and z.gut and self.db.one(
+                        "SELECT 1 FROM categories WHERE id=? AND name LIKE 'Storno%'", (z.kategorie,)) else {}
                     bid = self.db.save_booking(dict(
                         art=art, datum=z.datum, betrag=round(z.betrag, 2), beschreibung=z.text.strip(), zahlungsart=z.zahlungsart, privatanteil=0,
                         kategorie_id=kat["id"] if kat else self.db.unassigned_category(art), contact_id=z.a["contact_id"] if z.a else None,
                         notiz=" · ".join(x for x in (r["nummer"] and f"Rechnung {r['nummer']}",
-                                                     r["waehrung"] != "EUR" and r["betrag"] and f"{r['betrag']:.2f} {r['waehrung']}".replace(".", ",")) if x)))
+                                                     r["waehrung"] != "EUR" and r["betrag"] and f"{r['betrag']:.2f} {r['waehrung']}".replace(".", ",")) if x),
+                        **gut))
                     neu += 1
                 for f in z.dateien:
                     self.db.add_attachment_file(bid, self.vorschau(f))
@@ -906,6 +1105,8 @@ class ImportDialog(QDialog):
             texte.append(f"{neu} Buchung{'en' if neu > 1 else ''} angelegt.")
         if dran:
             texte.append(f"{dran} Beleg{'e' if dran > 1 else ''} angehängt.")
+        if weg:
+            texte.append(f"{weg} Handy-Beleg{'e' if weg > 1 else ''} weggeräumt.")
         if stand and self.main.backup.zaehler() == vorher:
             self.main.backup.verwerfen(stand)                     # nichts passiert → kein „Rückgängig“ dafür
         elif stand:
@@ -914,6 +1115,13 @@ class ImportDialog(QDialog):
             QMessageBox.warning(self, "Nicht alles übernommen", "• " + "\n• ".join(fehl))
         self.zeilen = [z for z in self.zeilen if z not in erledigt]
         self._vorh = None
+        if neu or dran:                          # was noch in der Liste steht, mit den neuen Buchungen vergleichen
+            for z in self.zeilen:
+                if z.kind == "doc" and z.r and z.stand == "bereit" and not z.hand:
+                    an = z.haken
+                    self.vorschlagen(z)
+                    z.haken = z.haken and an
+        self._doppelte()
         if erledigt:
             self.geaendert = True
             self.main.changed()
@@ -961,7 +1169,7 @@ class ImportDialog(QDialog):
             if p.exists():
                 da.add(E.pruefsumme(p))
         self.view.release()
-        offen = [f.name for f in z.dateien if E.pruefsumme(self.vorschau(f)) in da and not HB.aufraeumen(self.main.config, f)]
+        offen = [f.name for f in z.dateien if E.pruefsumme(self.vorschau(f)) in da and not self._original_weg(z, f)]
         if offen:
             QMessageBox.warning(self, "Nicht weggeräumt", "Der Beleg ist übernommen, aber das Original ließ sich nicht verschieben: "
                                 f"{', '.join(offen)}\n\nIst die Datei noch in einem anderen Programm offen?")
@@ -993,6 +1201,18 @@ class ImportDialog(QDialog):
         self.start_seite()
         QMessageBox.information(self, "Rückgängig gemacht", "Der Import ist zurückgenommen. Die Originaldateien liegen noch dort, wo sie waren"
                                 " (Handy-Belege im Unterordner „Erledigt“).")
+
+    def reject(self):
+        n = sum(1 for z in self.zeilen if z.hand)
+        if n:
+            box = QMessageBox(QMessageBox.Question, "Importieren", f"Bei {n} Beleg{'en' if n > 1 else ''} hast du etwas geändert, aber noch "
+                              "nicht übernommen.", parent=self)
+            weg = box.addButton("Trotzdem schließen", QMessageBox.DestructiveRole)
+            box.setDefaultButton(box.addButton("Zurück", QMessageBox.RejectRole))
+            box.exec()
+            if box.clickedButton() is not weg:
+                return
+        super().reject()
 
     def done(self, r):
         self.zu = True

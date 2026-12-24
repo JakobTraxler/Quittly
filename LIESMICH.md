@@ -22,6 +22,27 @@ Mahnungen, Equipment (AfA), Fahrtenbuch, Jahresabschluss.
 Gleicher Programmcode. Auf einem Mac Python 3.13 (python.org) installieren und im Terminal `bash build_mac.sh`
 ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffnen“ (nicht signiert).
 
+## Neu in Version 1.0.1
+
+### Importieren
+- Derselbe Beleg zweimal im selben Import wird erkannt und nicht mehr automatisch angehakt
+- Kontoauszug und Belege gemeinsam: Auch schon bearbeitete Belege werden danach neu verglichen, statt die Ausgabe doppelt zu buchen
+- Belege in Dollar oder anderen Währungen suchen die richtige Buchung über Händler und Datum statt über den gleichen Betrag
+- Einkäufe, auf denen dein Name öfter steht, gelten nicht mehr als eigene Rechnung. „Neue Ausgabe“ ist immer wählbar
+- Fehlt das Datum, wird nicht mehr still das heutige genommen
+- Seiten zusammenfassen: Alle Seiten werden gemeinsam gelesen, eigene Rechnungen kommen mit allen Seiten an
+- Mehrere Belege in einem PDF: Quittly warnt und teilt das PDF auf Wunsch in einzelne Seiten
+- Handy-Belege, die schon gebucht sind, und Mahnungen lassen sich direkt aus dem Handy-Ordner wegräumen
+- Gutschriften: Kategorie und passender Kauf werden vorgeschlagen
+- Schließen fragt nach, wenn du etwas geändert, aber noch nicht übernommen hast
+- „Alle vollständigen anhaken“ lässt Zeilen ohne Kategorie und mögliche Doppelte frei
+- „Alle Felder …“ lässt sich auch mit „Letzten Import rückgängig“ zurücknehmen
+
+### KI & Belege
+- Die KI liest nur noch Belege, die noch nicht vorhanden sind, und überschreibt nie, was du schon geändert hast
+- Beleg direkt in der Buchung: Alles erscheint als Vorschlag zum Anklicken, einzeln oder mit „Alles vom Beleg übernehmen“
+- Warnung, wenn ein Beleg schon an einer anderen Buchung hängt oder die Ausgabe vielleicht schon gebucht ist
+
 ## Neu in Version 1.0.0
 
 ### Importieren

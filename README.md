@@ -30,7 +30,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Einnahmen & Ausgaben mit Kategorien nach dem österreichischen E1a-Formular, Belege (PDF/Foto) direkt anhängen –
   auch einfach per Drag & Drop auf die Buchung
 - Ein Importfenster für alles: Kontoauszug (CSV/Excel), Rechnungen, Belege, Fotos und Scans, auch gemischt. Quittly liest
-  die Dateien und macht Vorschläge, gespeichert wird erst nach deiner Bestätigung
+  die Dateien, erkennt doppelte Belege und macht Vorschläge, gespeichert wird erst nach deiner Bestätigung
 - Optional: KI-Erkennung für Belege, läuft nur auf dem eigenen Computer (einmaliger Download, ein Knopf)
 - Automatische Kategorie-Regeln, Zahlungen mit Rechnungen abgleichen – auch Sammel- und Teilzahlungen
 - Abschreibung (AfA), geringwertige Wirtschaftsgüter, Privatanteile, wiederkehrende Buchungen

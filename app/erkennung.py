@@ -34,8 +34,66 @@ class Gelesen:
 
     def __init__(self, pfad, woerter, quelle, fehler=""):
         self.pfad, self.woerter, self.quelle, self.fehler = Path(pfad), woerter, quelle, fehler
+        self.weitere = []                                        # weitere Dateien desselben Belegs
         self.zeilen = _zeilen(woerter)
         self.text = "\n".join(" ".join(w.t for w in z) for z in self.zeilen)
+
+
+def zusammengelegt(gs):
+    """Mehrere Dateien eines Belegs als ein Text: Seite für Seite hintereinander."""
+    ws, n = [], 0
+    for g in gs:
+        for w in g.woerter:
+            ws.append(Wort(w.t, w.x0, w.y0, w.x1, w.y1, w.s + n))
+        n += max((w.s for w in g.woerter), default=0) + 1
+    mit = [g for g in gs if g.woerter]
+    out = Gelesen(gs[0].pfad, ws, "pdf" if mit and all(g.quelle == "pdf" for g in mit) else mit[0].quelle if mit else "leer",
+                  "" if ws else gs[0].fehler)
+    out.weitere = [g.pfad for g in gs[1:]]
+    return out
+
+
+def pdf_seiten(pfad):
+    if Path(pfad).suffix.lower() != ".pdf":
+        return 1
+    from pypdf import PdfReader
+    try:
+        return len(PdfReader(str(pfad)).pages)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def pdf_teilen(pfad, ordner):
+    """Jede Seite als eigenes PDF."""
+    from pypdf import PdfReader, PdfWriter
+    out = []
+    for i, s in enumerate(PdfReader(str(pfad)).pages, 1):
+        w = PdfWriter()
+        w.add_page(s)
+        p = Path(ordner) / f"{Path(pfad).stem}_Seite{i}.pdf"
+        with open(p, "wb") as f:
+            w.write(f)
+        out.append(p)
+    return out
+
+
+def pdf_binden(dateien, ordner):
+    """PDFs und Fotos zu einem PDF verbinden."""
+    from pypdf import PdfReader, PdfWriter
+    from .importer import bild_als_pdf
+    w = PdfWriter()
+    for i, f in enumerate(dateien):
+        f = Path(f)
+        if f.suffix.lower() != ".pdf":
+            p = Path(ordner) / f"bild{i}.pdf"
+            bild_als_pdf(f, p)
+            f = p
+        for s in PdfReader(str(f)).pages:
+            w.add_page(s)
+    ziel = Path(ordner) / f"{Path(dateien[0]).stem}.pdf"
+    with open(ziel, "wb") as f:
+        w.write(f)
+    return ziel
 
 
 def _zeilen(ws):
@@ -479,13 +537,33 @@ def deuten(g, db=None):
         r["art"] = "gutschrift"
     elif r["betrag"] is not None:
         r["art"] = "beleg"
+    r["mehrere"] = _mehrere(g, lab) if r["art"] in ("beleg", "gutschrift") and not g.weitere else 0
+    if r["mehrere"]:
+        r["unsicher"].append("betrag")
     return r
+
+
+def _mehrere(g, lab):
+    """Stehen auf mehreren Seiten eigene Belege? Zeichen dafür: jede Seite hat ihren eigenen Endbetrag und ihr eigenes Datum."""
+    treffer = []
+    for s in sorted({w.s for w in g.woerter}):
+        t = Gelesen(g.pfad, [w for w in g.woerter if w.s == s], g.quelle)
+        b = {zahl(v) for _q, v, _z in _werte(t, "betrag", BETRAG, _labels(t))} - {None, 0}
+        d = next((x for x in (datum(m) for z in t.text.split("\n") for m in re.findall(r"\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{4}-\d{2}-\d{2}", z)) if x), "")
+        if b and d:
+            treffer.append((max(b, key=abs), d))
+    return len(treffer) if len(treffer) > 1 and len(set(treffer)) > 1 else 0
 
 
 def leer(g=None):
     return dict(datei=str(g.pfad) if g else "", art="anderes", nummer="", kundennummer="", datum="", lieferdatum="", faellig="", betrag=None,
                 waehrung="EUR", name="", empfaenger="", iban="", uid="", reverse_charge=False, positionen=[], kategorie="", text="",
-                unsicher=[], fehler=g.fehler if g else "", quelle=g.quelle if g else "", ki=False)
+                unsicher=[], fehler=g.fehler if g else "", quelle=g.quelle if g else "", ki=False, mehrere=0,
+                volltext=g.text if g else "")
+
+
+_AN = re.compile(r"(?i)\b(kund\w*|liefer\w*|empfänger|rechnungsadresse|rechnung an|bill(ed)? to|ship(ped)? to|sold to|versand an|besteller|"
+                 r"auftraggeber|käufer|z\. ?h(d|\.)|konto(inhaber)?|name)\b[^:]{0,20}:?")
 
 
 def eigene(g, db):
@@ -502,7 +580,8 @@ def eigene(g, db):
     if not namen:
         return False
     zeilen = g.text.split("\n")
-    hits = [i for i, z in enumerate(zeilen) if any(_norm(n) in _norm(z) for n in namen)]
+    hits = [i for i, z in enumerate(zeilen) if any(_norm(n) in _norm(z) for n in namen)
+            and not _AN.match(z.strip()) and not (i and _AN.fullmatch(zeilen[i - 1].strip()))]       # „Kunde: …“ ist der Empfänger
     # Als Empfänger steht der eigene Name allein in einer Zeile, darunter die eigene Straße
     strasse = _norm(o["strasse"] or "")
     for i in hits:
@@ -576,14 +655,14 @@ def abgleich(db, r, belege=None):
     """Quittly vergleicht selbst (nie die KI). Liefert dict(vorschlag, buchung, hinweise, kategorie_id, contact_id).
     vorschlag: neu | anhaengen | vorhanden | rechnung | pruefen"""
     from .core import eur, iso_to_de
-    out = dict(vorschlag="pruefen", buchung=None, hinweise=[], kategorie_id=None, contact_id=None, treffer=[])
+    out = dict(vorschlag="pruefen", buchung=None, hinweise=[], kategorie_id=None, contact_id=None, treffer=[], gut=[], gut_sicher=False)
     p = Path(r["datei"])
     try:
         for bid, q in (belege if belege is not None else vorhandene_belege(db)).get(p.stat().st_size, []):
             if pruefsumme(p) == pruefsumme(q):
                 b = db.one("SELECT * FROM bookings WHERE id=?", (bid,))
                 if b:
-                    out.update(vorschlag="vorhanden", buchung=bid)
+                    out.update(vorschlag="vorhanden", buchung=bid, datei=True)
                     out["hinweise"].append(f"Diese Datei hängt schon an „{b['beschreibung']}“ vom {iso_to_de(b['datum'])}.")
                     return out
     except OSError:
@@ -621,6 +700,15 @@ def abgleich(db, r, belege=None):
                 break
     text = f"{r['name']} {r['text']}"
     out["kategorie_id"] = db.rule_for(art, text)
+    if art == "E":
+        out["gut"], out["gut_sicher"] = gutschrift_kaeufe(db, r, r["datum"])
+        c = db.one("SELECT id FROM categories WHERE art='E' AND name LIKE 'Storno%'")
+        out["kategorie_id"] = out["kategorie_id"] or (c["id"] if c else None)
+        if out["gut_sicher"]:
+            b = db.one("SELECT beschreibung, datum FROM bookings WHERE id=?", (out["gut"][0],))
+            out["hinweise"].append(f"Gehört wahrscheinlich zum Kauf „{b['beschreibung']}“ vom {iso_to_de(b['datum'])}.")
+        else:
+            out["hinweise"].append("Zu welchem Kauf gehört die Gutschrift? Bitte unten wählen.")
     if not out["kategorie_id"] and nk:
         for b in db.q("SELECT beschreibung, kategorie_id FROM bookings b JOIN categories c ON c.id=b.kategorie_id WHERE b.art=? AND "
                       "c.name<>'Nicht zugeordnet' ORDER BY datum DESC LIMIT 800", (art,)):
@@ -632,13 +720,17 @@ def abgleich(db, r, belege=None):
         out["kategorie_id"] = c["id"] if c else None
     # Gibt es die Buchung schon (z. B. vom Bankimport)?
     treffer = []
+    fremd = r["waehrung"] != "EUR"               # am Konto steht ein anderer Betrag: nur Händler, Datum und ungefähre Höhe zählen
+    von, bis = (0.4, 2.5) if fremd else (1, 1)
     for b in db.q("SELECT b.*, (SELECT COUNT(*) FROM attachments a WHERE a.booking_id=b.id) n FROM bookings b WHERE art=? AND "
-                  "ABS(betrag-?)<0.006", (art, abs(r["betrag"]))):
+                  "betrag BETWEEN ? AND ?", (art, abs(r["betrag"]) * von - 0.006, abs(r["betrag"]) * bis + 0.006)):
         try:
             tage = (date.fromisoformat(b["datum"][:10]) - date.fromisoformat(r["datum"])).days if r["datum"] else 0
         except ValueError:
             continue
         name = bool(nk) and (nk[:6] in _norm(f"{b['beschreibung']} {b['notiz']}"))
+        if fremd and (not name or tage > 12 or b["n"]):
+            continue
         if -4 <= tage <= (45 if name else 12):
             treffer.append((name, not b["n"], -abs(tage), b))
     treffer.sort(key=lambda x: x[:3], reverse=True)
@@ -649,7 +741,7 @@ def abgleich(db, r, belege=None):
         wo = f"„{b['beschreibung'] or 'ohne Text'}“ vom {iso_to_de(b['datum'])}"
         if ohne:
             out["vorschlag"] = "anhaengen"
-            out["hinweise"].append(f"Passt zur Buchung {wo}.")
+            out["hinweise"].append(f"Passt zur Buchung {wo}" + (f" mit {eur(b['betrag'])}. Bitte prüfen." if fremd else "."))
         elif name:
             out["vorschlag"] = "vorhanden"
             out["hinweise"].append(f"Schon gebucht: {wo}, mit Beleg.")
@@ -658,13 +750,31 @@ def abgleich(db, r, belege=None):
             out["hinweise"].append(f"Gleicher Betrag wie {wo} – ist das dieselbe Ausgabe?")
     else:
         out["vorschlag"] = "neu"
-    if r["waehrung"] != "EUR":
+    if fremd and not treffer:
         out["hinweise"].append(f"Betrag in {r['waehrung']} – trag den Euro-Betrag vom Konto ein.")
     if r["reverse_charge"] or (r["uid"] and not r["uid"].startswith("ATU")):
         out["hinweise"].append("Firma aus dem EU-Ausland: Reverse Charge prüfen (Steuer-Wiki).")
     if "betrag" in r["unsicher"]:
         out["hinweise"].append("Betrag bitte prüfen.")
     return out
+
+
+def gutschrift_kaeufe(db, r, tag=""):
+    """Käufe, zu denen eine Gutschrift gehören kann, passendste zuerst → ([Buchungs-IDs], ist der erste eindeutig?)"""
+    nk, t = _norm(r["name"])[:6], _norm(" ".join(filter(None, (r.get("volltext"), r["nummer"]))))
+    out = []
+    for b in db.q("SELECT b.id, b.betrag, b.beschreibung, b.notiz FROM bookings b LEFT JOIN categories c ON c.id=b.kategorie_id WHERE "
+                  "b.art='A' AND b.datum<=? AND COALESCE(c.name,'') NOT LIKE 'Privat%' AND COALESCE(c.name,'') NOT LIKE 'Storno%' "
+                  "ORDER BY b.datum DESC LIMIT 400", (tag or date.today().isoformat(),)):
+        m = re.search(r"Rechnung (\S{3,})", b["notiz"] or "")
+        nr = bool(m) and len(_norm(m.group(1))) >= 4 and _norm(m.group(1)) in t
+        name = len(nk) >= 4 and nk in _norm(f"{b['beschreibung']} {b['notiz']}")
+        gross = b["betrag"] + 0.006 >= abs(r["betrag"] or 0)
+        out.append(((8 if nr else 0) + (4 if name else 0) + (1 if gross else 0) + (1 if abs(b["betrag"] - abs(r["betrag"] or 0)) < 0.006 else 0),
+                    b["id"]))
+    out.sort(key=lambda x: -x[0])
+    sicher = bool(out) and out[0][0] >= 5 and (len(out) == 1 or out[1][0] < out[0][0])
+    return [x[1] for x in out[:60]], sicher
 
 
 def erkenne(pfad, db):
