@@ -131,16 +131,14 @@ def menu(t, pos):
     for c, name in enumerate(heads):
         if not name.strip():
             continue
-        a = sub.addAction(name)
+        a = sub.addAction(name.replace("&", "&&"))
         a.setCheckable(True)
         a.setChecked(not t.isColumnHidden(c))
         a.toggled.connect(lambda on, c=c: _set_hidden(t, c, not on))
     m.addSeparator()
     if hasattr(t, "_defaults"):            # Tabellen aus make_table (merken sich Breiten selbst)
-        from .tabs import _auto_widths, _save_widths
-        m.addAction("Spaltenbreiten passend machen", lambda: (_auto_widths(t), _save_widths(t)))
-        m.addAction("Spaltenbreiten zurücksetzen",
-                    lambda: (_settings().remove(f"spalten/{t.objectName()}"), _auto_widths(t)))
+        from .tabs import _auto_widths
+        m.addAction("Spaltenbreiten passend machen", lambda: (_settings().remove(f"breite/{t.objectName()}"), _auto_widths(t)))
     else:
         m.addAction("Spaltenbreiten passend machen", lambda: [t.resizeColumnToContents(c) for c in range(len(heads))
                                                               if not t.isColumnHidden(c)])
@@ -164,6 +162,9 @@ def _set_hidden(t, col, hide):
         hidden = [x for x in hidden if x != str(col)]
     s.setValue(f"tabelle/{key}/versteckt", hidden)
     t.setColumnHidden(col, hide)
+    if hasattr(t, "_defaults"):
+        from .tabs import _apply_widths
+        _apply_widths(t)
 
 
 def enhance(t):

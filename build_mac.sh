@@ -45,6 +45,7 @@ pyinstaller --noconfirm --windowed --name Quittly --collect-data pdfminer \
   --osx-bundle-identifier at.quittly.app \
   --add-data "app/assets/fonts:app/assets/fonts" \
   --add-data "app/assets/leaflet:app/assets/leaflet" \
+  --add-data "app/assets/qtbase_de.qm:app/assets" \
   --add-data "app/assets/icon.png:app/assets" \
   --add-data "app/assets/adler.png:app/assets" \
   --add-data "LICENSE:." \

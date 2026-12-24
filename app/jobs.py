@@ -1,6 +1,7 @@
 """Aufträge: das Herzstück eines Shootings/Gigs – Kunde, Termin, Ort, Status, Foto-Ordner,
 verknüpfte Angebote/Rechnungen, Einnahmen/Ausgaben, Fahrten, Packliste und Auswertung."""
 import json
+import re
 from html import escape as html_escape
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (QScrollArea, QApplication, QCheckBox, QComboBox, 
 
 from .tablekit import SORT as _SORT, SortItem  # Zahlen/Datum richtig sortieren
 from . import dialogs as D
-from .core import JOB_ARTEN, JOB_PHASEN, eur, iso_to_de, summe
+from .core import JOB_ARTEN, JOB_PHASEN, amp, eur, iso_to_de, summe, uhrzeit
 from .icons import check, icon, push, rich, search_icon
 from . import theme as T
 from .tabs import (GREEN, RED, Filling, add_row, button, cell, header, hint, make_table, selected_id,
@@ -219,7 +220,7 @@ class JobsTab(QWidget):
                 t.setCellWidget(r, 4, status_combo(db, j["status"],
                                                    lambda st, jid=j["id"]: self.set_status(jid, st)))
         umsatz = sum(db.job_summary(j["id"])["verrechnet"] for j in rows)
-        self.sum.setText(f"{len(rows)} Aufträge  ·  verrechnet {eur(umsatz)}  ·  Gewinn: <b>{eur(tot_gew)}</b>"
+        self.sum.setText(f"{len(rows)} {'Auftrag' if len(rows) == 1 else 'Aufträge'}  ·  verrechnet {eur(umsatz)}  ·  Gewinn: <b>{eur(tot_gew)}</b>"
                          + ("  ·  aktive Aufträge aus allen Jahren" if f == "Aktive Aufträge" and year else ""))
 
     # Klick aufs Ordnersymbol in der Spalte „Auftrag“ öffnet den verknüpften Ordner direkt
@@ -471,6 +472,19 @@ def _dedupe(db, jid, items):
     return keep, skipped
 
 
+def kontakt_vor_ort(j, ex):
+    """(Name, Telefon) – bis 1.0.1 gab es dafür zwei Stellen („Ansprechpartner“ und „Kontakt Location“). Was dort
+    steht, wird hier zusammengeführt; es geht nichts verloren."""
+    ap, tel = (j.get("ansprechpartner") or "").strip(), (j.get("telefon") or "").strip()
+    alt = (ex.get("loc_kontakt") or "").strip()
+    if not alt or alt.lower() in f"{ap} {tel}".lower():
+        return ap, tel
+    if not ap:
+        m = None if tel else re.search(r"[+0]\d[\d /()\-]{4,}$", alt)
+        return (alt[:m.start()].rstrip(" ,;:–-"), m[0].strip()) if m else (alt, tel)
+    return f"{ap} · {alt}", tel
+
+
 def create_doc_for_job(db, jid, typ, parent, empty=False):
     """Angebot/Rechnung für einen Auftrag anlegen – Kunde und Titel vorausgefüllt, eine Rechnung übernimmt die
     Positionen aus dem (angenommenen) Angebot, offene Fahrten/Miete/Verlängerung und zieht fertige Anzahlungen ab.
@@ -496,6 +510,8 @@ def create_doc_for_job(db, jid, typ, parent, empty=False):
                                                    "weggelassen: " + ", ".join(skipped) + ".")
         if info:
             preset["info"] = info
+    if typ == "Rechnung":        # Leistung war am Auftragstag, nicht heute
+        preset["liefer"] = db.leistungstag(jid)
     dlg = D.DocumentDialog(db, typ, None, parent, job_id=jid, preset=preset)
     ok = dlg.exec()
     if getattr(dlg, "did", None) and art:
@@ -637,7 +653,7 @@ def offer_to_invoice(db, offer_id, parent):
     nd = dict(typ="Rechnung", datum=today.isoformat(),
               faellig=db.default_due("Rechnung", today.isoformat(), d["contact_id"], tpl.get("id")),
               contact_id=d["contact_id"], empfaenger=d["empfaenger"], betreff=d["betreff"],
-              einleitung=tpl.get("einleitung", ""), schluss=tpl.get("schluss", ""), lieferdatum=today.isoformat(),
+              einleitung=tpl.get("einleitung", ""), schluss=tpl.get("schluss", ""), lieferdatum=db.leistungstag(jid),
               anrede=d["anrede"], kundennummer=d["kundennummer"], vorlage_id=tpl.get("id"), job_id=jid,
               rechnungsart=art)
     new_id = db.save_document(nd, items)
@@ -818,6 +834,7 @@ class JobDialog(QDialog):
         self.zeit = QLineEdit(j.get("zeit") or "")
         self.zeit.setPlaceholderText("z. B. 14:00")
         self.zeit.setMaximumWidth(110)
+        self.zeit.editingFinished.connect(lambda: self.zeit.setText(uhrzeit(self.zeit.text())))
         dr.addWidget(self.has_date)
         dr.addWidget(self.datum, 1)
         dr.addWidget(QLabel("Beginn"))
@@ -853,10 +870,11 @@ class JobDialog(QDialog):
         orow.addWidget(mb)
         left.addRow("Ort", orow)
         self.ort.setEnabled(not self.ort_kunde.isChecked())
-        self.ap = QLineEdit(j.get("ansprechpartner") or "")
-        self.tel = QLineEdit(j.get("telefon") or "")
-        left.addRow("Ansprechpartner", self.ap)
-        self.ap.setPlaceholderText("vor Ort (z. B. Trauzeuge, Wirt)")
+        ap, tel = kontakt_vor_ort(j, ex)
+        self.ap = QLineEdit(ap)
+        self.tel = QLineEdit(tel)
+        left.addRow("Kontakt vor Ort", self.ap)
+        self.ap.setPlaceholderText("z. B. Trauzeuge, Wirt, Haustechnik")
         left.addRow("Telefon", self.tel)
         self.job_sugg = D.SuggestRow()
         left.addRow("", self.job_sugg)
@@ -874,6 +892,7 @@ class JobDialog(QDialog):
         for lbl, w in (("Aufbau ab", self.t_aufbau), ("Ende", self.t_ende), ("Abbau bis", self.t_abbau)):
             w.setPlaceholderText("hh:mm")
             w.setMaximumWidth(80)
+            w.editingFinished.connect(lambda w=w: w.setText(uhrzeit(w.text())))
             zr.addWidget(QLabel(lbl))
             zr.addWidget(w)
         zr.addStretch()
@@ -1087,7 +1106,7 @@ class JobDialog(QDialog):
         # ---------------- Knöpfe (einheitlich: Zusatz links, Abbrechen + Speichern rechts)
         lay.addWidget(D.dialog_footer(
             [button("rechnung|Auftragsmappe …", self.export_mappe),
-             button("kalender|In Kalender …", self.export_ics), button("+ Angebot", lambda: self.create_doc("Angebot")),
+             button("kalender|In Kalender", self.export_ics), button("+ Angebot", lambda: self.create_doc("Angebot")),
              self._invoice_button()],
             "Speichern", self.save_close, "Abbrechen", self.reject, "#db2777"))
         self.tabs.currentChanged.connect(self.tab_changed)
@@ -1102,7 +1121,7 @@ class JobDialog(QDialog):
         return dict(titel=self.titel.text().strip(), contact_id=self.kunde.currentData(),
                     art=D.list_combo_text(self.art),
                     datum=self.datum.date().toString("yyyy-MM-dd") if self.has_date.isChecked() else None,
-                    zeit=self.zeit.text().strip(), ort=self.ort.text().strip(), ansprechpartner=self.ap.text().strip(),
+                    zeit=uhrzeit(self.zeit.text()), ort=self.ort.text().strip(), ansprechpartner=self.ap.text().strip(),
                     telefon=self.tel.text().strip(), status=self.status.currentText(),
                     liefertermin=self.lief.date().toString("yyyy-MM-dd") if self.has_lief.isChecked() else None,
                     anzahlung=int(self.anz.isChecked()), bilder=self.bilder.value(),
@@ -1267,7 +1286,7 @@ class JobDialog(QDialog):
                       T.d(GREEN if b["art"] == "E" else RED)) for b in books]
         sec_trips = [("trip", t["id"], f"{iso_to_de(t['datum'])}  ·  {t['start']} → {t['ziel']}  ·  "
                                        f"{db.trip_km(t):.0f} km", t["zweck"] or "", None) for t in trips]
-        s_docs = sum(db.document_total(d["id"]) for d in docs if d["typ"] == "Rechnung" and d["status"] != "Storniert")
+        s_docs = sum(db.document_total(d["id"]) for d in docs if d["typ"] == "Rechnung" and d["status"] not in ("Storniert", "Entwurf"))
         self.fbrowser.set_roots([(f["id"], f["name"], f["pfad"]) for f in fs], [
             ("docs", f"Angebote & Rechnungen" + (f" · {eur(s_docs)} verrechnet" if s_docs else ""), "rechnung",
              "#E74011", sec_docs),
@@ -1628,6 +1647,8 @@ class JobDialog(QDialog):
         self.ablauf.setColumnWidth(0, 80)
         for a in ex.get("ablauf") or []:
             self._ablauf_row(a.get("zeit", ""), a.get("punkt", ""), a.get("notiz", ""))
+        self.ablauf.itemChanged.connect(lambda it: it.column() == 0 and it.text() != uhrzeit(it.text()) and
+                                        it.setText(uhrzeit(it.text())))
         left.addWidget(self.ablauf, 1)
         ar = QHBoxLayout()
         ar.addWidget(button("+ Programmpunkt", lambda: self._ablauf_row("", "", "", edit=True)))
@@ -1689,7 +1710,7 @@ class JobDialog(QDialog):
     def _ablauf_row(self, zeit, punkt, notiz, edit=False):
         r = self.ablauf.rowCount()
         self.ablauf.insertRow(r)
-        for c, v in enumerate((zeit, punkt, notiz)):
+        for c, v in enumerate((uhrzeit(zeit), punkt, notiz)):
             self.ablauf.setItem(r, c, SortItem(v))
         if edit:
             self.ablauf.setCurrentCell(r, 0)
@@ -1700,7 +1721,7 @@ class JobDialog(QDialog):
         for r in range(self.ablauf.rowCount()):
             vals = [(self.ablauf.item(r, c).text().strip() if self.ablauf.item(r, c) else "") for c in range(3)]
             if any(vals):
-                out.append(dict(zeit=vals[0], punkt=vals[1], notiz=vals[2]))
+                out.append(dict(zeit=uhrzeit(vals[0]), punkt=vals[1], notiz=vals[2]))
         return out
 
     def ablauf_remove(self):
@@ -1756,8 +1777,7 @@ class JobDialog(QDialog):
         g.setHorizontalSpacing(18)
         f1, f2 = QFormLayout(), QFormLayout()
         self.loc = {}
-        for form, key, label, ph in ((f1, "loc_kontakt", "Kontakt Location", "Name, Telefon (Haustechnik, Wirt …)"),
-                                     (f1, "loc_strom", "Stromanschluss", "z. B. 2× Schuko neben der Bühne, 16 A"),
+        for form, key, label, ph in ((f1, "loc_strom", "Stromanschluss", "z. B. 2× Schuko neben der Bühne, 16 A"),
                                      (f1, "loc_ladezone", "Zufahrt / Ladezone", "z. B. Hintereingang, Lift vorhanden"),
                                      (f2, "loc_laerm", "Lautstärke-Begrenzung", "z. B. max. 95 dB, Limiter"),
                                      (f2, "loc_sperrstunde", "Sperrstunde", "z. B. 02:00, Musik leiser ab 22:00"),
@@ -2017,7 +2037,7 @@ class JobDialog(QDialog):
         m.clear()
         tpls = self.db.liste("packvorlagen")
         for name, items in tpls.items():
-            m.addAction(f"„{name}“ laden ({len(items)})", lambda n=name: self.pack_load(n))
+            m.addAction(f"„{amp(name)}“ laden ({len(items)})", lambda n=name: self.pack_load(n))
         if tpls:
             m.addSeparator()
         m.addAction("Aktuelle Liste als Vorlage speichern …", self.pack_save_tpl)
@@ -2098,7 +2118,7 @@ class JobDialog(QDialog):
         if not self.ensure_saved():
             return
         d = self.datum.date().toString("yyyyMMdd")
-        zeit = self.zeit.text().strip().replace(".", ":")
+        zeit = uhrzeit(self.zeit.text())
         try:
             h, m = (int(x) for x in zeit.split(":")[:2]) if zeit else (None, None)
         except ValueError:
@@ -2108,13 +2128,22 @@ class JobDialog(QDialog):
             return (x or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
         if h is not None:
             start = f"DTSTART;TZID=Europe/Vienna:{d}T{h:02d}{m:02d}00"
-            end = f"DTEND;TZID=Europe/Vienna:{d}T{min(h + 2, 23):02d}{m:02d}00"
+            ende = re.fullmatch(r"(\d{2}):(\d{2})", uhrzeit(self.t_ende.text()))
+            if ende:                             # „Ende“ aus dem Auftrag; vor dem Beginn = nach Mitternacht
+                tag = self.datum.date().addDays(1 if (int(ende[1]), int(ende[2])) <= (h, m) else 0)
+                if int(ende[1]) == 24:
+                    ende_t = "000000"
+                else:
+                    ende_t = f"{ende[1]}{ende[2]}00"
+                end = f"DTEND;TZID=Europe/Vienna:{tag.addDays(1 if int(ende[1]) == 24 else 0).toString('yyyyMMdd')}T{ende_t}"
+            else:
+                end = f"DTEND;TZID=Europe/Vienna:{d}T{min(h + 2, 23):02d}{m:02d}00"
         else:
             nxt = self.datum.date().addDays(1).toString("yyyyMMdd")
             start, end = f"DTSTART;VALUE=DATE:{d}", f"DTEND;VALUE=DATE:{nxt}"
         kunde = self.kunde.currentText() if self.kunde.currentData() else ""
         desc = "\n".join(x for x in (f"Kunde: {kunde}" if kunde else "",
-                                     f"Ansprechpartner: {self.ap.text()} {self.tel.text()}".strip()
+                                     f"Kontakt vor Ort: {self.ap.text()} {self.tel.text()}".strip()
                                      if self.ap.text() or self.tel.text() else "",
                                      self.notiz.toPlainText().strip()) if x)
         ics = "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Quittly//Auftrag//DE", "BEGIN:VEVENT",
@@ -2123,13 +2152,10 @@ class JobDialog(QDialog):
                            f"LOCATION:{esc(self.ort.text().strip())}", f"DESCRIPTION:{esc(desc)}",
                            "END:VEVENT", "END:VCALENDAR", ""])
         safe = "".join(c if c.isalnum() or c in " -_" else "_" for c in self.titel.text().strip()) or "Auftrag"
-        fn, _ = QFileDialog.getSaveFileName(self, "Kalendereintrag speichern",
-                                            str(Path.home() / "Downloads" / f"{safe}.ics"), "Kalender (*.ics)")
-        if fn:
-            Path(fn).write_text(ics, encoding="utf-8")
-            if QMessageBox.question(self, "Gespeichert", "Kalendereintrag gespeichert.\n\nJetzt öffnen "
-                                    "(z. B. in Outlook übernehmen)?") == QMessageBox.Yes:
-                D.open_file(fn)
+        import tempfile
+        fn = Path(tempfile.mkdtemp(prefix="quittly_kalender_")) / f"{safe}.ics"      # nur zum Übergeben an den Kalender
+        fn.write_text(ics, encoding="utf-8", newline="")
+        D.open_file(fn)
 
 
 # ====================================================================== Status anpassen

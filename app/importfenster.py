@@ -364,10 +364,14 @@ class ImportDialog(QDialog):
 
     # ------------------------------------------------------------ Dateien dazu
     def waehlen(self):
+        from PySide6.QtCore import QSettings
+        st = QSettings("Quittly", "Quittly")
+        start = st.value("ordner/import", "") or str(Path.home() / "Downloads")
         fs, _ = QFileDialog.getOpenFileNames(
-            self, "Dateien zum Importieren wählen", str(Path.home() / "Downloads"),
+            self, "Dateien zum Importieren wählen", start if Path(start).exists() else str(Path.home() / "Downloads"),
             "Unterstützte Dateien (*.csv *.json *.txt *.pdf *.jpg *.jpeg *.png *.heic *.webp *.tif *.tiff *.xlsx *.xlsm *.zip);;Alle Dateien (*)")
         if fs:
+            st.setValue("ordner/import", str(Path(fs[0]).parent))
             self.dazu(fs)
 
     def dragEnterEvent(self, e):
@@ -1000,6 +1004,10 @@ class ImportDialog(QDialog):
             stand = self.main.backup.vor_import()
         except OSError:
             stand = None
+        if not z.kategorie:                      # nicht still die erste Kategorie nehmen
+            i = dlg.kategorie.findText("Nicht zugeordnet", Qt.MatchStartsWith)
+            if i >= 0:
+                dlg.kategorie.setCurrentIndex(i)
         ok = dlg.exec() and dlg.bid
         if stand:                                # auch dieser Weg gehört zu „Letzten Import rückgängig“
             (self.main.backup.import_fertig if ok else self.main.backup.verwerfen)(stand)
@@ -1139,6 +1147,7 @@ class ImportDialog(QDialog):
         self.anzeigen()
         if self.zeilen and not self.zeile():
             self.tab.selectRow(0)
+        self.gewaehlt()                          # die Zeilen sind nachgerückt: rechts muss dieselbe stehen wie links
 
     def _daten(self, z):
         from . import dialogs as D

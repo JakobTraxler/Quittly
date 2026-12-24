@@ -29,7 +29,7 @@ HILFE = {
         "Nach dem Auftrag, um zu sehen, ob der Preis gepasst hat. „Echte Werte übernehmen“ ändert die Kalkulation nur für die "
         "nächsten Angebote.", "Geplant 10 Std, gebraucht 13 Std: Aus 73 € Stundenlohn werden 56 €."),
     "stundensaetze": _h(
-        "Stundensätze", "Was eine Stunde je Tätigkeit kostet. „Reicht das?“ vergleicht mit dem Ergebnis rechts. Kalkulationen schlagen den Satz vor, und der Timer im Auftrag "
+        "Stundensätze", "Was eine Stunde je Tätigkeit kostet. „Deckt deine Kosten?“ vergleicht mit dem Mindestsatz rechts. Der gilt, wenn du alle Stunden verrechnest, auch Bearbeitung und Fahrt. Verrechnest du nur die Zeit vor Ort, zählt der zweite, höhere Wert rechts. Kalkulationen schlagen den Satz vor, und der Timer im Auftrag "
         "rechnet damit den Wert deiner Arbeit aus. Der erste Eintrag ist der Standard-Satz.",
         "Einmal am Anfang, danach wenn du deine Preise änderst.", "Shooting 90 €, Bildbearbeitung 60 €."),
     "abnutzung": _h(
@@ -40,7 +40,7 @@ HILFE = {
     "fixkosten": _h(
         "Fixkosten", "Alles, was unabhängig von einzelnen Aufträgen anfällt, zum Beispiel Versicherung, Software, Website oder "
         "SVS. Equipment gehört nicht dazu, das steckt schon in der Abnutzung.",
-        "Damit jeder Auftrag seinen Anteil mitträgt.", "1.200 € im Jahr ÷ 40 Aufträge = 30 € pro Auftrag."),
+        "Damit jeder Auftrag seinen Anteil mitträgt. Der Mindestsatz rechts enthält sie schon, in Kalkulationen kommen sie deshalb nur auf Wunsch extra dazu.", "1.200 € im Jahr ÷ 40 Aufträge = 30 € pro Auftrag."),
     "mindestsatz": _h(
         "Was soll dir bleiben?", "Der Betrag, den du pro Arbeitsstunde für dich haben willst, nachdem Fixkosten und Equipment "
         "bezahlt sind. Einkommensteuer und Sozialversicherung gehen davon noch weg.",

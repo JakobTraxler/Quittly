@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 from . import theme as T
 from .hilfe import InfoBox, mit_i
 from .icons import img
-from .core import eur, iso_to_de, summe, zeile
+from .core import amp, eur, iso_to_de, summe, zeile
 
 STANDARD_TAETIGKEITEN = [("Shooting", 90.0), ("Bildbearbeitung", 60.0), ("Vorbereitung & Besprechung", 60.0),
                          ("Fahrtzeit", 30.0)]
@@ -213,7 +213,7 @@ def fix_anteil(g):
 
 # ---------------------------------------------------------------- Rechnen
 def empty():
-    return {"v": 2, "leistungen": [], "equipment": [], "fahrt_km": 0, "material": [], "fixkosten": True,
+    return {"v": 2, "leistungen": [], "equipment": [], "fahrt_km": 0, "material": [], "fixkosten": True, "extra": False,
             "aufschlag": None, "rabatt": 0}
 
 
@@ -221,6 +221,7 @@ def upgrade(d):
     """Kalkulationen aus 0.16.0 (Zeilen-Format) übernehmen."""
     d = dict(d or {})
     if d.get("v") == 2:
+        d.setdefault("extra", True)             # bis 1.0.1 kamen Fixkosten und Abnutzung immer extra dazu – Preise bleiben gleich
         return d
     n = empty()
     for l in d.get("zeilen") or []:
@@ -235,7 +236,7 @@ def upgrade(d):
     if d.get("zeilen") is not None:
         n["aufschlag"] = _f(d.get("aufschlag"))
         n["rabatt"] = _f(d.get("rabatt"))
-        n["fixkosten"] = False
+        n["fixkosten"], n["extra"] = False, True
     return n
 
 
@@ -250,15 +251,18 @@ def totals(db, d, g=None):
     mat_int = sum(_f(m["betrag"]) for m in d["material"] if m.get("intern"))
     abn = sum(eq[i]["pro_einsatz"] for i in d["equipment"] if i in eq)
     fix = fix_anteil(g) if d.get("fixkosten") else 0.0
+    intern = abn + fix                          # kostet dich der Auftrag auf jeden Fall …
+    if not d.get("extra", True):                # … steckt aber schon im Stundensatz und darf den Preis nicht noch einmal erhöhen
+        abn = fix = 0.0
     basis = arbeit + fahrt + mat + mat_int + abn + fix
     auf_p = _f(d.get("aufschlag") if d.get("aufschlag") is not None else g["aufschlag"])
     auf = basis * auf_p / 100
     brutto = round(basis + auf, 2)
     rab = round(brutto * _f(d.get("rabatt")) / 100, 2)
     gesamt = round(brutto - rab, 2)
-    kosten = fahrt + mat + mat_int + abn + fix
+    kosten = fahrt + mat + mat_int + intern
     return dict(arbeit=arbeit, stunden=stunden, fahrt=fahrt, km_satz=km_satz, material=mat, material_intern=mat_int,
-                abnutzung=abn, fix=fix, basis=basis, aufschlag=auf, aufschlag_p=auf_p, rabatt=rab, gesamt=gesamt,
+                abnutzung=abn, fix=fix, intern=intern, basis=basis, aufschlag=auf, aufschlag_p=auf_p, rabatt=rab, gesamt=gesamt,
                 selbstkosten=round(kosten, 2), stundenlohn=(gesamt - kosten) / stunden if stunden else None)
 
 
@@ -348,7 +352,7 @@ def compare(db, d, jid, p=None, ist=None):
         preis, quelle = s["angebot"], "laut Angebot"
     if not preis:
         quelle = "noch nichts verrechnet"
-    intern = p["abnutzung"] + p["fix"]
+    intern = p.get("intern", p["abnutzung"] + p["fix"])
     kosten = fahrt + mat + intern
     plan_kosten = p["selbstkosten"]
     plan_akt = {}
@@ -649,7 +653,7 @@ class GrunddatenPage(QWidget):
         # ---- Stundensätze
         gb = InfoBox("Deine Stundensätze", "stundensaetze")
         gl = QVBoxLayout(gb)
-        self.rt = _table(["Tätigkeit", "Stundensatz (€)", "Grundpreis", "Reicht das?"])
+        self.rt = _table(["Tätigkeit", "Stundensatz (€)", "Grundpreis", "Deckt deine Kosten?"])
         for c, w in ((1, 130), (2, 150), (3, 190)):
             self.rt.setColumnWidth(c, w)
         self.rt.setMinimumHeight(215)
@@ -944,10 +948,10 @@ class GrunddatenPage(QWidget):
             if not b or not satz:
                 it.setText("")
             elif satz >= b["satz"] - 0.005:
-                it.setText("reicht")
+                it.setText("Ja, genau" if satz - b["satz"] < 0.005 else f"Ja, {eur(satz - b['satz'])} über Minimum")
                 it.setForeground(QColor(T.d("#15803d")))
             else:
-                it.setText(f"{eur(b['satz'] - satz)} zu wenig")
+                it.setText(f"Nein, {eur(b['satz'] - satz)} zu wenig")
                 it.setForeground(QColor(T.d("#b45309")))
         self._loading = was
 
@@ -1024,7 +1028,7 @@ class GrundpreisDialog(QDialog):
         self.resize(430, 280)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 18, 22, 14)
-        self.an = QCheckBox(f"Grundpreis für „{name or 'diese Leistung'}“")
+        self.an = QCheckBox(f"Grundpreis für „{amp(name) or 'diese Leistung'}“")
         self.an.setChecked(bool(grund_))
         lay.addWidget(self.an)
         f = QFormLayout()
@@ -1076,8 +1080,8 @@ class CalcEditor(QWidget):
 
         g1 = QGroupBox("Leistungen")
         l1 = QVBoxLayout(g1)
-        self.lt = _table(["Tätigkeit", "Stunden", "Stundensatz", "Grundpreis", "Summe"])
-        for c, w in ((1, 66), (2, 90), (3, 96), (4, 86)):
+        self.lt = _table(["Tätigkeit", "Std", "€/Std", "Grundpreis", "Summe"])
+        for c, w in ((1, 50), (2, 66), (3, 92), (4, 84)):
             self.lt.setColumnWidth(c, w)
         self.lt.itemChanged.connect(self._edited)
         self.lt.cellDoubleClicked.connect(lambda r, c: c == 3 and self.grundpreis(r))
@@ -1141,9 +1145,14 @@ class CalcEditor(QWidget):
         self.km.setMaximumWidth(120)
         self.km.valueChanged.connect(self._edited)
         f4.addRow("Fahrt (hin/zurück)", self.km)
-        self.fixc = QCheckBox("Fixkosten-Anteil einrechnen")
-        self.fixc.toggled.connect(self._edited)
-        f4.addRow("", self.fixc)
+        self.fixc = QComboBox()
+        self.fixc.addItem("sind im Stundensatz enthalten", "satz")
+        self.fixc.addItem("extra dazurechnen", "beides")
+        self.fixc.addItem("nur Equipment extra", "eq")
+        self.fixc.setToolTip("Der Mindestsatz aus den Grunddaten deckt Fixkosten und Equipment schon ab. Extra dazurechnen brauchst du sie\n"
+                             "nur, wenn deine Stundensätze ohne diese Kosten gerechnet sind.")
+        self.fixc.currentIndexChanged.connect(self._edited)
+        f4.addRow("Fixkosten, Equipment", self.fixc)
         self.auf = QDoubleSpinBox()
         self.auf.setRange(-50, 300)
         self.auf.setSuffix(" %")
@@ -1157,8 +1166,9 @@ class CalcEditor(QWidget):
         self.rab.valueChanged.connect(self._edited)
         f4.addRow("Rabatt", self.rab)
         grid.addWidget(g4, 1, 1)
-        grid.setColumnStretch(0, 3)
-        grid.setColumnStretch(1, 2)
+        grid.setColumnStretch(0, 2)
+        grid.setColumnStretch(1, 1)
+        g1.setMinimumWidth(435)
         innen = QWidget()                        # Eingaben scrollen auf kleinen Bildschirmen, der Preis bleibt sichtbar
         innen.setLayout(grid)
         grid.setContentsMargins(0, 0, 4, 0)
@@ -1236,7 +1246,7 @@ class CalcEditor(QWidget):
         for x in grund(self.db)["taetigkeiten"]:
             n, s, g, i = x.get("name"), _f(x.get("satz")), _f(x.get("grund")), _f(x.get("inkl"), 1)
             if n:
-                self.lmenu.addAction(f"{n}  ({grund_text(g, i, s) if g else eur(s) + '/Std'})",
+                self.lmenu.addAction(f"{amp(n)}  ({grund_text(g, i, s) if g else eur(s) + '/Std'})",
                                      lambda n=n, s=s, g=g, i=i: self._lei_row(n, 1, s, g, i, edit=True))
         self.lmenu.addSeparator()
         self.lmenu.addAction("Andere …", lambda: self._lei_row("", 1, stundensatz(self.db), edit=True))
@@ -1261,7 +1271,7 @@ class CalcEditor(QWidget):
         for m in data["material"]:
             self._mat_row(m["text"], m["betrag"], m.get("intern"))
         self.km.setValue(_f(data.get("fahrt_km")))
-        self.fixc.setChecked(bool(data.get("fixkosten")))
+        self.fixc.setCurrentIndex(self.fixc.findData("satz" if not data.get("extra", True) else "beides" if data.get("fixkosten") else "eq"))
         self.auf.setValue(_f(data["aufschlag"]) if data.get("aufschlag") is not None else _f(g["aufschlag"]))
         self.rab.setValue(_f(data.get("rabatt")))
         self._loading = False
@@ -1284,7 +1294,7 @@ class CalcEditor(QWidget):
                                   "betrag": _num(self.mt.item(r, 1)),
                                   "intern": bool(chk and chk.checkState() == Qt.Checked)})
         d["fahrt_km"] = self.km.value()
-        d["fixkosten"] = self.fixc.isChecked()
+        d["fixkosten"], d["extra"] = self.fixc.currentData() != "eq", self.fixc.currentData() != "satz"
         d["aufschlag"] = self.auf.value()
         d["rabatt"] = self.rab.value()
         return d
@@ -1360,9 +1370,16 @@ class CalcEditor(QWidget):
         satz = mindest_satz(self.db)
         warn = (f"<br><span style='color:#b91c1c'>" + img("warnung", "#b91c1c") + f"&nbsp; Dir bleibt weniger als die {eur(satz)} pro Stunde, die du in den "
                 f"Grunddaten eingetragen hast.</span>" if sl is not None and satz and sl < satz - 0.5 else "")
+        b = bedarf(self.db)
+        dazu = t["abnutzung"] + t["fix"]
+        if dazu >= 0.005 and b and d["leistungen"] and all(l["satz"] >= b["satz"] - 0.005 for l in d["leistungen"]):
+            warn += (f"<br><span style='color:#b45309'>" + img("warnung", "#b45309") + f"&nbsp; Doppelt gerechnet? Deine Stundensätze decken "
+                     f"Fixkosten und Equipment schon ab, hier kommen {eur(dazu)} noch einmal dazu. Umstellen: „Fixkosten, Equipment“ → "
+                     "„sind im Stundensatz enthalten“.</span>")
         self.res.setText(
             f"<table cellspacing='0' cellpadding='1'>{body}</table>"
             f"<div style='margin-top:6px'>Selbstkosten {eur(t['selbstkosten'])}"
+            + (f" (davon {eur(t['intern'])} Fixkosten und Equipment, im Stundensatz enthalten)" if t["intern"] - dazu >= 0.005 else "")
             + (f" · effektiver Stundenlohn <b>{eur(sl)}</b>" if sl is not None else "") + "</div>"
             f"<div style='font-size:17px; margin-top:4px'><b>Preis für den Kunden: {eur(t['gesamt'])}</b></div>"
             + warn)
@@ -1724,7 +1741,7 @@ class ComparePage(QWidget):
             return
         for n in rates(self.db):
             if n not in self.liste["akt"]:
-                self.m_neu.addAction(f"Zeit: {n}", lambda n=n: self._neu_zeit(n))
+                self.m_neu.addAction(f"Zeit: {amp(n)}", lambda n=n: self._neu_zeit(n))
         self.m_neu.addAction("Zeit: andere Tätigkeit …", lambda: self._neu_zeit(""))
         self.m_neu.addSeparator()
         self.m_neu.addAction("Kosten …", self._neu_kosten)

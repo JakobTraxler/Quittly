@@ -22,14 +22,16 @@ MUSTER = [dict(beschreibung="Leistung vor Ort", details="Dienstleistung gemäß 
           dict(beschreibung="Vor- und Nachbereitung", details="Planung, Abstimmung, Nachbearbeitung", menge=1, einheit="Pauschal", preis=150.0)]
 # Eigenschaften je Art: (Schlüssel, Beschriftung, Feldart, Zusatz)
 AUSR = [("links", "Links"), ("mitte", "Mitte"), ("rechts", "Rechts")]
+DREH = [(0, "Waagrecht"), (90, "Nach oben gedreht"), (270, "Nach unten gedreht")]
 SEITE = [("erste", "Nur erste Seite"), ("alle", "Auf jeder Seite")]
 EIG = {
     "text": [("text", "Text", "mehr", None), ("schrift", "Schriftart", "schrift", None), ("size", "Größe", "zahl", (4, 72, " pt")),
-             ("fett", "Fett", "haken", None), ("kursiv", "Kursiv", "haken", None), ("farbe", "Farbe", "farbe", None),
-             ("ausr", "Ausrichtung", "wahl", AUSR), ("sperr", "Buchstabenabstand", "zahl", (0, 60, " %")),
+             ("fett", "Fett", "haken", None), ("kursiv", "Kursiv", "haken", None), ("unter", "Unterstrichen", "haken", None),
+             ("farbe", "Farbe", "farbe", None),
+             ("ausr", "Ausrichtung", "wahl", AUSR), ("dreh", "Richtung", "wahl", DREH), ("sperr", "Buchstabenabstand", "zahl", (0, 60, " %")),
              ("zeile", "Zeilenabstand", "zahl", (0.9, 3, "")), ("seite", "Seiten", "wahl", SEITE)],
-    "flaeche": [("farbe", "Farbe", "farbe", None), ("rund", "Runde Ecken", "zahl", (0, 40, " mm")), ("seite", "Seiten", "wahl", SEITE)],
-    "linie": [("farbe", "Farbe", "farbe", None), ("dicke", "Dicke", "zahl", (0.05, 5, " mm")), ("seite", "Seiten", "wahl", SEITE)],
+    "flaeche": [("farbe", "Farbe", "farbe", None), ("farbe2", "Verlauf nach", "farbe0", None), ("rund", "Runde Ecken", "zahl", (0, 40, " mm")), ("seite", "Seiten", "wahl", SEITE)],
+    "linie": [("farbe", "Farbe", "farbe", None), ("dicke", "Dicke", "zahl", (0.05, 5, " mm")), ("strich", "Gestrichelt", "haken", None), ("seite", "Seiten", "wahl", SEITE)],
     "logo": [("seite", "Seiten", "wahl", SEITE)],
     "bild": [("pfad", "Bild", "datei", None), ("seite", "Seiten", "wahl", SEITE)],
     "qr": [("text", "Text darunter", "zeile", None)],
@@ -38,9 +40,10 @@ EIG = {
               ("wert_ausr", "Werte", "wahl", AUSR), ("spalte", "Werte beginnen bei", "zahl", (5, 150, " mm")),
               ("abstand", "Zeilenabstand", "zahl", (2, 20, " mm"))],
     "tabelle": [("spalten", "Spalten", "spalten", None), ("schrift", "Schriftart", "schrift", None), ("size", "Größe", "zahl", (5, 20, " pt")),
+                ("farbe", "Schriftfarbe", "farbe", None),
                 ("kopf_size", "Größe Kopfzeile", "zahl", (5, 20, " pt")), ("kopf_fett", "Kopfzeile fett", "haken", None),
                 ("kopf_text", "Schrift Kopfzeile", "farbe", None), ("kopf_farbe", "Hintergrund Kopfzeile", "farbe0", None),
-                ("linie", "Linien oben und unten", "farbe0", None), ("trenner", "Linien zwischen Zeilen", "farbe0", None),
+                ("linie", "Linien oben und unten", "farbe0", None), ("dicke", "Dicke dieser Linien", "zahl", (0.05, 3, " mm")), ("trenner", "Linien zwischen Zeilen", "farbe0", None),
                 ("zebra", "Jede zweite Zeile", "farbe0", None)],
     "summe": [("titel", "Beschriftung", "zeile", None), ("schrift", "Schriftart", "schrift", None), ("size", "Größe", "zahl", (6, 40, " pt")),
               ("farbe", "Schriftfarbe", "farbe", None), ("balken", "Hintergrund", "farbe0", None), ("netto", "Zeile „netto“ zeigen", "haken", None),
@@ -77,7 +80,7 @@ class Blatt(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.pix, self.boxen, self.arten, self.akt = QPixmap(), {}, {}, None
+        self.pix, self.boxen, self.arten, self.akt, self.gedreht = QPixmap(), {}, {}, None, set()
         self.zoom, self.drag, self.linien, self.ueber = 3.2, None, [], None
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -105,6 +108,8 @@ class Blatt(QWidget):
             return {}
         r = self.r(b)
         t = self.arten.get(self.akt)
+        if self.akt in self.gedreht:                    # gedrehter Text: die Länge läuft senkrecht
+            return {"u": QPointF(r.center().x(), r.bottom())}
         g = {"o": QPointF(r.right(), r.center().y())}
         if t in ("flaeche", "logo", "bild"):
             g["u"], g["ou"] = QPointF(r.center().x(), r.bottom()), r.bottomRight()
@@ -428,6 +433,7 @@ class LayoutEditor(QDialog):
             return
         self.blatt.boxen = bx
         self.blatt.arten = {i: e["t"] for i, e in enumerate(self.el)}
+        self.blatt.gedreht = {i for i, e in enumerate(self.el) if e.get("dreh")}
         self.blatt.akt = self.akt
         self.blatt.update()
         f = F.pflicht(self.el) if self.typ == "Rechnung" else []
@@ -528,6 +534,8 @@ class LayoutEditor(QDialog):
     def bewegt(self, i, dx, dy, dw, dh, _fertig=True):
         e = self.el[i]
         self.merken()
+        if e.get("dreh"):
+            dw, dh = dh, 0
         e["x"] = round(max(-10, min(e["x"] + dx, 205)), 2)
         e["w"] = round(max(2, min(e["w"] + dw, 230)), 2)
         if e["t"] in F.FLUSS and e["t"] != "tabelle":
@@ -732,7 +740,8 @@ class LayoutEditor(QDialog):
             return
         from .imaging import ImageError, import_image
         try:
-            p = import_image(fn, self.db.data_dir / ("vorlage_" + Path(fn).stem)).name
+            from datetime import datetime               # eigener Name: gleichnamige Bilder überschreiben sich sonst gegenseitig
+            p = import_image(fn, self.db.data_dir / f"vorlage_{Path(fn).stem}_{datetime.now():%Y%m%d%H%M%S}").name
         except ImageError as x:
             QMessageBox.warning(self, "Bild nicht lesbar", str(x))
             return
@@ -763,7 +772,8 @@ class LayoutEditor(QDialog):
 
 
 class EditorSeite(QWidget):
-    """Reiter „Vorlagen-Editor“ in Angebote & Rechnungen: Vorlage wählen, Layout bearbeiten, speichern."""
+    """Layout einer Vorlage bearbeiten – öffnet sich im Reiter „Vorlagen“ über „Layout bearbeiten …“."""
+    zurueck = Signal()
 
     def __init__(self, main):
         super().__init__()
@@ -780,6 +790,9 @@ class EditorSeite(QWidget):
         self.c_tpl.setMinimumWidth(260)
         self.c_typ.activated.connect(lambda *_: self._wahl(True))
         self.c_tpl.activated.connect(lambda *_: self._wahl(False))
+        self.b_zur = QPushButton("← Zurück zu den Vorlagen")
+        self.b_zur.clicked.connect(lambda *_: self.darf_weg() and self.zurueck.emit())
+        r.addWidget(self.b_zur)
         r.addWidget(self.c_typ)
         r.addWidget(self.c_tpl)
         self.hin = QLabel()
@@ -888,7 +901,7 @@ class EditorSeite(QWidget):
         """Ungespeicherte Änderungen? Nachfragen. False = hier bleiben."""
         if not self.offen():
             return True
-        box = QMessageBox(QMessageBox.Question, "Vorlagen-Editor", "Dein Layout wurde geändert, aber noch nicht gespeichert.", parent=self)
+        box = QMessageBox(QMessageBox.Question, "Layout bearbeiten", "Dein Layout wurde geändert, aber noch nicht gespeichert.", parent=self)
         sp = box.addButton("Speichern", QMessageBox.AcceptRole)
         vw = box.addButton("Verwerfen", QMessageBox.DestructiveRole)
         box.addButton("Hier bleiben", QMessageBox.RejectRole)

@@ -286,7 +286,8 @@ class StatusTimer(QWidget):
         run = bool(st.get("start"))
         t = total(db, st["job_id"])
         act = f" · {st['taetigkeit']}" if st.get("taetigkeit") else ""
-        self.lbl.setText(f"{(j['titel'] or 'Auftrag')[:28]}{act}  {fmt(t)}" + ("" if run else "  (Pause)"))
+        self.lbl.setText(f"{(j['titel'] or 'Auftrag')[:28]}{act}  {fmt(session(db))}" + ("" if run else "  (Pause)"))
+        self.lbl.setToolTip(f"Diese Sitzung – im Auftrag insgesamt {fmt(t)}")
         self.pp.setIcon(icon("pause" if run else "start", "#374151", 16))
         self.pp.setToolTip("Pause" if run else "Weiter")
 

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDockWid
 from PySide6.QtGui import QKeySequence, QShortcut
 
 from . import theme as T
+from .core import amp
 from .icons import icon
 
 HANDLE = 16                      # Breite des Streifens zum Auf-/Zuklappen
@@ -260,7 +261,7 @@ class _ComposeBar(QFrame):
         kl.setObjectName("hint")
         row.addWidget(kl)
         for name, key in (("Empfänger", "to"), ("Betreff", "betreff"), ("Text", "text")):
-            b = QPushButton(name)
+            b = QPushButton(amp(name))
             b.setToolTip(f"{name} kopieren")
             b.clicked.connect(lambda _=0, k=key, n=name: self.copy(k, n))
             row.addWidget(b)

@@ -3,6 +3,41 @@ Neue Version: oben einen Eintrag ergänzen und core.VERSION anpassen."""
 import html
 
 VERSIONEN = [
+    ("1.0.2", "Dezember 2026", "Fehler behoben, einfacher zu bedienen, Doppeltes zusammengelegt", {
+        "Behoben": [
+            'Beträge, Datum, Status und Nummern werden in den Listen nicht mehr abgeschnitten, auch in kleinen Fenstern',
+            '„Als Entwurf speichern“ und „Speichern“ schließen das Rechnungsfenster',
+            'Ja, Nein, Speichern, Abbrechen und Tastenkürzel wie Strg und Entf sind auf Deutsch',
+            '„Auftrag abschließen?“ kommt erst, wenn der Termin vorbei ist, kein Rechnungsentwurf mehr offen ist und nicht nur die Anzahlung bezahlt wurde',
+            'Import: Nach dem Übernehmen steht rechts immer der Beleg, der links markiert ist. Der zuletzt benutzte Ordner wird gemerkt',
+            'Uhrzeiten: Aus 14, 1430 oder 14.30 wird überall 14:00 bzw. 14:30',
+            'Dokumente: „Alle Dokumente“ zeigt wirklich alle Dateien, mit dem Ordner davor',
+            'Lieferdatum einer Rechnung aus einem Auftrag ist der Auftragstag statt heute',
+            '„verrechnet“ zählt keine Entwürfe mehr, das &-Zeichen in Menüs und Haken wird richtig angezeigt',
+            'Grunddaten rechnen nach einem Equipment-Kauf sofort mit dem neuen Wert',
+        ],
+        "Einfacher zu bedienen": [
+            'Knopf „Suchen“ in der Seitenleiste: findet Kunden, Aufträge, Rechnungen und Buchungen (Strg+K)',
+            '„Einstellungen“ ist auch in niedrigen Fenstern ohne Scrollen sichtbar',
+            'Übersicht: Ein Klick auf eine Aufgabe zeigt genau die betroffenen Einträge',
+            'Rechnung bezahlt ohne passenden Bankumsatz: „Überwiesen“ ist vorausgewählt statt „Bar“. Der Umsatz wird beim nächsten Kontoauszug vorgeschlagen',
+            '„In Kalender“ öffnet den Termin direkt in deinem Kalender, mit der Endzeit aus dem Auftrag',
+            'Kalkulation: Fixkosten und Equipment stecken bei neuen Kalkulationen schon im Stundensatz und werden nicht doppelt gerechnet. Bestehende Kalkulationen behalten ihren Preis und zeigen einen Hinweis',
+            'Kontakte: Suchfeld, deine eigenen Daten stehen immer oben',
+            'Fahrtenbuch: Hinweis, wenn der Satz über dem amtlichen Kilometergeld liegt',
+        ],
+        "Zusammengelegt": [
+            '„Vorlagen“ und „Vorlagen-Editor“ sind ein Reiter: Vorlage wählen, dann „Layout bearbeiten …“',
+            '„Paket für die Steuerberatung“ und „Jahresabschluss“ sind ein Punkt. Ein Klick in der Checkliste führt direkt zur offenen Stelle',
+            '„Ansprechpartner“ und „Kontakt Location“ im Auftrag sind jetzt „Kontakt vor Ort“. Bestehende Angaben bleiben erhalten',
+            'Equipment: Leere doppelte Ordner wie „Beleuchtung“ und „Licht & Effekte“ erscheinen nur einmal. Rechtsklick → „Zusammenführen mit“ für Ordner mit Geräten',
+        ],
+        "Rechnungen erkennen & Vorlagen": [
+            'Fotos und Scans von Rechnungen werden deutlich besser gelesen. Unsichere Beträge sind markiert',
+            'Vorlage aus einer Rechnung: Farbverläufe, gedrehte Texte, gestrichelte Linien und passende Schriften werden übernommen',
+            'Layout bearbeiten: Text drehen und unterstreichen, Farbverläufe, gestrichelte Linien. PNG-Bilder ohne Hintergrund bleiben durchsichtig',
+        ],
+    }),
     ("1.0.1", "Dezember 2026", "Import geprüft und verbessert: keine Doppelbuchungen, klarere Vorschläge", {
         "Importieren": [
             'Derselbe Beleg zweimal im selben Import wird erkannt und nicht mehr automatisch angehakt',

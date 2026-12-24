@@ -6,7 +6,7 @@ import json
 import re
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFontMetricsF, QImage, QLinearGradient, QPainter, QPen, QPolygonF
 
 from .core import iso_to_de, zeile
 from .pdf_rechnung import (RES, _Layout, _ReminderLayout, epc_qr_image, geld, menge_fmt, mm, payment_text)
@@ -22,15 +22,15 @@ PLATZHALTER = [("{firma}", "Firmenname"), ("{name}", "Dein Name"), ("{strasse}",
                ("{betreff}", "Betreff"), ("{anrede}", "Anrede"), ("{einleitung}", "Einleitung"), ("{seite}", "Seite"), ("{seiten}", "Seiten gesamt")]
 SPALTEN = [("pos", "Pos."), ("beschreibung", "Beschreibung"), ("menge", "Menge"), ("einzelpreis", "Einzelpreis"), ("gesamt", "Gesamtpreis")]
 STD = {
-    "text": dict(text="Text", w=60, size=10, fett=False, kursiv=False, schrift="", farbe="#000000", ausr="links", sperr=0, zeile=1.35, seite="erste"),
-    "flaeche": dict(w=60, h=20, farbe="akzent", rund=0, punkte=None, seite="erste"),
-    "linie": dict(w=60, h=0, dicke=0.3, farbe="akzent", seite="erste"),
+    "text": dict(text="Text", w=60, size=10, fett=False, kursiv=False, unter=False, schrift="", farbe="#000000", ausr="links", sperr=0, zeile=1.35, dreh=0, seite="erste"),
+    "flaeche": dict(w=60, h=20, farbe="akzent", farbe2="", verlauf="unten", rund=0, punkte=None, seite="erste"),
+    "linie": dict(w=60, h=0, dicke=0.3, farbe="akzent", strich=False, seite="erste"),
     "logo": dict(w=30, h=16, seite="erste"), "bild": dict(w=40, h=30, pfad="", seite="erste"), "qr": dict(w=26, text="Scannen & bezahlen"),
     "daten": dict(w=70, size=8, schrift="", farbe="#6b7280", wert_farbe="#1f2937", wert_fett=True, wert_ausr="rechts", abstand=5.4,
                   spalte=35, felder=["nummer", "datum", "lieferdatum", "kundennr"], titel={}),
     "tabelle": dict(x=20, w=175, size=10, schrift="", kopf_farbe="", kopf_text="#000000", kopf_fett=False, kopf_size=10, linie="#000000",
-                    zebra="", trenner="", spalten=["pos", "beschreibung", "menge", "einzelpreis", "gesamt"], titel={}),
-    "summe": dict(x=112, w=83, size=11, schrift="", balken="akzent", farbe="#ffffff", netto=True, titel="Gesamtbetrag", abstand=3),
+                    farbe="#000000", dicke=0.2, trenn_dicke=0.12, zebra="", trenner="", ausr={}, spalten=["pos", "beschreibung", "menge", "einzelpreis", "gesamt"], titel={}),
+    "summe": dict(x=112, w=83, size=11, schrift="", balken="akzent", farbe="#ffffff", netto=True, netto_farbe="#000000", titel="Gesamtbetrag", abstand=3),
     "hinweis": dict(x=20, w=175, size=8.5, schrift="", farbe="#6b7280", abstand=4),
     "schluss": dict(x=20, w=175, size=10, schrift="", farbe="#000000", abstand=6)}
 FELD = {"nummer": ("Rechnungs-Nr.", "Angebots-Nr."), "datum": ("Rechnungsdatum", "Angebotsdatum"), "lieferdatum": ("Lieferdatum", ""),
@@ -103,6 +103,7 @@ class Frei(_Layout):
     def schrift(self, e, size=None, fett=None):
         f = self.font(size or e.get("size") or 10, e.get("fett", False) if fett is None else fett, e.get("sperr") or 0, e.get("schrift") or None)
         f.setItalic(bool(e.get("kursiv")))
+        f.setUnderline(bool(e.get("unter")))
         return f
 
     def breite(self, s, f):
@@ -181,7 +182,7 @@ class Frei(_Layout):
 
     def hoehe(self, e):
         if e["t"] == "text":
-            z = self.umbruch(self.fuellen(e["text"]), self.schrift(e), e["w"])
+            z = self.fuellen(e["text"]).split("\n") if e.get("dreh") else self.umbruch(self.fuellen(e["text"]), self.schrift(e), e["w"])
             return len(z) * self.zeilenhoehe(e)
         if e["t"] == "daten":
             return len(self.datenzeilen(e)) * e["abstand"]
@@ -215,13 +216,27 @@ class Frei(_Layout):
         h = self.hoehe(e)
         if t == "text":
             f, lh = self.schrift(e), self.zeilenhoehe(e)
-            for n, z in enumerate(self.umbruch(self.fuellen(e["text"]), f, w)):
-                self.schreib(x, y + n * lh, w, z, f, self.farbe(e["farbe"]), e["ausr"])
+            dreh = int(e.get("dreh") or 0)
+            if dreh and self.p:                             # 90 = von unten nach oben, 270 = von oben nach unten
+                self.p.save()
+                self.p.translate(*((mm(x), mm(y + w)) if dreh == 90 else (mm(x + h), mm(y))))
+                self.p.rotate(-90 if dreh == 90 else 90)
+            for n, z in enumerate(self.fuellen(e["text"]).split("\n") if dreh else self.umbruch(self.fuellen(e["text"]), f, w)):
+                self.schreib(0 if dreh else x, n * lh if dreh else y + n * lh, w, z, f, self.farbe(e["farbe"]), e["ausr"])
+            if dreh and self.p:
+                self.p.restore()
+            if dreh:
+                w, h = h, w
         elif t == "flaeche" and self.p:
             self.p.save()
             self.p.setRenderHint(QPainter.Antialiasing)
             self.p.setPen(Qt.NoPen)
             self.p.setBrush(self.farbe(e["farbe"]))
+            if e.get("farbe2"):
+                g = QLinearGradient(mm(x), mm(y), mm(x + (w if e["verlauf"] == "rechts" else 0)), mm(y + (0 if e["verlauf"] == "rechts" else h)))
+                g.setColorAt(0, self.farbe(e["farbe"]))
+                g.setColorAt(1, self.farbe(e["farbe2"]))
+                self.p.setBrush(g)
             if e.get("punkte"):
                 self.p.drawPolygon(QPolygonF([QPointF(mm(x + a * w), mm(y + b * h)) for a, b in e["punkte"]]))
             else:
@@ -230,7 +245,7 @@ class Frei(_Layout):
         elif t == "linie" and self.p:
             self.p.save()
             self.p.setRenderHint(QPainter.Antialiasing)
-            self.p.setPen(QPen(self.farbe(e["farbe"]), mm(e["dicke"])))
+            self.p.setPen(QPen(self.farbe(e["farbe"]), mm(e["dicke"]), Qt.DashLine if e.get("strich") else Qt.SolidLine))
             self.p.drawLine(QPointF(mm(x), mm(y)), QPointF(mm(x + w), mm(y + h)))
             self.p.restore()
         elif t in ("logo", "bild") and self.p:
@@ -317,7 +332,8 @@ class Frei(_Layout):
         x, out = e["x"] + rand, []
         for k in sp:
             w = b.get(k, frei)
-            out.append((k, titel(k), x, w, "links" if k in ("pos", "beschreibung") else "rechts"))
+            a = (e.get("ausr") or {}).get(k) or ("links" if k in ("pos", "beschreibung") else "rechts")
+            out.append((k, titel(k), x, w, a))
             x += w
         return out
 
@@ -335,7 +351,7 @@ class Frei(_Layout):
         for _k, t, x, w, a in sp:
             self.schreib(x, y + (h - lh) / 2 if e["kopf_farbe"] else y, w, t, f, self.farbe(e["kopf_text"]), a)
         if e["linie"]:
-            self.hline(e["x"], e["x"] + e["w"], y + h, 0.2, self.farbe(e["linie"]))
+            self.hline(e["x"], e["x"] + e["w"], y + h, e["dicke"], self.farbe(e["linie"]))
         return y + h + 2.5
 
     def tabelle(self, i, e, y):
@@ -355,17 +371,17 @@ class Frei(_Layout):
                 if e["zebra"] and n % 2:
                     self.rect(e["x"], y - 1.4, e["w"], m * lh + 2.6, self.farbe(e["zebra"]))
                 elif e["trenner"] and n and not teil:
-                    self.hline(e["x"], e["x"] + e["w"], y - 1.8, 0.12, self.farbe(e["trenner"]))
+                    self.hline(e["x"], e["x"] + e["w"], y - 1.8, e["trenn_dicke"], self.farbe(e["trenner"]))
                 for k, _t, x, w, a in sp:
                     if k == "beschreibung":
                         for j, z in enumerate(t[teil:teil + m]):
-                            self.schreib(x, y + j * lh, w, z, f, QColor("#000000"))
+                            self.schreib(x, y + j * lh, w, z, f, self.farbe(e["farbe"]), a)
                     elif not teil:
-                        self.schreib(x, y, w, self.zelle(k, n, it), f, QColor("#000000"), a)
+                        self.schreib(x, y, w, self.zelle(k, n, it), f, self.farbe(e["farbe"]), a)
                 y += m * lh + 3.6
                 teil += m
         if e["linie"]:
-            self.hline(e["x"], e["x"] + e["w"], y - 1, 0.2, self.farbe(e["linie"]))
+            self.hline(e["x"], e["x"] + e["w"], y - 1, e["dicke"], self.farbe(e["linie"]))
         if self.page == 1 or i not in self.boxen:
             self.boxen[i] = (e["x"], y0, e["w"], max((y if self.page == 1 else self.BOTTOM) - y0, 5))
         return y
@@ -373,12 +389,12 @@ class Frei(_Layout):
     def summe(self, i, e, y):
         x, w, s = e["x"], e["w"], e["size"]
         lh = self.zeilenhoehe(dict(zeile=1.35), s)
-        y = self.platz(y, lh * 2.6 + 12)
+        y = self.platz(y, lh * (2.6 if e["netto"] else 1.3) + 5)
         y0, total = y, self.gesamt()
         if e["netto"]:
             f = self.schrift(e, max(s - 1.5, 7), False)
-            self.schreib(x, y, w, "Gesamtbetrag netto", f, QColor("#6b7280"))
-            self.schreib(x, y, w, geld(total), f, QColor("#000000"), "rechts")
+            self.schreib(x, y, w, "Gesamtbetrag netto", f, QColor("#6b7280") if e["netto_farbe"] == "#000000" else self.farbe(e["netto_farbe"]))
+            self.schreib(x, y, w, geld(total), f, self.farbe(e["netto_farbe"]), "rechts")
             y += lh + 2.4
         f = self.schrift(e, s, True)
         if e["balken"]:

@@ -1,6 +1,7 @@
 """Kern: Konfiguration, Datenbank, Hilfsfunktionen."""
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -10,7 +11,7 @@ from pathlib import Path
 APP_NAME = "Quittly"
 APP_TITLE = "Quittly"
 OLD_APP_NAMES = ("Belegwerk", "FotoBuchhaltung")
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 
 
 # ---------------------------------------------------------------- Hilfen
@@ -18,6 +19,29 @@ def eur(v, zeichen=True):
     v = v or 0.0
     s = f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     return s + (" €" if zeichen else "")
+
+
+GLEICHE_ORDNER = [{"Beleuchtung", "Licht", "Licht & Effekte"}, {"Zubehör", "Kabel & Zubehör"}, {"Audio", "PA & Audio"}]
+
+
+def gleicher_ordner(a, b):
+    """Meinen zwei Equipment-Ordner aus verschiedenen Branchen dasselbe („Beleuchtung“ und „Licht & Effekte“)?"""
+    return a != b and any(a in g and b in g for g in GLEICHE_ORDNER)
+
+
+def amp(t):
+    """Text für Knöpfe, Menüs und Haken: Qt macht aus einem „&“ sonst einen Unterstrich."""
+    return (t or "").replace("&", "&&")
+
+
+def uhrzeit(t):
+    """„14“, „1430“, „14.30“, „14h30“, „14 Uhr“ → „14:30“. Was keine Uhrzeit ist, bleibt, wie es ist."""
+    t = (t or "").strip()
+    m = re.fullmatch(r"(\d{1,2})(?:\s*[:.,hH]\s*(\d{2})|(\d{2}))?\s*(?:h|uhr)?", t, re.I)
+    if not m:
+        return t
+    h, mi = int(m[1]), int(m[2] or m[3] or 0)
+    return f"{h:02d}:{mi:02d}" if h < 24 and mi < 60 or (h == 24 and mi == 0) else t
 
 
 def iso_to_de(s):
@@ -894,6 +918,7 @@ class Database:
         self.run("UPDATE bookings SET invoice_id=? WHERE id=?", (allocs[0][0] if allocs else None, bid))
         self.run("DELETE FROM payments WHERE booking_id=?", (bid,))
         for did, a in allocs:
+            self.run("UPDATE documents SET bezahlt_ohne_buchung=0 WHERE id=?", (did,))
             self.run("INSERT INTO payments(booking_id, document_id, betrag) VALUES(?,?,?)", (bid, did, a))
         b = self.one("SELECT * FROM bookings WHERE id=?", (bid,))
         for did in before | {d for d, _ in allocs}:
@@ -1523,7 +1548,8 @@ class Database:
         pre = BRANCHEN_LISTEN.get(branche, BRANCHEN_LISTEN["Sonstiges"])
         for key in ("auftragsart", "einheiten", "equipmentgruppen"):
             cur = [] if replace else self.liste(key)
-            self.save_liste(key, cur + [x for x in pre[key] if x not in cur])
+            self.save_liste(key, cur + [x for x in pre[key] if x not in cur and not (
+                key == "equipmentgruppen" and any(gleicher_ordner(x, y) for y in cur))])
         cur = {} if replace else dict(self.liste("packvorlagen"))
         for k, v in pre["packvorlagen"].items():
             cur.setdefault(k, v)
@@ -1640,6 +1666,11 @@ class Database:
                 "offen": round(offen, 2), "angebot": angebot, "entwurf": round(entwurf, 2),
                 "verrechnet": round(verrechnet, 2)}
 
+    def leistungstag(self, jid, sonst=None):
+        """Tag der Leistung für die Rechnung: das Auftragsdatum, sonst der übergebene Tag."""
+        j = self.job(jid) if jid else None
+        return (j["datum"] if j and j["datum"] else None) or sonst or date.today().isoformat()
+
     def status_suggestions(self, jid):
         """Vorschläge für Status-Änderungen (werden nie automatisch gesetzt – nur angeboten).
         Liefert [(Text, Art, Ziel-ID, neuer Status)]; Art = 'doc' oder 'job'."""
@@ -1657,8 +1688,12 @@ class Database:
                             "Angenommen"))
         names = {x["name"]: x for x in self.job_statuses()}
         phase = (names.get(j["status"]) or {}).get("phase", "offen") if names else "offen"
-        final = [d for d in invoices if d["status"] != "Entwurf"]
-        if final and all(self.effective_status(d) == "Bezahlt" for d in final) and phase != "fertig":
+        # „Abgeschlossen“ nur vorschlagen, wenn wirklich alles erledigt ist: kein Entwurf mehr offen, nicht bloß die
+        # Anzahlung bezahlt und der Termin nicht erst in der Zukunft
+        fertig = bool(invoices) and all(self.effective_status(d) == "Bezahlt" for d in invoices) \
+            and any((d["rechnungsart"] or "") != "anzahlung" for d in invoices) \
+            and (not j["datum"] or j["datum"] <= date.today().isoformat())
+        if fertig and phase != "fertig":
             target = next((n for n, x in names.items() if x["phase"] == "fertig"), None)
             if target:
                 out.append((f"Alle Rechnungen sind bezahlt – Auftrag auf „{target}“ setzen?", "job", jid, target))

@@ -70,7 +70,7 @@ def link_payment(db, d, b):
            (d["id"], kat, d["contact_id"], (old + ("\n" if old else "") + f"Zahlung zu {d['nummer']}").strip(), b["id"]))
     if d["pdf_pfad"] and not db.one("SELECT 1 FROM attachments WHERE booking_id=? AND pfad=?", (b["id"], d["pdf_pfad"])):
         db.link_attachment(b["id"], d["pdf_pfad"], d["pdf_pfad"].split("/")[-1])
-    db.run("UPDATE documents SET status='Bezahlt', bezahlt_am=? WHERE id=?", (b["datum"], d["id"]))
+    db.run("UPDATE documents SET status='Bezahlt', bezahlt_am=?, bezahlt_ohne_buchung=0 WHERE id=?", (b["datum"], d["id"]))
 
 
 def link_gebuehr(db, d, b):

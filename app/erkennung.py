@@ -35,8 +35,49 @@ class Gelesen:
     def __init__(self, pfad, woerter, quelle, fehler=""):
         self.pfad, self.woerter, self.quelle, self.fehler = Path(pfad), woerter, quelle, fehler
         self.weitere = []                                        # weitere Dateien desselben Belegs
+        self.streit = set()                                      # Beträge, bei denen zwei Lesungen etwas Verschiedenes ergaben
+        for w in woerter:                                        # „FF–2607“: langer Strich in Nummern
+            if "–" in w.t and re.search(r"\d", w.t):
+                w.t = w.t.replace("–", "-")
+        if quelle == "ocr":
+            _gerade(woerter)
         self.zeilen = _zeilen(woerter)
+        self.weit = ["".join(w.t if not i else ("  " if w.x0 - z[i - 1].x1 > 0.75 * max(w.y1 - w.y0, 1) else " ") + w.t
+                             for i, w in enumerate(z)) for z in self.zeilen]        # Spalten bleiben getrennt: „1  420,00“ ist nicht 1420
         self.text = "\n".join(" ".join(w.t for w in z) for z in self.zeilen)
+
+
+def _gerade(ws):
+    """Schief fotografiert? Die Neigung aus benachbarten Wörtern schätzen und herausrechnen."""
+    for s in {w.s for w in ws}:
+        se = [w for w in ws if w.s == s]
+        st = []
+        for a in se:
+            h = max(a.y1 - a.y0, 1)
+            b = min((b for b in se if 0 < b.x0 - a.x1 < 1.2 * h and abs((a.y0 + a.y1 - b.y0 - b.y1) / 2) < 0.6 * h and len(b.t) > 2 and len(a.t) > 2),
+                    key=lambda b: b.x0, default=None)
+            if b:
+                st.append(((b.y1 - a.y1) / max(b.x1 - a.x1, 1), b))
+        if len(st) < 8:
+            continue
+        k = sorted(x[0] for x in st)[len(st) // 2]
+        if 0.006 < abs(k) < 0.2:
+            for w in se:
+                d = k * w.x0
+                w.y0, w.y1 = w.y0 - d, w.y1 - d
+
+
+def _getrennt(ws):
+    """„Gesamtbetrag:309,00“ als ein Wort gelesen → zwei Wörter."""
+    out = []
+    for w in ws:
+        m = re.fullmatch(r"([A-Za-zÄÖÜäöüß]{5,}:?|[A-Za-zÄÖÜäöüß.]+:)(\d[\d.,/\-]*(?:€|EUR)?)", w.t)
+        if m:
+            x = w.x0 + (w.x1 - w.x0) * len(m.group(1)) / len(w.t)
+            out += [Wort(m.group(1), w.x0, w.y0, x, w.y1, w.s), Wort(m.group(2), x + 1, w.y0, w.x1, w.y1, w.s)]
+        else:
+            out.append(w)
+    return out
 
 
 def zusammengelegt(gs):
@@ -50,6 +91,7 @@ def zusammengelegt(gs):
     out = Gelesen(gs[0].pfad, ws, "pdf" if mit and all(g.quelle == "pdf" for g in mit) else mit[0].quelle if mit else "leer",
                   "" if ws else gs[0].fehler)
     out.weitere = [g.pfad for g in gs[1:]]
+    out.streit = set().union(*(g.streit for g in gs))
     return out
 
 
@@ -286,6 +328,35 @@ def ocr(bild, seite=0):
     return [Wort(str(t), float(a), float(b), float(c), float(d), seite) for t, a, b, c, d in roh if str(t).strip()]
 
 
+def bild_worte(pfad, ordner, seite=0):
+    """Zweimal lesen: das Bild wie es ist und eine bereinigte Fassung (schwarz auf weiß, ohne Linien und Muster). So gehen auch bunte
+    Rechnungen, weiße Schrift auf Farbe und Kästchen. → (Wörter, strittige Beträge, zerlegtes Bild)"""
+    a = _getrennt(ocr(pfad, seite))
+    try:
+        from .bildlesen import Bild
+        b = Bild(pfad)
+        p = Path(ordner) / f"rein{seite}.png"
+        b.schrift().save(str(p))
+        c = _getrennt(ocr(p, seite))
+    except (RuntimeError, OSError, ValueError, KeyError, IndexError):
+        return a, set(), None                        # dann zählt die erste Lesung
+    gut = lambda ws: sum(1 for w in ws if len(re.findall(r"\w", w.t)) >= 2 and len(re.findall(r"\w", w.t)) >= 0.6 * len(w.t))
+    haupt, neben = (a, c) if gut(a) > gut(c) else (c, a)
+    streit = set()
+    ueber = lambda v, w: min(v.x1, w.x1) - max(v.x0, w.x0) > 0 and min(v.y1, w.y1) - max(v.y0, w.y0) > 0.3 * min(v.y1 - v.y0, w.y1 - w.y0)
+    out = [w for w in haupt if re.search(r"\w|[€$&#%+\-/·•|§*]", w.t)]
+    for w in neben:
+        tr = [v for v in out if ueber(v, w)]
+        if not tr:
+            if re.search(r"\w{2}|\d", w.t):
+                out.append(w)
+        elif re.fullmatch(BETRAG, w.t) and not any(v.t == w.t for v in tr):
+            for v in tr:
+                if re.fullmatch(BETRAG, v.t):
+                    streit |= {round(abs(zahl(v.t) or 0), 2), round(abs(zahl(w.t) or 0), 2)}
+    return out, streit, b
+
+
 def _tess_sprache():
     r = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True)
     return "deu" if "\ndeu" in r.stdout else "eng"
@@ -315,13 +386,17 @@ def lesen(pfad):
             return Gelesen(pfad, [], "leer", "Das Bild lässt sich nicht öffnen.")
         if not ocr_moeglich():
             return Gelesen(pfad, [], "leer", "Eingescannt – hier gibt es keine Texterkennung.")
-        ws = []
+        ws, streit = [], set()
         try:
             for i, b in enumerate(bilder):
-                ws += ocr(b, i)
+                w, st, _b = bild_worte(b, tmp, i)
+                ws += w
+                streit |= st
         except RuntimeError as e:
             return Gelesen(pfad, [], "leer", str(e))
-        return Gelesen(pfad, ws, "ocr", "" if ws else "Kein Text gefunden.")
+        g = Gelesen(pfad, ws, "ocr", "" if ws else "Kein Text gefunden.")
+        g.streit = streit
+        return g
     except OSError as e:
         return Gelesen(pfad, [], "leer", f"Datei nicht lesbar ({e.strerror or e}).")
     finally:
@@ -349,7 +424,7 @@ def datum(s):
     """Erstes Datum in einem Text als ISO oder None."""
     s = s or ""
     for m in re.finditer(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b|\b(\d{1,2})[./\-]\s?(\d{1,2})[./\-]\s?(\d{4}|\d{2})\b|"
-                         r"\b(\d{1,2})\.?\s+([A-Za-zäÄ]{3,9})\.?,?\s+(\d{4})\b|\b([A-Za-zäÄ]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})\b", s):
+                         r"\b(\d{1,2})\.?\s*([A-Za-zäÄ]{3,9})\.?,?\s*(\d{4})\b|\b([A-Za-zäÄ]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})\b", s):
         g = m.groups()
         try:
             if g[0]:
@@ -380,7 +455,7 @@ def _norm(s):
 
 
 _LABEL = {
-    "nummer": ("rechnungsnummer", "rechnungsnr", "rechnungnr", "rechnungno", "renr", "fakturanummer", "fakturanr", "invoicenumber",
+    "nummer": ("rechnungsnummer", "rechnungsnr", "rechnungnr", "rechnungno", "renr", "honorarnotenr", "honorarnotennummer", "rechnungsno", "fakturanummer", "fakturanr", "invoicenumber",
                "invoiceno", "invoicenr", "belegnummer", "belegnr", "bonnr", "angebotsnummer", "angebotsnr", "angebotnr", "faktura"),
     "kundennummer": ("kundennummer", "kundennr", "ihrekundennummer", "kdnr", "customernumber", "customerno", "customerid"),
     "datum": ("rechnungsdatum", "belegdatum", "ausstellungsdatum", "angebotsdatum", "invoicedate", "dateofissue", "ausgestelltam",
@@ -388,7 +463,8 @@ _LABEL = {
     "lieferdatum": ("lieferdatum", "leistungsdatum", "leistungszeitraum", "lieferungam"),
     "faellig": ("faelligam", "faelligkeit", "zahlbarbis", "faelligbis", "duedate", "gueltigbis", "zahlbarbiszum"),
     "betrag": ("rechnungsbetrag", "gesamtbetragbrutto", "bruttobetrag", "summebrutto", "gesamtbrutto", "endbetrag", "zuzahlen", "zahlbetrag",
-               "zuzahlenderbetrag", "gesamtbetrag", "gesamtsumme", "gesamtpreisbrutto", "amountdue", "grandtotal", "total", "summe", "gesamt",
+               "zuzahlenderbetrag", "gesamtbetrag", "gesamtsumme", "gesamtpreisbrutto", "amountdue", "grandtotal", "totaldue", "gesamthonorar", "rechnungssumme", "endsumme", "endpreis", "totalbetrag",
+               "summetotal", "total", "summe", "gesamt",
                "betrag"),
 }
 _ALLE = {l: k for k, ls in _LABEL.items() for l in ls}
@@ -414,7 +490,7 @@ def _labels(g):
                 if k in _ALLE:
                     best = (_ALLE[k], 100 - list(_ALLE).index(k) / 100, n)
                     break
-                if len(k) >= 8:
+                if len(k) >= 8 and k not in ("rechnung", "rechnungen", "honorarnote"):
                     t = difflib.get_close_matches(k, _ALLE, 1, 0.87)
                     if t and best is None:
                         best = (_ALLE[t[0]], 60, n)
@@ -426,6 +502,20 @@ def _labels(g):
     return out
 
 
+def _weit(ws):
+    return "".join(w.t if not i else ("  " if w.x0 - ws[i - 1].x1 > 0.75 * max(w.y1 - w.y0, 1) else " ") + w.t for i, w in enumerate(ws))
+
+
+_SPALTEN = re.compile(r"(?i)\b(menge|anzahl|anz|einzelpreis|preis|einzel|bezeichnung|beschreibung|leistung|artikel|pos|position|std|satz|quantity|qty|"
+                      r"description|unit|beitrag|honorar|stück|stk)\b")
+
+
+def _tabkopf(z):
+    """Ist die Zeile der Kopf der Positionstabelle? „Betrag“ oder „Gesamt“ darin ist nur eine Spalte."""
+    t = " ".join(w.t for w in z)
+    return len({m.lower() for m in _SPALTEN.findall(t)}) >= 2 and not re.search(r"\d[.,]\d{2}\b", t)
+
+
 def _werte(g, art, muster, labels):
     """Werte zu einer Beschriftung: rechts daneben, sonst darunter (Tabelle). [(Güte, Treffer)]"""
     rx = re.compile(muster)
@@ -435,7 +525,7 @@ def _werte(g, art, muster, labels):
             continue
         z = g.zeilen[zi]
         ende = min([x[3] for x in labels if x[2] == zi and x[3] > j] or [len(z)])
-        rechts = " ".join(w.t for w in z[j + 1:ende])
+        rechts = _weit(z[j + 1:ende])
         m = rx.search(rechts)
         if m:
             out.append((guete + 1, m.group(0), zi))
@@ -471,22 +561,42 @@ def deuten(g, db=None):
         return r
     lab, t = _labels(g), g.text
     kopf = "\n".join(t.split("\n")[:40]).lower()
-    d_muster = r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./\-]\s?\d{1,2}[./\-]\s?(?:\d{4}|\d{2})\b|\d{1,2}\.?\s+[A-Za-zäÄ]{3,9}\.?,?\s+\d{4}|" \
+    d_muster = r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./\-]\s?\d{1,2}[./\-]\s?(?:\d{4}|\d{2})\b|\d{1,2}\.?\s*[A-Za-zäÄ]{3,9}\.?,?\s*\d{4}|" \
                r"[A-Za-zäÄ]{3,9}\.?\s+\d{1,2},?\s+\d{4}"
     n_muster = r"(?=[A-Za-z0-9\-/_.#]*\d)[A-Za-z0-9#][A-Za-z0-9\-/_.]{1,29}"
+    nr_muster = r"(?:[A-ZÄÖÜ]{1,4} (?=\d))?" + n_muster              # „BK 2026/0455“
     kd = [v for _g, v, _z in _werte(g, "kundennummer", n_muster, lab) if _nummer_ok(v)]
     r["kundennummer"] = kd[0].strip("#.") if kd else ""
-    nr = [v.strip("#.") for _g, v, _z in _werte(g, "nummer", n_muster, lab) if _nummer_ok(v)]
+    nr = [v.strip("#.") for _g, v, _z in _werte(g, "nummer", nr_muster, lab) if _nummer_ok(v)]
     if not nr:
-        m = re.search(r"(?i)\b(?:rechnung|faktura|invoice|angebot|beleg)s?\b[ :]*(?:nr|no|nummer|#)?\.?[ :#]*(" + n_muster + ")", t)
-        if m and _nummer_ok(m.group(1)):
-            nr = [m.group(1).strip("#.")]
+        for m in re.finditer(r"(?i)\b(?:rechnung|faktura|invoice|angebot|beleg|honorarnote)s?\b[ :.\-|]*(?:nr|no|nummer|#)?\.?[ :#]*(" + n_muster + ")", t):
+            if _nummer_ok(m.group(1)):
+                nr = [m.group(1).strip("#.")]
+                break
+    if not nr:                                      # „NR: 0471/26“ oder „Nr. 26-0308“ allein – aber keine Kunden-, Steuer- oder Telefonnummer
+        for z_ in g.weit[:30]:
+            m = re.search(r"(?:^|\s{2}|[|:·] ?)(?i:nr|no|nummer)\s?[.:]*\s*(" + n_muster + ")", z_)
+            if m and _nummer_ok(m.group(1)) and len(m.group(1)) > 2:
+                nr = [m.group(1).strip("#.")]
+                break
+    if not nr:                                      # Überschrift „Rechnung“, die Nummer steht darunter
+        st = _stuecke(g)
+        for a in st:
+            if re.fullmatch(r"(?i)(rechnung|invoice|honorarnote|faktura)( nr\.?| no\.?)?", a[0]):
+                h = max(a[4] - a[2], 1)
+                b = next((b for b in st if b[5] == a[5] and 0 < b[2] - a[2] < 3 * h and abs(b[1] - a[1]) < 1.5 * h), None)
+                if b and re.fullmatch(nr_muster, b[0]) and _nummer_ok(b[0]):
+                    nr = [b[0]]
+                    break
+    if nr and nr[0][-1:] in "/-":                    # Zahl nach dem Schrägstrich steht als eigenes Wort
+        m = re.search(re.escape(nr[0]) + r"\s?(\d+)", t)
+        nr[0] = nr[0] + m.group(1) if m else nr[0].rstrip("/-")
     nr = [v for v in nr if v != r["kundennummer"]]
     if not nr:                                      # Notlösung: Dateiname, z. B. „Rechnung_27130016.pdf“
         m = re.search(r"(?i)(?:rechnung|invoice|re|an|angebot)[-_ ]*([A-Z0-9][A-Z0-9\-]*\d{3,}[A-Z0-9\-]*)", g.pfad.stem)
         if m:
             nr = [m.group(1)]
-    r["nummer"] = nr[0] if nr else ""
+    r["nummer"] = re.sub(r"(?i)^(nr|no)\.\s?(?=\w)", "", nr[0]) if nr else ""
     for f in ("datum", "lieferdatum", "faellig"):
         v = [datum(x) for _g, x, _z in _werte(g, f, d_muster, lab)]
         r[f] = next((x for x in v if x), "")
@@ -494,11 +604,13 @@ def deuten(g, db=None):
         m = re.search(r"(?i)(?:bis zum|zahlbar bis|fällig am|due)\D{0,12}(" + d_muster + ")", t)
         r["faellig"] = (datum(m.group(1)) or "") if m else ""
     if not r["datum"]:
-        r["datum"] = next((x for x in (datum(z) for z in t.split("\n")) if x and x <= date.today().isoformat()), "") or ""
+        r["datum"] = next((x for x in (datum(z) for z in t.split("\n") if not re.search(r"(?i)\bbis\b|fällig|zahlbar|due", z))
+                           if x and x <= date.today().isoformat()), "") or ""
     # Betrag: beste Beschriftung, bei gleicher Güte der größere Wert
     b = []
-    for guete, v, zi in _werte(g, "betrag", BETRAG, lab):
-        zeile = " ".join(w.t for w in g.zeilen[zi]).lower()
+    lab_b = [x for x in lab if x[0] != "betrag" or not _tabkopf(g.zeilen[x[2]])]
+    for guete, v, zi in _werte(g, "betrag", BETRAG, lab_b):
+        zeile = g.weit[zi].lower()
         if re.search(r"netto|mwst|ust\b|steuer|rabatt|zwischen|gegeben|rückgeld|retour", zeile) and "brutto" not in zeile:
             continue
         x = [zahl(q) for q in re.findall(BETRAG, zeile)]
@@ -507,20 +619,31 @@ def deuten(g, db=None):
         beste = max(x[0] for x in b)
         r["betrag"] = max((x[1] for x in b if x[0] >= beste - 1), key=abs)
     else:
-        x = [zahl(v) for v in re.findall(r"(" + BETRAG + r")\s*(?:€|EUR)", t)] + [zahl(v) for v in re.findall(r"(?:€|EUR)\s*(" + BETRAG + ")", t)]
+        w_ = "\n".join(g.weit)
+        x = [zahl(v) for v in re.findall(r"(" + BETRAG + r")\s*(?:€|EUR)", w_)] + [zahl(v) for v in re.findall(r"(?:€|EUR)\s*(" + BETRAG + ")", w_)]
         x = [v for v in x if v]
         r["betrag"] = max(x) if x else None
         if x:
             r["unsicher"].append("betrag")
-    if re.search(r"(?i)\bUSD\b|\$\s?\d|\d\s?\$", t) and not re.search(r"€|EUR", t):
+    if re.search(r"\bUSD\b|\$\s?\d[\d.,]*[.,]\d{2}\b|\d[.,]\d{2}\s?\$", t) and not re.search(r"€|EUR", t):
         r["waehrung"] = "USD"
     elif re.search(r"\bCHF\b", t) and not re.search(r"€|EUR", t):
         r["waehrung"] = "CHF"
     if r["betrag"] is not None and "betrag" not in r["unsicher"]:       # steht irgendwo ein größerer Betrag, lieber prüfen lassen
-        gr = [abs(zahl(v) or 0) for z_ in t.split("\n") if not re.search(r"(?i)gegeben|bar\b|limit|guthaben|kontostand", z_)
+        gr = [abs(zahl(v) or 0) for z_ in g.weit if not re.search(r"(?i)gegeben|bar\b|limit|guthaben|kontostand", z_)
               for v in re.findall(r"(?<![\d.,/])(?:" + BETRAG + r")(?![\d.,/]*\d)", z_) if not datum(z_)]
         if gr and max(gr) > abs(r["betrag"]) + 0.01:
             r["unsicher"].append("betrag")
+    if r["betrag"]:
+        ok, soll = gegenrechnen(g, abs(r["betrag"]))
+        if ok:
+            r["unsicher"] = [x for x in r["unsicher"] if x != "betrag"]
+        elif soll and g.quelle == "ocr":              # Ziffer verlesen: Die Summe der Positionen ist verlässlicher, aber bitte prüfen
+            r["betrag"] = soll if r["betrag"] > 0 else -soll
+            r["unsicher"].append("betrag")
+        elif ok is False or round(abs(r["betrag"]), 2) in g.streit:
+            r["unsicher"].append("betrag")
+        r["unsicher"] = list(dict.fromkeys(r["unsicher"]))
     m = re.search(r"\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}(?:\s?[A-Z0-9]{1,3})?\b", t)
     r["iban"] = re.sub(r"\s", "", m.group(0)) if m else ""
     r["iban"] = r["iban"][:{"AT": 20, "DE": 22, "CH": 21, "IT": 27}.get(r["iban"][:2], 34)]
@@ -541,6 +664,50 @@ def deuten(g, db=None):
     if r["mehrere"]:
         r["unsicher"].append("betrag")
     return r
+
+
+def gegenrechnen(g, b):
+    """Stimmt der Gesamtbetrag mit dem Rest der Rechnung überein? → (True | False | None = nicht prüfbar, besserer Betrag | None)"""
+    rx = r"(?<![\d.,/])(?:" + BETRAG + r")(?![\d.,/]*\d)"
+    pos, rest, summe_da = [], [], False
+    for z, ws in zip(g.weit, g.zeilen):
+        v = [abs(zahl(x) or 0) for x in re.findall(rx, z)]
+        if not v or datum(z):
+            continue
+        if re.search(r"(?i)\b(summe|gesamt\w*|total|netto\w*|zwischensumme|subtotal|ust|mwst|vat|\w*steuer|rabatt|skonto|versand|übertrag|\w*betrag|zu zahlen)\b", z):
+            summe_da = True
+            rest.append((z.lower(), v[-1]))
+        elif len(v) >= 2 and not summe_da:
+            m = re.search(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?!\d)(?:[A-Za-zÄÖÜäöü²³.]+\s+)?(?:\$|€)?\s*(?:" + BETRAG + ")", z)
+            menge = zahl(m.group(1)) if m else None
+            pos.append((v[-1], bool(menge) and abs(menge * v[-2] - v[-1]) < 0.02 or abs(v[-1] - v[-2]) < 0.005))
+        elif len(v) >= 2:
+            pos.append((v[-1], False))
+    gleich = lambda x: abs(x - b) < 0.021
+    s = round(sum(p[0] for p in pos), 2)
+    steuer = [v for z, v in rest if re.search(r"\b(ust|mwst|vat|umsatzsteuer|steuer)\b", z) and "netto" not in z]
+    ab = [v for z, v in rest if re.search(r"rabatt|skonto|gutschein|abzgl|nachlass", z)]
+    netto = [v for z, v in rest if re.search(r"netto|zwischensumme|subtotal", z)]
+    wege = [x + sum(steuer) - sum(ab) for x in [s] * bool(pos) + netto] + [x + sum(steuer) for x in netto] + [s] * bool(pos)
+    if any(gleich(x) for x in wege if x):
+        return True, None
+    if not pos and not netto:
+        return None, None
+    if pos and all(p[1] for p in pos) or netto and s and any(abs(s - n) < 0.021 for n in netto):
+        kand = [round(x, 2) for x in wege if x]
+        gl = str.maketrans("8693712", "0000172"[:7])         # leicht verwechselte Ziffern: 0 8 6 9 3 und 1 7
+        gleich_ = lambda p, q: p == q or p.translate(gl) == q.translate(gl)
+
+        def aehnlich(x, y):
+            x, y = f"{x:.2f}", f"{y:.2f}"
+            if len(x) == len(y):
+                return sum(p != q for p, q in zip(x, y)) <= 3 and all(gleich_(p, q) for p, q in zip(x, y))
+            lang, kurz = (x, y) if len(x) > len(y) else (y, x)
+            return len(lang) == len(kurz) + 1 and any(lang[:i] + lang[i + 1:] == kurz for i in range(2))      # „3503,00“ statt „303,00“
+        for x in kand:
+            if aehnlich(x, b):
+                return False, x
+    return False, None
 
 
 def _mehrere(g, lab):
@@ -596,6 +763,110 @@ _MARKEN = ("Amazon", "Adobe", "Apple", "Google", "Microsoft", "MediaMarkt", "Tho
            "Fotoprofi", "Calumet", "Foto Wolf", "Libro", "Pagro", "dm", "ÖBB", "Asfinag", "PayPal", "Meta", "sevDesk", "Lidl", "Jet")
 
 
+_FORM = r"(?:GmbH(?: & Co\.? KG)?|AG|KG|OG|e\.U\.|Ltd\.?|Limited|Inc\.?|S\.à r\.l\.|B\.V\.|SE|ZT)(?![\w])"
+_PLZ = re.compile(r"\b(?:A-|D-|CH-|AT-)?\d{4,5} +[A-ZÄÖÜ][a-zäöüß]{2,}")
+_KEINNAME = re.compile(r"(?i)^(rech|nung)$|rechnung|invoice|honorarnote|seite\b|page\b|datum|beleg|kunden|nummer|\bnr\b|summe|gesamt|betrag|menge|preis|tel\b|iban|bic\b|uid\b|"
+                       r"zahl|umsatz|steuer|danke|sehr geehrte|lieferung|leistung|bezahlt|@|www\.|\d{4}|übertrag|projekt|einsatz|artikel|anbieter|kontakt|bank")
+
+
+def _stuecke(g):
+    """Zeilen an großen Lücken trennen: Spalten nebeneinander gehören nicht zusammen. [(Text, x0, y0, x1, y1, Seite)]"""
+    out = []
+    for z in g.zeilen:
+        teil = []
+        for w in z + [None]:
+            weit_ = 1.6 if w is None or re.search(r"\w", w.t) and re.search(r"\w", teil[-1].t if teil else "") else 4
+            if teil and (w is None or w.x0 - teil[-1].x1 > weit_ * max(w.y1 - w.y0, 1)):
+                t = re.sub(r"^[^\w(„\"]+|[\s|·:\-]+$", "", " ".join(v.t for v in teil))
+                if re.search(r"\w{2}", t):
+                    out.append((t, teil[0].x0, min(v.y0 for v in teil), teil[-1].x1, max(v.y1 for v in teil), teil[0].s))
+                teil = []
+            if w is not None:
+                teil.append(w)
+    return out
+
+
+def _bloecke(st):
+    """Anschriften: untereinander stehende Zeilen, die mit Postleitzahl und Ort enden. [[Index, …]]"""
+    out = []
+    for i, s in enumerate(st):
+        if not _PLZ.match(s[0]) or len(s[0]) > 45:
+            continue
+        b, h = [i], max(s[4] - s[2], 1)
+        for k in range(i - 1, -1, -1):
+            o, u = st[k], st[b[0]]
+            if o[5] != s[5] or u[2] - o[4] > 2.2 * h:
+                if o[5] != s[5] or u[2] - o[2] > 6 * h:
+                    break
+                continue
+            if abs(o[1] - s[1]) < 1.2 * h and o[4] <= u[2] + 0.5 * h and len(b) < 6 and not re.search(r"[·|]|\s-\s|,.*,", o[0]):
+                b.insert(0, k)
+        if len(b) >= 2:
+            out.append(b)
+    return out
+
+
+def _aussteller(g, db, nur_kunde=False):
+    """Wer hat die Rechnung geschrieben? Hinweise sammeln: Absenderzeile, große Schrift oben, Rechtsform, passende Mail- oder Webadresse.
+    Die Anschrift des Kunden scheidet aus."""
+    st = [s for s in _stuecke(g) if s[5] == (g.zeilen[0][0].s if g.zeilen else 0)]
+    if not st:
+        return [] if nur_kunde else ""
+    unten = max(s[4] for s in st)
+    hoehe = sorted(s[4] - s[2] for s in st)[len(st) // 2]
+    ich = []
+    if db:
+        o = db.own_contact()
+        ich = [_norm(n) for n in (o["firma"], o["name"], db.setting("firmenname")) if n and len(_norm(n)) >= 5]
+    absender = lambda t: bool(_PLZ.search(t)) and bool(re.search(r"\s[·|:\-–•]\s|, ", t)) and not re.match(r"^\W*(?:A-|D-)?\d{4,5} ", t)
+    dom = [_norm(d) for d in re.findall(r"(?:@|www\.)([\w\-]+)(?:\.[\w\-]+)*\.[a-z]{2,}", g.text.lower())] + \
+          [_norm(d) for d in re.findall(r"@[\w\-]+\.([\w\-]{4,})\.[a-z]{2,}", g.text.lower())] + \
+          [_norm(d) for d in re.findall(r"(?<![\w@.])([a-z][\w\-]{3,})\.(?:at|de|com|net|eu|ch|io|org|example)\b", g.text.lower())]
+    dom = [d for d in dom if len(d) >= 4 and d not in ("gmail", "gmx", "outlook", "icloud", "example")]
+    kunde, bl = set(), []
+    for b in _bloecke(st):                          # Aussteller und Kunde direkt untereinander: nach der ersten Ortszeile trennen
+        o_ = [k for k, i in enumerate(b) if _PLZ.search(st[i][0])]
+        bl += [b[:o_[0] + 1], b[o_[0] + 1:]] if len(o_) >= 2 and o_[0] + 1 < len(b) else [b]
+    for b in bl:
+        t = " ".join(st[i][0] for i in b)
+        vor = [s for k, s in enumerate(st) if k not in b and abs(s[1] - st[b[0]][1]) < 2 * hoehe and 0 < st[b[0]][2] - s[2] < 5 * hoehe]
+        punkte = 5 * any(n in _norm(t) for n in ich) + 3 * bool(re.search(r"(?i)\b(frau|herrn?|fam\.|familie|z\. ?h\.?|kunde|dr\.|mag\.)", t)) + \
+            4 * any(absender(s[0]) or re.fullmatch(r"(?i)\W*(an|kunde|bill to|rechnungsadresse|empfänger)\W*", s[0]) for s in vor) - \
+            3 * any(d[:6] in _norm(t) for d in dom) + (1 if st[b[0]][1] < 0.45 * max(s[3] for s in st) else 0) + (1 if st[b[0]][2] > 0.13 * unten else 0)
+        if punkte < 3 and (not _PLZ.search(t) or st[b[0]][2] < 0.13 * unten and re.search(_FORM, st[b[0]][0])):
+            continue                                # nur eine Zeile oder ein Firmenkopf ganz oben ist kein Kunde
+        kunde |= {(punkte, tuple(b))}
+    kunde = set(max(kunde)[1]) if kunde and max(kunde)[0] >= 2 else set()
+    if nur_kunde:
+        return [st[i][0] for i in sorted(kunde)]
+    best = ("", 0)
+    for i, (t, x0, y0, x1, y1, _s) in enumerate(st):
+        if i in kunde or any(n in _norm(t) for n in ich) or re.match(r"(?i)(kunde|an|bill to|z\. ?h)\b", t):
+            continue
+        p = 0
+        if absender(t) and y0 < 0.45 * unten:
+            t, p = re.split(r"\s[·|:\-–•]\s|, ", t)[0], 5
+        m = re.search(r"((?:[A-ZÄÖÜ0-9][\w&.\-/]*[ ]){1,4}" + _FORM + ")", t)
+        if m and (y0 < 0.5 * unten or y0 > 0.85 * unten):
+            t, p = m.group(1), p + 3
+        elif p == 0 and y0 > 0.3 * unten:
+            continue
+        if re.search(r"@|\w\.(at|de|com|net|eu|ch|io|org|example)\b", t):
+            continue
+        if len(t) < 3 or not re.search(r"[A-Za-zÄÖÜäöü]{3}", t) or _KEINNAME.search(t) or _PLZ.search(t) or len(t) > 60:
+            continue
+        if y0 < 0.25 * unten:
+            p += min(3.5, 1.4 * max((y1 - y0) / max(hoehe, 1) - 1, 0)) + 1
+        n = _norm(t)
+        if any(d in n or len(n) >= 5 and n in d or len(d) >= 6 and d[:6] in n for d in dom):
+            p += 4
+        if re.search(r"(?i)stra(ß|ss)e|gasse|weg\b|platz\b|allee|\d+$", t):
+            p -= 4
+        if p > best[1] + 0.01:
+            best = (re.sub(r"^\W+|[\W_]+$", "", t.strip()) if not re.search(_FORM + "$", t) else t.strip(), p)
+    return best[0][:60] if best[1] >= 2.4 else ""
+
+
 def _haendler(g, db):
     t, z = g.text, g.text.split("\n")
     flach = " " + re.sub(r"[^a-z0-9äöüß]+", " ", t.lower()) + " "
@@ -620,13 +891,22 @@ def _haendler(g, db):
     for b in _MARKEN:
         if re.search(r"(?<![\w])" + re.escape(b) + r"(?![\w])", kopf, 0 if len(b) < 4 else re.I):
             return b
+    n = _aussteller(g, db)
+    if n:
+        return n
+    k = [_norm(x) for x in _aussteller(g, db, True)]
+    z = [l for l in z if not any(len(x) > 3 and x in _norm(l) for x in k)]
+    if m and any(_norm(m.group(1)) in x for x in k):
+        m = None
     if m:
         return m.group(1).strip()
     for l in z[:8]:
         l = l.strip()
+        if re.search(r"(?i)\b(menge|einzelpreis|gesamtpreis|qty|quantity)\b", l):
+            break
         if len(l) >= 3 and re.search(r"[A-Za-zÄÖÜäöü]{3}", l) and not re.search(r"(?i)rechnung|invoice|seite|page|datum|beleg|kundennummer|"
-                                                                                r"^\d|\d{4,}|@|www", l):
-            return l[:60]
+                                                                                r"^\d|\d{4,}|@|www|\w\.(at|de|com|net|eu|ch|io|org|example)\b|\w(gasse|straße|strasse|weg|platz|allee)\b", l):
+            return re.sub(r"^[^\w(„\"]+", "", l)[:60]
     return ""
 
 

@@ -41,7 +41,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Export: Einnahmen-Ausgaben-Rechnung, E1a-Kennzahlen, ZIP für die Steuerberatung
 
 **Rechnungen & Angebote**
-- Vorlagen-Editor: Elemente frei verschieben, Texte, Linien, Bilder, Schriften und Farben; Vorlage aus einer
+- Eigenes Rechnungslayout: Elemente frei verschieben, Texte, Linien, Bilder, Schriften und Farben; Vorlage aus einer
   vorhandenen Rechnung erstellen
 - Nummernformat zum Zusammenklicken, Kleinunternehmer-Hinweis
 - Fertige Rechnungen sind gesperrt: Änderungen nur über Storno oder Korrektur

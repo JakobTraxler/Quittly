@@ -1,10 +1,11 @@
 """Die Seiten des Hauptfensters."""
 from datetime import date, timedelta
 import html
+import re
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon, QKeySequence, QPainter
 from PySide6.QtWidgets import (QApplication, QHeaderView, QStyledItemDelegate, QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
                                QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
@@ -18,7 +19,7 @@ from .hilfe import InfoBox, InfoKnopf
 from .icons import icon, img, rich, search_icon
 from . import docops
 from . import theme as T
-from .core import ANGEBOT_STATUS, RECHNUNG_STATUS, STATUS_FARBEN, eur, heute_iso, iso_to_de
+from .core import ANGEBOT_STATUS, RECHNUNG_STATUS, STATUS_FARBEN, amp, eur, gleicher_ordner, heute_iso, iso_to_de
 
 ACCENT = "#E74011"
 GREEN = "#16a34a"
@@ -28,9 +29,9 @@ from .tablekit import SORT, SortItem  # noqa: E402,F401
 
 
 # ====================================================================== Helfer
-def cell(text, right=False, data=None, sort=None, color=None, bold=False, ic=None):
+def cell(text, right=False, data=None, sort=None, color=None, bold=False, ic=None, klasse=None):
     """Tabellenzelle; ic = Icon-Name oder (Name, Farbe)."""
-    it = SortItem("" if text is None else str(text))
+    it = (klasse or SortItem)("" if text is None else str(text))
     if ic:
         n, col = ic if isinstance(ic, tuple) else (ic, color or "#6b7280")
         it.setIcon(icon(n, col, 16))
@@ -82,59 +83,151 @@ def make_table(headers, stretch_col=1, multi=True):
     h.setContextMenuPolicy(Qt.CustomContextMenu)
     h.customContextMenuRequested.connect(lambda pos: _header_menu(t, pos))
     h.sectionResized.connect(lambda *_: _save_widths(t))
-    t._defaults = {}
+    t._defaults, t._haupt = {}, stretch_col
     t.setWordWrap(False)
     t.setSortingEnabled(True)
+    t._wache = _Breitenwache(t)
     return t
 
 
 def _save_widths(t):
-    if t.property("sized") and not t.property("restoring"):
-        _settings().setValue(f"spalten/{t.objectName()}",
-                             [t.columnWidth(c) for c in range(t.columnCount())])
+    """Merkt sich Breiten nur, wenn wirklich jemand an der Trennlinie gezogen hat – nicht beim Vergrößern des Fensters."""
+    from PySide6.QtWidgets import QApplication
+    if t.property("sized") and not t.property("restoring") and (
+            t.horizontalHeader().underMouse() and QApplication.mouseButtons() & Qt.LeftButton):
+        _settings().setValue(f"breite/{t.objectName()}", [t.columnWidth(c) for c in range(t.columnCount())])
+
+
+_KURZ = re.compile(r"^\W*(\d[\d.,:/ ]*(€|km|h|Std\.?|%|MB|KB)?|—|–)?\W*$")
+
+
+def _fest(t, c):
+    """Spalte mit Betrag, Datum, Menge oder Bedienelement: darf nie abgeschnitten werden. → (fest, rechtsbündig)"""
+    kopf = t.horizontalHeaderItem(c)
+    if kopf and kopf.text() in ("Typ", "Nummer", "Rechnung", "Kd.-Nr.", "Telefon", "Konto") and t.rowCount():
+        return True, False
+    n = rechts = zahl = voll = 0
+    for r in range(min(t.rowCount(), 60)):
+        if t.cellWidget(r, c):
+            return True, False
+        it = t.item(r, c)
+        if it is None or t.columnSpan(r, c) > 1:
+            continue
+        n += 1
+        voll += bool(it.text())
+        rechts += bool(it.textAlignment() & int(Qt.AlignRight))
+        zahl += bool(_KURZ.match(it.text()))
+    return bool(n and (rechts > n / 2 or zahl == n and voll)), bool(n and rechts > n / 2)
 
 
 def _auto_widths(t):
+    """Spalten so breit wie nötig. Wird es eng, geben nur Textspalten nach; ist Platz übrig, bekommen sie ihn."""
+    n = t.columnCount()
+    sicht = [c for c in range(n) if not t.isColumnHidden(c)]
+    if not sicht:
+        return
+    h = t.horizontalHeader()
     t.setProperty("restoring", True)
-    t.resizeColumnsToContents()
-    for c in range(t.columnCount() - 1):
-        t.setColumnWidth(c, max(min(t.columnWidth(c), 380), 60))
-    for c, w in getattr(t, "_defaults", {}).items():
-        t.setColumnWidth(c, w)
+    breit, fest = {}, set()
+    pfeil = h.sortIndicatorSection()
+
+    def kopfbreit(c):                                   # Qt rechnet überall Platz für den Sortierpfeil ein
+        return h.sectionSizeHint(c) - (0 if c == pfeil else 16)
+    for c in sicht:
+        f, rechts = _fest(t, c)
+        kopf = kopfbreit(c)
+        inhalt = t.sizeHintForColumn(c) + (10 if f else 6)
+        breit[c] = max(inhalt, kopf, 48)
+        if f:
+            fest.add(c)
+        else:
+            breit[c] = min(breit[c], 420)
+        it = t.horizontalHeaderItem(c)
+        if it:
+            it.setTextAlignment((Qt.AlignRight if rechts else Qt.AlignLeft) | Qt.AlignVCenter)
+    platz = t.viewport().width() - 3
+    text = [c for c in sicht if c not in fest]
+    summe = sum(breit.values())
+    if summe > platz and text:                          # zu eng: lange Texte kürzen, die längsten zuerst
+        haupt = getattr(t, "_haupt", None)           # wichtigste Spalte (Beschreibung, Titel) bleibt am längsten lesbar
+        mind = {c: min(breit[c], max(kopfbreit(c), 180 if c == haupt else 80)) for c in text}
+        zuviel = summe - platz
+        while zuviel > 0:
+            luft = [c for c in text if breit[c] > mind[c]]
+            if not luft:
+                break
+            m = max(breit[c] for c in luft)
+            lang = [c for c in luft if breit[c] == m]
+            naechste = max([breit[c] for c in luft if breit[c] < m] + [mind[c] for c in lang])
+            ab = min(m - naechste, max(zuviel // len(lang), 1)) or 1
+            for c in lang:
+                k = min(ab, breit[c] - mind[c])
+                breit[c] -= k
+                zuviel -= k
+    elif summe < platz and text:                        # Platz übrig: auf die Textspalten verteilen
+        teil = (platz - summe) // len(text)
+        for c in text:
+            breit[c] += teil
+    for c in sicht:
+        t.setColumnWidth(c, int(breit[c]))
     t.setProperty("restoring", False)
-    _refit_last(t)
+    _refit_last(t, int(breit[sicht[-1]]))
 
 
 def _apply_widths(t):
-    saved = _settings().value(f"spalten/{t.objectName()}")
-    t.setProperty("restoring", True)
+    saved = _settings().value(f"breite/{t.objectName()}")
     if saved and len(saved) == t.columnCount():
+        t.setProperty("restoring", True)
         for c, w in enumerate(saved[:-1]):          # letzte Spalte füllt immer den Rest aus
-            t.setColumnWidth(c, int(w))
+            t.setColumnWidth(c, max(int(w), t.sizeHintForColumn(c) + 8 if _fest(t, c)[0] else 0))
         t.setProperty("restoring", False)
+        _refit_last(t)
     else:
-        t.setProperty("restoring", False)
         _auto_widths(t)
-    _refit_last(t)
     t.setProperty("sized", True)
 
 
-def _refit_last(t):
+def _refit_last(t, mindestens=60):
     """Letzte Spalte neu an die Fensterbreite anpassen (sonst rutschen rechtsbündige Beträge aus dem Bild)."""
     h = t.horizontalHeader()
     t.setProperty("restoring", True)
     h.setStretchLastSection(False)
-    t.setColumnWidth(t.columnCount() - 1, 60)
-    h.setStretchLastSection(True)
+    c = max([c for c in range(t.columnCount()) if not t.isColumnHidden(c)] or [0])
+    if sum(t.columnWidth(k) for k in range(t.columnCount()) if k != c and not t.isColumnHidden(k)) + mindestens <= t.viewport().width():
+        t.setColumnWidth(c, mindestens)
+        h.setStretchLastSection(True)
+    else:                                               # passt nicht ins Fenster: volle Breite behalten und rollen
+        t.setColumnWidth(c, mindestens)
     t.setProperty("restoring", False)
+
+
+class _Breitenwache(QObject):
+    """Fenster größer oder kleiner → Spalten neu verteilen."""
+
+    def __init__(self, t):
+        super().__init__(t)
+        self.t, self.w = t, 0
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(40)
+        self.timer.timeout.connect(self.los)
+        t.viewport().installEventFilter(self)
+
+    def eventFilter(self, o, e):
+        if e.type() in (QEvent.Resize, QEvent.Show) and o.width() != self.w:
+            self.w = o.width()
+            self.timer.start()
+        return False
+
+    def los(self):
+        if self.t.property("sized"):
+            _apply_widths(self.t)
 
 
 def _header_menu(t, pos):
     from PySide6.QtWidgets import QMenu
     m = QMenu(t)
-    m.addAction("Spaltenbreiten passend machen", lambda: (_auto_widths(t), _save_widths(t)))
-    m.addAction("Spaltenbreiten zurücksetzen",
-                lambda: (_settings().remove(f"spalten/{t.objectName()}"), _auto_widths(t)))
+    m.addAction("Spaltenbreiten passend machen", lambda: (_settings().remove(f"breite/{t.objectName()}"), _auto_widths(t)))
     m.exec(t.horizontalHeader().mapToGlobal(pos))
 
 
@@ -163,8 +256,7 @@ class Filling:
         grouped = bool(getattr(self.t, "_grouped", False))
         self.t.setSortingEnabled(not grouped)          # gruppiert: Reihenfolge = Monate
         self.t.horizontalHeader().setSortIndicatorShown(not grouped)
-        if not self.t.property("sized"):
-            _apply_widths(self.t)
+        _apply_widths(self.t)
 
 
 def add_row(t, items):
@@ -590,7 +682,7 @@ class TodoCard(QFrame):
             self.box.addWidget(ok)
             return
         for n, text, target, col in items:
-            b = QPushButton(f"{n}  {text}   →")
+            b = QPushButton(f"{n}  {amp(text)}   →")
             b.setObjectName("todoItem")
             b.setCursor(Qt.PointingHandCursor)
             b.setStyleSheet(f"QPushButton#todoItem {{ border-left: 3px solid {col}; }}")
@@ -687,8 +779,8 @@ class NextJobsCard(QFrame):
         for j in jobs:
             c = db.one("SELECT * FROM contacts WHERE id=?", (j["contact_id"],)) if j["contact_id"] else None
             when = iso_to_de(j["datum"]) + (f", {j['zeit']}" if j["zeit"] else "")
-            b = QPushButton(f"{when}   {j['titel'] or '(ohne Titel)'}" + (f"  ·  {db.contact_label(c)}" if c else "")
-                            + (f"  ·  {j['ort']}" if j["ort"] else ""))
+            b = QPushButton(f"{when}   {amp(j['titel']) or '(ohne Titel)'}" + (f"  ·  {amp(db.contact_label(c))}" if c else "")
+                            + (f"  ·  {amp(j['ort'])}" if j["ort"] else ""))
             b.setObjectName("todoItem")
             b.setCursor(Qt.PointingHandCursor)
             b.setStyleSheet(f"QPushButton#todoItem {{ border-left: 3px solid "
@@ -871,19 +963,19 @@ class OverviewTab(QWidget):
             if t["ohne_beleg"]:
                 items.append((t["ohne_beleg"], "Ausgabe(n) ohne Beleg – Beleg anhängen", ("buchungen", "ohne_beleg"), RED))
             if t["ueberfaellig"]:
-                items.append((t["ueberfaellig"], "Rechnung(en) überfällig – Erinnerung/Mahnung senden", "rechnung", RED))
+                items.append((t["ueberfaellig"], "Rechnung(en) überfällig – Erinnerung/Mahnung senden", ("rechnung", "Überfällig"), RED))
             if n_props:
-                items.append((n_props, "Zahlung(en) können Rechnungen zugeordnet werden – abgleichen", "rechnung",
+                items.append((n_props, "Zahlung(en) können Rechnungen zugeordnet werden – abgleichen", "abgleich",
                               "#2563eb"))
             if n_dopp:
                 items.append((n_dopp, "Buchung(en) vermutlich doppelt (Abo + Bankumsatz) – zusammenführen",
-                              ("buchungen", None), "#d97706"))
+                              "abgleich", "#d97706"))
             n_nok = db.bookings_missing_contact()
             if n_nok:
                 items.append((n_nok, "Buchung(en) ohne Kontakt (Kontakt gelöscht) – neu zuordnen",
                               ("buchungen", "kontakt_fehlt"), "#d97706"))
             if t["entwurf"]:
-                items.append((t["entwurf"], "Rechnungsentwurf/-entwürfe noch nicht abgeschlossen", "rechnung", "#6b7280"))
+                items.append((t["entwurf"], "Rechnungsentwurf/-entwürfe noch nicht abgeschlossen", ("rechnung", "Entwurf"), "#6b7280"))
             from .handybelege import neue_belege
             n_handy = len(neue_belege(self.main.config))
             if n_handy:
@@ -893,7 +985,7 @@ class OverviewTab(QWidget):
                              "kategorie_id IN (SELECT id FROM categories WHERE art='E' AND name LIKE 'Storno%')" + db._priv())
             if offen_gut:
                 items.append((len(offen_gut), "Gutschrift(en) noch keiner Ausgabe zugeordnet – öffnen und „Gehört zu“ wählen",
-                              "buchungen", "#d97706"))
+                              ("buchungen", "gutschrift"), "#d97706"))
             gar = db.warranties_ending()
             if gar:
                 items.append((len(gar), (f"Garantie endet am {iso_to_de(gar[0]['garantie_bis'])}: {gar[0]['name'][:30]} – Mängel melden?"
@@ -987,7 +1079,7 @@ class BuchungenTab(QWidget):
     COLS = ["Datum", "Konto", "Beschreibung", "Kontakt", "Kategorie", "Betrag", "Belege", "Auftrag", "Rechnung",
             "Notiz (Doppelklick)"]
     FILTERS = [("alle", "Alle"), ("E", "Einnahmen"), ("A", "Ausgaben"), ("Bank", "Bank"), ("Bar", "Bar"),
-               ("offen", "Noch zuordnen"), ("ohne_beleg", "Ohne Beleg")]
+               ("offen", "Noch zuordnen"), ("ohne_beleg", "Ohne Beleg"), ("gutschrift", "Gutschrift ohne Ausgabe")]
 
     def __init__(self, main):
         super().__init__()
@@ -1049,6 +1141,8 @@ class BuchungenTab(QWidget):
         self.lf.changed.connect(self.refresh)
         lay.addWidget(self.lf)
         self.table = make_table(self.COLS, stretch_col=2)
+        self.table.horizontalHeaderItem(9).setText("Notiz")
+        self.table.horizontalHeaderItem(9).setToolTip("Doppelklick in die Zelle zum Schreiben")
         self.table._defaults[2] = 300
         self.table._defaults[3] = 170
         self.table._defaults[4] = 240
@@ -1099,8 +1193,15 @@ class BuchungenTab(QWidget):
         if f == "offen":
             return (b["kat_name"] or "Nicht zugeordnet") == "Nicht zugeordnet"
         if f == "ohne_beleg":
-            return b["art"] == "A" and not b["n_belege"] and not (b["kat_name"] or "").startswith("Privat")
+            return b["art"] == "A" and not b["n_belege"] and not (b["kat_name"] or "").startswith(("Privat", "Storno"))
+        if f == "gutschrift":
+            return self._gut_offen(b)
         return True
+
+    @staticmethod
+    def _gut_offen(b):
+        return b["art"] == "E" and (b["kat_name"] or "").startswith("Storno") and b["gutschrift_zu"] is None \
+            and b["gutschrift_kat"] is None
 
     # ------------------------------------------------------------ Liste
     def refresh(self):
@@ -1125,7 +1226,7 @@ class BuchungenTab(QWidget):
             alloc.setdefault(r["booking_id"], []).append(r["document_id"])
         q = self.search.text().strip().lower()
         jahr, out = [], []
-        n_offen = n_ohne = 0
+        n_offen = n_ohne = n_gut = 0
         for b in allrows:
             if b["zahlungsart"] == "Bank":
                 saldo += b["betrag"] if b["art"] == "E" else -b["betrag"]
@@ -1134,8 +1235,9 @@ class BuchungenTab(QWidget):
             jahr.append(b)
             if (b["kat_name"] or "Nicht zugeordnet") == "Nicht zugeordnet":
                 n_offen += 1
-            if b["art"] == "A" and not b["n_belege"] and not (b["kat_name"] or "").startswith("Privat"):
+            if b["art"] == "A" and not b["n_belege"] and not (b["kat_name"] or "").startswith(("Privat", "Storno")):
                 n_ohne += 1
+            n_gut += self._gut_offen(b)
             if not self._passt(b):
                 continue
             if q and q not in f"{b['beschreibung']} {b['notiz'] or ''} {names.get(b['contact_id'], '')}".lower():
@@ -1146,6 +1248,8 @@ class BuchungenTab(QWidget):
         self.chips["offen"].setText(f"Noch zuordnen  {n_offen}" if n_offen else "Noch zuordnen")
         self.chips["offen"].setProperty("warn", bool(n_offen))
         self.chips["ohne_beleg"].setText(f"Ohne Beleg  {n_ohne}" if n_ohne else "Ohne Beleg")
+        self.chips["gutschrift"].setVisible(bool(n_gut) or self.filter == "gutschrift")     # nur, wenn es etwas gibt
+        self.chips["gutschrift"].setText(f"Gutschrift ohne Ausgabe  {n_gut}")
         for c in (self.chips["offen"],):
             c.style().unpolish(c)
             c.style().polish(c)
@@ -1408,7 +1512,7 @@ class BuchungenTab(QWidget):
         for art, title in (("E", "Einnahmen"), ("A", "Ausgaben")):
             sub = km.addMenu(title)
             for c in db.categories(art):
-                sub.addAction(c["name"], lambda k=c["id"]: [self.set_cat(i, k) for i in ids])
+                sub.addAction(amp(c["name"]), lambda k=c["id"]: [self.set_cat(i, k) for i in ids])
         if db.one(f"SELECT 1 FROM bookings WHERE art='A' AND id IN ({','.join('?' * len(ids))})", ids):
             an = not all(r["fixkosten"] for r in db.q(f"SELECT fixkosten FROM bookings WHERE art='A' AND id IN "
                                                       f"({','.join('?' * len(ids))})", ids))
@@ -1572,8 +1676,6 @@ class EquipmentTab(QWidget):
         t.setAlternatingRowColors(False)
         t.header().setStretchLastSection(True)
         t.setColumnWidth(0, 330)
-        for c, w in ((1, 100), (2, 105), (3, 170), (4, 115), (5, 105), (6, 130), (7, 70), (8, 120)):
-            t.setColumnWidth(c, w)
         t.setContextMenuPolicy(Qt.CustomContextMenu)
         t.customContextMenuRequested.connect(self.context_menu)
         t.itemDoubleClicked.connect(self.double)
@@ -1598,7 +1700,11 @@ class EquipmentTab(QWidget):
                 path = "/".join(parts[:i])
                 if path not in out:
                     out.append(path)
-        return out
+        # Leere Vorschlags-Ordner verschiedener Branchen, die dasselbe meinen, nur einmal zeigen (Ordner mit Geräten bleiben immer)
+        voll = {(e["gruppe"] or "").split("/")[0] for e in db.equipment()} | {p.split("/")[0] for p in out if "/" in p}
+        weg = {p for i, p in enumerate(out) if p not in voll and any(
+            gleicher_ordner(p, x) and (x in voll or k < i) for k, x in enumerate(out))}
+        return [p for p in out if p not in weg]
 
     def save_groups(self, groups):
         self.main.db.save_liste("equipmentgruppen", groups)
@@ -1718,7 +1824,30 @@ class EquipmentTab(QWidget):
                 it.setForeground(c, purple)
             it.setExpanded((path or "_ohne") not in collapsed)
         self._filling = False
-        self.sum.setText(f"{int(n)} Teile  ·  Anschaffungswert {eur(wert)}  ·  steuerlicher Restwert Ende {y}: {eur(rest)}")
+        self._breiten()
+        self.sum.setText(f"{int(n)} {'Teil' if n == 1 else 'Teile'}  ·  Anschaffungswert {eur(wert)}  ·  steuerlicher Restwert Ende {y}: {eur(rest)}")
+
+    def _breiten(self):
+        """Beträge, Datum und Kaufart immer ganz zeigen; Bezeichnung und Notiz teilen sich den Rest."""
+        t = self.tree
+        h = t.header()
+        rest = t.viewport().width()
+        fm = t.fontMetrics()
+        alle = []
+
+        def lauf(it):
+            alle.append(it)
+            for i in range(it.childCount()):
+                lauf(it.child(i))
+        for i in range(t.topLevelItemCount()):
+            lauf(t.topLevelItem(i))
+        for c in range(1, len(self.COLS) - 1):
+            if t.isColumnHidden(c):
+                continue
+            w = max([h.sectionSizeHint(c)] + [fm.horizontalAdvance(it.text(c)) * 11 // 10 + (24 if c != 7 else 44) for it in alle if it.text(c)])
+            t.setColumnWidth(c, min(w, 200) if c == 6 else w)
+            rest -= t.columnWidth(c)
+        t.setColumnWidth(0, max(200, min(rest - 90, 460)))
 
     def set_all(self, on):
         self._filling = True
@@ -1762,6 +1891,10 @@ class EquipmentTab(QWidget):
             return
         path = f"{parent}/{name}" if parent else name
         gs = self.groups()
+        doppelt = next((x for x in gs if gleicher_ordner(x, path)), None)
+        if doppelt and doppelt != path:
+            QMessageBox.information(self, "Gibt es schon", f"Dafür gibt es schon den Ordner „{doppelt}“. Umbenennen geht mit Rechtsklick.")
+            return
         if path in gs:
             QMessageBox.information(self, "Gibt es schon", f"„{name}“ gibt es hier schon.")
             return
@@ -1780,6 +1913,15 @@ class EquipmentTab(QWidget):
             return
         new = (path.rsplit("/", 1)[0] + "/" + name) if "/" in path else name
         self._repath(path, new)
+
+    def merge_group(self, alt, neu):
+        """Alle Geräte und Unterordner von alt nach neu, alt fällt weg."""
+        n = sum(1 for e in self.main.db.equipment() if e["gruppe"] == alt or (e["gruppe"] or "").startswith(alt + "/"))
+        if n and QMessageBox.question(self, "Ordner zusammenführen?", f"„{alt}“ mit „{neu}“ zusammenführen?\n\n"
+                                      f"{n} Gerät{'e' if n != 1 else ''} wander{'n' if n != 1 else 't'} nach „{neu}“, der Ordner „{alt}“ "
+                                      "verschwindet.") != QMessageBox.Yes:
+            return
+        self._repath(alt, neu)
 
     def _repath(self, old, new):
         db = self.main.db
@@ -1854,6 +1996,10 @@ class EquipmentTab(QWidget):
             m.addAction("+ Neuer Unterordner", lambda: self.new_group(g))
             if g:
                 m.addAction("Umbenennen …", lambda: self.rename_group(g))
+                zus = m.addMenu("Zusammenführen mit")
+                for path in self.groups():
+                    if path != g and not path.startswith(g + "/"):
+                        zus.addAction(amp(path.replace("/", " › ")), lambda p=path: self.merge_group(g, p))
                 m.addAction("Ordner löschen …", lambda: self.delete_group(g))
                 if "/" in g:
                     m.addAction("Eine Ebene nach oben", lambda: self.move_items([it], g.rsplit("/", 1)[0].rsplit("/", 1)[0]
@@ -1866,7 +2012,7 @@ class EquipmentTab(QWidget):
             sub = m.addMenu("Verschieben nach")
             sub.addAction("Ohne Ordner", lambda: self.move_items(self.tree.selectedItems(), ""))
             for path in self.groups():
-                sub.addAction(("    " * path.count("/")) + path.rsplit("/", 1)[-1],
+                sub.addAction(("    " * path.count("/")) + amp(path.rsplit("/", 1)[-1]),
                               lambda p=path: self.move_items(self.tree.selectedItems(), p))
             m.addSeparator()
             m.addAction("Löschen …", self.delete)
@@ -1976,6 +2122,8 @@ class DocumentsTab(QWidget):
         bar.addWidget(self.search)
         lay.addLayout(bar)
         self.table = make_table(self.COLS)
+        self.table.horizontalHeaderItem(3).setText("Datum")
+        self.table.horizontalHeaderItem(4).setText("Fällig / gültig")
         self.table._defaults[1] = 250
         self.table._defaults[6] = 158
         self.table._defaults[8] = 170
@@ -1989,8 +2137,8 @@ class DocumentsTab(QWidget):
         lay.addWidget(self.table)
         leg = QHBoxLayout()
         for st in ["Entwurf", "Offen", "Bezahlt", "Überfällig", "Storniert", "Gesendet"]:
-            l = QLabel(f"{st}")
-            l.setStyleSheet(f"background:{T.d(STATUS_FARBEN[st])}; border-radius:9px; padding:2px 10px; font-size:12px")
+            l = QLabel(f"<span style='color:{QColor(T.d(STATUS_FARBEN[st])).darker(130).name()}; font-size:15px'>■</span> {st}")
+            l.setObjectName("hint")              # nur Erklärung der Zeilenfarben, kein Knopf
             leg.addWidget(l)
         leg.addStretch()
         leg.addWidget(hint("Pfeil-Symbol = importiert · Rechtsklick = alle Aktionen, auch Stornieren und Korrigieren"))
@@ -2001,46 +2149,64 @@ class DocumentsTab(QWidget):
         self.sum.setObjectName("sumLabel")
         lay.addWidget(self.sum)
         self.inner.addTab(pg, "Übersicht")
-        self.tpl_page = QWidget()
-        QVBoxLayout(self.tpl_page).setContentsMargins(0, 8, 0, 0)
+        self.tpl_page = QStackedWidget()         # Vorlagen und das Bearbeiten ihres Layouts an einem Ort
+        self.tpl_liste = QWidget()
+        QVBoxLayout(self.tpl_liste).setContentsMargins(0, 8, 0, 0)
+        self.tpl_page.addWidget(self.tpl_liste)
         self.inner.addTab(self.tpl_page, "Vorlagen")
         self._tpl = None
         from .vorlageneditor import EditorSeite
         self.ed_page = EditorSeite(main)
-        self.inner.addTab(self.ed_page, "Vorlagen-Editor")
+        self.ed_page.zurueck.connect(self._zur_liste)
+        self.tpl_page.addWidget(self.ed_page)
         self._letzter = 0
         self.inner.currentChanged.connect(self._tab_changed)
 
     def _tab_changed(self, i):
         w, alt = self.inner.widget(i), self.inner.widget(self._letzter)
-        if alt is self.ed_page and w is not self.ed_page and not self.ed_page.darf_weg():
+        if alt is self.tpl_page and w is not alt and not self.darf_weg():
             self.inner.blockSignals(True)
             self.inner.setCurrentIndex(self._letzter)
             self.inner.blockSignals(False)
             return
         self._letzter = i
         if w is self.tpl_page:
-            if self._tpl is None:
-                self._tpl = D.TemplateEditor(self.main.db, "Rechnung", self.tpl_page, embedded=True)
-                self._tpl.zum_editor = self._layout_oeffnen
-                self.tpl_page.layout().addWidget(self._tpl)
-            if self.ed_page.gespeichert:                     # im Editor geändert → hier den neuen Stand zeigen
-                typ, tid = self.ed_page.gespeichert
-                self.ed_page.gespeichert = None
-                self._tpl.typ_cb.setCurrentText(typ)
-                self._tpl._zeige(tid)
-        elif w is self.ed_page:
-            self.ed_page.zeigen()
+            self._zur_liste()
         else:
             self.refresh()
 
+    def _zur_liste(self):
+        if self._tpl is None:
+            self._tpl = D.TemplateEditor(self.main.db, "Rechnung", self.tpl_liste, embedded=True)
+            self._tpl.zum_editor = self._layout_oeffnen
+            self.tpl_liste.layout().addWidget(self._tpl)
+        if self.ed_page.gespeichert:                     # Layout geändert → hier den neuen Stand zeigen
+            typ, tid = self.ed_page.gespeichert
+            self.ed_page.gespeichert = None
+            self._tpl.typ_cb.setCurrentText(typ)
+            self._tpl._zeige(tid)
+        self.tpl_page.setCurrentWidget(self.tpl_liste)
+
+    def zeige_status(self, status):
+        """Sprung aus der Übersicht: nur diese Rechnungen (z. B. „Entwurf“, „Überfällig“)."""
+        self.inner.setCurrentIndex(0)
+        for w, i in ((self.filter, 1), (self.lf.status, self.lf.status.findData(status))):
+            w.blockSignals(True)
+            w.setCurrentIndex(i)
+            w.blockSignals(False)
+        self.search.clear()
+        for w in (self.lf.zeit, self.lf.kunde):
+            w.setCurrentIndex(0)
+        self.lf._emit()
+
     def _layout_oeffnen(self, typ, tid, werte):
-        """„Layout bearbeiten …“ in den Vorlagen: dieselbe Vorlage im Editor-Reiter öffnen."""
+        """„Layout bearbeiten …“ in den Vorlagen: dieselbe Vorlage im Editor öffnen."""
         self.ed_page.laden(typ, tid, werte)
-        self.inner.setCurrentWidget(self.ed_page)
+        self.inner.setCurrentWidget(self.tpl_page)
+        self.tpl_page.setCurrentWidget(self.ed_page)
 
     def darf_weg(self):
-        return self.ed_page.darf_weg()
+        return self.tpl_page.currentWidget() is not self.ed_page or self.ed_page.darf_weg()
 
     def context(self, m, ids):
         db = self.main.db
@@ -2563,6 +2729,9 @@ class ProductsTab(QWidget):
             self.kalk.refresh()
 
     def refresh(self):
+        if self.inner.currentWidget() is self.grund:          # neues Equipment, neue Buchungen: gleich mit aktuellen Werten rechnen
+            self.grund.fill()
+            self.grund.update_labels()
         from .kalkulation import grund_text
         if hasattr(self, "kalk"):
             self.kalk.refresh()
@@ -2592,12 +2761,25 @@ class ProductsTab(QWidget):
 
 
 # ====================================================================== Kontakte
+class _KontaktItem(SortItem):
+    """Die eigenen Daten bleiben oben, egal nach welcher Spalte und in welche Richtung sortiert wird."""
+    OBEN = Qt.UserRole + 40
+
+    def __lt__(self, other):
+        a, b = bool(self.data(self.OBEN)), bool(other.data(self.OBEN))
+        if a != b:
+            t = self.tableWidget()
+            auf = t is None or t.horizontalHeader().sortIndicatorOrder() == Qt.AscendingOrder
+            return a if auf else b
+        return super().__lt__(other)
+
+
 class ContactsTab(QWidget):
     def __init__(self, main):
         super().__init__()
         self.main = main
         lay = QVBoxLayout(self)
-        lay.addWidget(header("Kontakte", "Kunden und Lieferanten. Deine eigenen Daten stehen oben."))
+        lay.addWidget(header("Kontakte", "Kunden und Lieferanten. Deine eigenen Daten stehen immer ganz oben."))
         bar = QHBoxLayout()
         bar.addWidget(new_button([("Kunde", lambda: self.new("Kunde")), ("Lieferant", lambda: self.new("Lieferant"))]))
         bar.addStretch()
@@ -2605,6 +2787,13 @@ class ContactsTab(QWidget):
         self.filter.addItems(["Alle", "Kunden", "Lieferanten"])
         self.filter.currentIndexChanged.connect(self.refresh)
         bar.addWidget(self.filter)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Suchen (Name, Ort, E-Mail) …")
+        search_icon(self.search)
+        self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(240)
+        self.search.textChanged.connect(self.refresh)
+        bar.addWidget(self.search)
         lay.addLayout(bar)
         self.dup = QLabel()
         self.dup.setObjectName("bannerDraft")
@@ -2625,18 +2814,25 @@ class ContactsTab(QWidget):
         self.dup.setVisible(bool(dups))
         f = {1: "Kunde", 2: "Lieferant"}.get(self.filter.currentIndex())
         rows = [r for r in db.contacts() if r["typ"] == "Eigene" or not f or r["typ"] == f]
+        q = self.search.text().strip().lower()
+        if q:
+            rows = [r for r in rows if q in " ".join(str(r[k] or "") for k in ("firma", "name", "strasse", "plz", "ort", "email", "telefon",
+                                                                              "kundennummer", "notiz")).lower()]
         with Filling(self.table) as t:
             for c in rows:
                 own = c["typ"] == "Eigene"
                 adr = ", ".join(x for x in (c["strasse"], f"{c['plz']} {c['ort']}".strip()) if x)
-                items = [cell("Ich" if own else c["typ"], ic=("stern", T.accent()) if own else None, data=c["id"], sort="0" if own else c["typ"], bold=own),
-                         cell(db.contact_label(c), bold=own),
+                k = _KontaktItem
+                items = [cell("Ich" if own else c["typ"], ic=("stern", T.accent()) if own else None, data=c["id"], sort="0" if own else c["typ"], bold=own, klasse=k),
+                         cell(db.contact_label(c), bold=own, klasse=k),
                          cell(c["kundennummer"] or "", ic="warnung" if c["kundennummer"] in dups else None,
                               sort=int(c["kundennummer"]) if (c["kundennummer"] or "").isdigit() else 0,
-                              color="#b91c1c" if c["kundennummer"] in dups else None),
-                         cell(adr), cell(c["email"]), cell(c["telefon"]), cell((c["notiz"] or "").replace("\n", " "))]
+                              color="#b91c1c" if c["kundennummer"] in dups else None, klasse=k),
+                         cell(adr, klasse=k), cell(c["email"], klasse=k), cell(c["telefon"], klasse=k),
+                         cell((c["notiz"] or "").replace("\n", " "), klasse=k)]
                 if own:
                     for it in items:
+                        it.setData(k.OBEN, True)
                         it.setBackground(QColor(T.d("#fff4ef")))
                 add_row(t, items)
 
@@ -2947,15 +3143,16 @@ class SettingsTab(QWidget):
                             "Symbole im Menü und die zusätzlichen Felder im Auftrag. Beim Wechsel kommen die "
                             "Vorschläge der neuen Branche zu deinen Listen dazu, deine Einträge bleiben."))
         from .core import BRANCHEN_FELDER
-        xr = QHBoxLayout()
+        xr = QGridLayout()
+        xr.setHorizontalSpacing(18)
         self.br_extra = {}
         for br in BRANCHEN:
             if not BRANCHEN_FELDER.get(br):
                 continue
-            cb = QCheckBox(br)
+            cb = QCheckBox(amp(br))
             self.br_extra[br] = cb
-            xr.addWidget(cb)
-        xr.addStretch()
+            xr.addWidget(cb, (len(self.br_extra) - 1) // 3, (len(self.br_extra) - 1) % 3)
+        xr.setColumnStretch(3, 1)
         fbr.addRow("Felder anderer Branchen\nzusätzlich einblenden", xr)
         pl.addWidget(gbr)
         pl.addStretch()
@@ -3951,7 +4148,7 @@ class SettingsTab(QWidget):
     def update_backup_status(self):
         t = self.main.backup.last_backup_time()
         n = sum(1 for b in self.main.backup.list_backups() if b[2] != "alt")
-        self.backup_status.setText(f"Letzte Sicherung: {t.replace('T', ' ')[:16] if t else 'noch keine'}  ·  "
+        self.backup_status.setText(f"Letzte Sicherung: {(iso_to_de(t[:10]) + ', ' + t[11:16]) if t else 'noch keine'}  ·  "
                                    f"{n} Sicherungen")
 
     # ------------------------------------------------------------ Aktionen

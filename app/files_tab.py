@@ -37,7 +37,7 @@ class DropTable(QWidget):
         self.table = make_table(["Name", "Typ", "Größe", "Geändert"], stretch_col=0)
         self.table.setAcceptDrops(False)
         lay.addWidget(self.table)
-        self.drop_hint = hint("Dateien einfach hierher ziehen oder „Hochladen …“ klicken.")
+        self.drop_hint = hint("Dateien einfach hierher ziehen oder „+ Neu“ klicken.")
         self.drop_hint.setAlignment(Qt.AlignCenter)
         lay.addWidget(self.drop_hint)
 
@@ -173,7 +173,9 @@ class FilesTab(QWidget):
         def count(p):
             return sum(1 for f in p.rglob("*") if f.is_file())
 
-        root_item = QTreeWidgetItem([f"Alle Dokumente  ({count(self.root)})"])
+        trash = self.root / TRASH
+        n_alle = count(self.root) - (count(trash) if trash.exists() else 0)
+        root_item = QTreeWidgetItem([f"Alle Dokumente  ({n_alle})"])
         root_item.setData(0, Qt.UserRole, str(self.root))
         root_item.setIcon(0, folder_icon)
         self.tree.addTopLevelItem(root_item)
@@ -183,7 +185,7 @@ class FilesTab(QWidget):
             nonlocal select
             for d in sorted([p for p in path.iterdir() if p.is_dir()], key=lambda p: (p.name == TRASH, p.name.lower())):
                 n = count(d)
-                it = QTreeWidgetItem([f"{d.name}  ({n})" if n else d.name])
+                it = QTreeWidgetItem([(f"{d.name}  ({n})" if n else d.name).replace(TRASH, "Papierkorb")])
                 it.setData(0, Qt.UserRole, str(d))
                 it.setIcon(0, icon("papierkorb", "#9ca3af", 18) if d.name == TRASH else folder_icon)
                 parent_item.addChild(it)
@@ -258,11 +260,14 @@ class FilesTab(QWidget):
                 files = [f for x in ("Rechnungen", "Angebote") if (dd / x).exists() for f in (dd / x).rglob("*")]
             elif kind != "doc":
                 files = list(base.rglob("*")) if base.exists() else []
+            elif base == self.root:                # „Alle Dokumente“ zeigt wirklich alle, mit dem Ordner davor
+                files = [f for f in base.rglob("*") if TRASH not in f.parts]
             else:
                 files = list(base.iterdir())
         rows = [f for f in files if f.is_file() and (not q or q in f.name.lower()) and not (q and TRASH in f.parts)]
         links = self._links() if (q or kind != "doc") else {}
         n_orphan = 0
+        base_ist_wurzel = kind == "doc" and self.current_dir() == self.root
         with Filling(self.table) as t:
             for f in sorted(rows, key=lambda f: f.name.lower()):
                 st = f.stat()
@@ -271,7 +276,7 @@ class FilesTab(QWidget):
                     in_docs = True
                 except ValueError:
                     rel_root, in_docs = f.relative_to(dd), False
-                name = str(rel_root) if q else f.name
+                name = str(rel_root).replace(TRASH, "Papierkorb") if q or base_ist_wurzel else f.name
                 typ = f.suffix.upper().lstrip(".") or "–"
                 color = None
                 if not in_docs:
@@ -284,15 +289,13 @@ class FilesTab(QWidget):
                 add_row(t, [cell(name, data=str(f), bold=True), cell(typ, color=color),
                             cell(human_size(st.st_size), True, sort=st.st_size),
                             cell(datetime.fromtimestamp(st.st_mtime).strftime("%d.%m.%Y %H:%M"), sort=st.st_mtime)])
-        if (kind != "doc" or q) and self.table.columnWidth(1) < 200:
-            self.table.setColumnWidth(1, 230)
         if kind != "doc" and not q:
             txt = f"{len(rows)} Datei(en) · geschützter Bereich – ansehen, öffnen und umbenennen möglich"
             if n_orphan:
                 txt += f" · {n_orphan} ohne Buchung"
             self.files.drop_hint.setText(txt)
         else:
-            self.files.drop_hint.setText(f"{len(rows)} Datei(en) · Dateien hierher ziehen oder „Hochladen …“ klicken.")
+            self.files.drop_hint.setText(f"{len(rows)} Datei(en) · Dateien hierher ziehen oder „+ Neu“ klicken.")
         self.preview()
 
     def selected_files(self):

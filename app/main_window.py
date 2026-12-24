@@ -251,7 +251,9 @@ class NavTabs(QWidget):
         self.stack.setObjectName("content")
         self.stack.setMinimumWidth(780)      # darf neben dem Browser schmal werden (sonst wächst das Fenster)
         self.nav.currentRowChanged.connect(self._changed)
+        self.nav.viewport().installEventFilter(self)
 
+        self._normal, self._pad = None, 7
         self.wache = None           # wird vor dem Wechsel gefragt; False = hier bleiben
         self.vorher = None          # voriger Bereich (Einstellungen → „Speichern“ geht dorthin zurück)
         self.rows = []              # Zeile im Menü → Seitenindex (None = Gruppenüberschrift)
@@ -270,6 +272,19 @@ class NavTabs(QWidget):
             self.vorher = alt
         self.stack.setCurrentIndex(i)
         self.currentChanged.emit(i)
+
+    def eventFilter(self, o, e):
+        """Ist das Fenster niedrig, rücken die Einträge zusammen – so bleibt auch „Einstellungen“ ohne Scrollen sichtbar."""
+        if e.type() == QEvent.Resize and self.nav.count():
+            hoehe = e.size().height()
+            if self._normal is None:
+                self._normal = sum(self.nav.sizeHintForRow(i) for i in range(self.nav.count())) + 4
+            fehlt = self._normal - hoehe
+            p = 7 if fehlt <= 0 else max(2, 7 - -(-fehlt // (2 * self.stack.count())))
+            if p != self._pad:
+                self._pad = p
+                self.nav.setStyleSheet("" if p == 7 else f"#nav::item {{ padding: {p}px 10px; margin: {1 if p > 4 else 0}px 6px; }}")
+        return False
 
     def addHeader(self, text):
         it = QListWidgetItem(text)
@@ -374,11 +389,19 @@ class MainWindow(QMainWindow):
         sl.addWidget(self.tabs.nav, 1)
         row = QVBoxLayout()
         row.setSpacing(6)
+        such = QPushButton("  Suchen")
+        such.setIcon(icon("suche", "#374151", 16))
+        such.setToolTip("Überall suchen: Kunden, Aufträge, Rechnungen, Buchungen (Strg+K)")
+        such.clicked.connect(lambda *_: self.global_search())
+        zwei = QHBoxLayout()
+        zwei.setSpacing(6)
+        zwei.addWidget(such, 1)
         mail = QPushButton("  Mail")
         mail.setIcon(icon("mail", "#374151", 16))
         mail.setToolTip("Mail-Seitenleiste ein/aus – dein Webmail (Outlook, GMX …) rechts neben Quittly")
         mail.clicked.connect(self.toggle_mail)
-        row.addWidget(mail)
+        zwei.addWidget(mail, 1)
+        row.addLayout(zwei)
         imp = QPushButton("  Importieren …")
         imp.setIcon(icon("import", "#374151", 16))
         imp.setToolTip("Kontoumsätze, Rechnungs-PDFs, Excel oder sevdesk-Export übernehmen")
@@ -386,7 +409,7 @@ class MainWindow(QMainWindow):
         row.addWidget(imp)
         exp = QPushButton("  Exportieren && Abschluss …")
         exp.setIcon(icon("export", "#374151", 16))
-        exp.setToolTip("Einnahmen-Ausgaben-Rechnung, E1a, Paket für die Steuerberatung, Belege, Jahresabschluss")
+        exp.setToolTip("Einnahmen-Ausgaben-Rechnung, E1a, Belege, Jahresabschluss und Paket für die Steuerberatung")
         exp.clicked.connect(lambda: D.ExportDialog(self).exec())
         row.addWidget(exp)
         sl.addLayout(row)
@@ -575,6 +598,12 @@ class MainWindow(QMainWindow):
             return
         if key == "equipment" and art == "garantie":
             self.equipment.show_old.setCurrentIndex(3)
+        if key == "abgleich":                    # Vorschläge gleich zeigen statt nur den Bereich
+            if D.AbgleichDialog(self.db, self).exec():
+                self.changed()
+            return
+        if key == "rechnung" and art:
+            self.docs.zeige_status(art)
         keys = [k for k, _n, _c in NAV]
         if key in keys:
             already = self.tabs.currentWidget() is self._pages[keys.index(key)]
@@ -626,7 +655,7 @@ class MainWindow(QMainWindow):
             side.setStyleSheet(f"QFrame#sidebar {{ background: {T.d('#f5f3ff')}; border-right: 3px solid #7c3aed; }}"
                                if on else "")
         firma = self.db.setting("firmenname")
-        self.brand_sub.setText(rich("brille", "Privatmodus – Privat + Unternehmen", "#7c3aed", 13) if on else
+        self.brand_sub.setText(rich("brille", "Privat + Unternehmen", "#7c3aed", 13) if on else
                                (firma or "Einnahmen · Ausgaben · Rechnungen"))
         self.brand_sub.setStyleSheet("color:#7c3aed; font-weight:600" if on else "")
         self.statusBar().showMessage("Privatmodus: private Einträge werden mitgezeigt" if on else
@@ -974,6 +1003,10 @@ def run():
     app = QApplication(sys.argv)
     app.setApplicationName("Quittly")
     QLocale.setDefault(QLocale(QLocale.German, QLocale.Austria))
+    from PySide6.QtCore import QTranslator
+    deutsch = QTranslator(app)                   # Ja/Nein/Speichern/Abbrechen und Strg/Entf statt Yes/No/Ctrl/Del
+    if deutsch.load(str(ASSETS / "qtbase_de.qm")):
+        app.installTranslator(deutsch)
     config = Config()
     T.set_accent(config.get("akzent"))
     from . import hilfe

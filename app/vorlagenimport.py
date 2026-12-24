@@ -5,10 +5,11 @@ import json
 import re
 import shutil
 import tempfile
+import uuid
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QImage, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QPixmap
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QScrollArea, QVBoxLayout, QWidget
 
 from . import erkennung as E
@@ -147,129 +148,10 @@ def _familie(n):
     return "Arial" if re.search(r"(?i)arial|helvet|liberation|segoe|calibri|verdana|tahoma", n) else ""
 
 
-def aus_bild(pfad, ordner):
-    """Wie aus_pdf, aber für Fotos und Bildschirmfotos: Text über die Texterkennung, Farbflächen aus den Bildpunkten."""
-    b = E.bild_vorbereiten(pfad, ordner, 2400)
-    if not b:
-        raise ValueError("Das Bild lässt sich nicht öffnen.")
-    img = QImage(str(b)).convertToFormat(QImage.Format_RGB32)
-    B, H = img.width(), img.height()
-    fx = 210 / B
-    fy = 297 / H if 1.3 < H / B < 1.53 else fx
-    bits = memoryview(img.constBits())
-    bpl = img.bytesPerLine()
-
-    def px(x, y):
-        o = y * bpl + x * 4
-        return bits[o + 2], bits[o + 1], bits[o]
-    # Farbflächen: Raster 1 mm, zusammenhängende Felder ähnlicher Farbe
-    N, M = 210, min(int(H * fy), 297)
-    ras = {}
-    for j in range(M):
-        y = min(int((j + 0.5) / fy), H - 1)
-        for i in range(N):
-            x = min(int((i + 0.5) / fx), B - 1)
-            r, g, bl = px(x, y)
-            if not (r > 240 and g > 240 and bl > 240) and not (max(r, g, bl) < 90):
-                ras[(i, j)] = (r, g, bl)
-    flaechen, linien, weg = [], [], set()
-    for start in ras:
-        if start in weg:
-            continue
-        f0 = ras[start]
-        grp, offen = [], [start]
-        weg.add(start)
-        while offen:
-            p = offen.pop()
-            grp.append(p)
-            for q in ((p[0] + 1, p[1]), (p[0] - 1, p[1]), (p[0], p[1] + 1), (p[0], p[1] - 1)):
-                if q in ras and q not in weg and sum(abs(a - b_) for a, b_ in zip(ras[q], f0)) < 42:
-                    weg.add(q)
-                    offen.append(q)
-        if len(grp) < 60:
-            continue
-        xs, ys = [p[0] for p in grp], [p[1] for p in grp]
-        x, y, w, h = min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
-        far = "#%02x%02x%02x" % tuple(sorted(ras[p][k] for p in grp)[len(grp) // (8 if h <= 2 else 2)] for k in range(3))
-        zeilen = {}
-        for a, c in grp:
-            r0 = zeilen.setdefault(c, [a, a])
-            r0[0], r0[1] = min(r0[0], a), max(r0[1], a)
-        umriss = sum(r1 - r0 + 1 for r0, r1 in zeilen.values())
-        if h <= 2 and w > 20:
-            linien.append((x, y + h / 2, w, 0, 0.4, far))
-        elif umriss < 0.35 * w * h and len(grp) < 0.35 * w * h or len(grp) < 0.4 * umriss:
-            continue                                        # Schrift oder Logo, keine Fläche
-        elif umriss > 0.93 * w * h:
-            flaechen.append((x, y, w, h, far, None))
-        else:
-            re_ = sorted(zeilen)
-            li = [((zeilen[c][0] - x) / w, (c - y + (c == re_[-1])) / h) for c in re_]
-            rs = [((zeilen[c][1] + 1 - x) / w, (c - y + (c == re_[-1])) / h) for c in re_]
-            flaechen.append((x, y, w, h, far, _glatt(li) + _glatt(rs)[::-1]))
-    # Text: normal lesen, dann blasse Schrift (stark verdunkelt) und helle Schrift auf dunklen Flächen (umgekehrt) nachholen
-    ws = E.ocr(b)
-
-    def nach(bild, dx=0, dy=0):
-        p = Path(ordner) / "nach.png"
-        bild.save(str(p))
-        for w in E.ocr(p):
-            w.x0, w.x1, w.y0, w.y1 = w.x0 + dx, w.x1 + dx, w.y0 + dy, w.y1 + dy
-            if re.search(r"\w{2}|\d", w.t) and not any(min(v.x1, w.x1) - max(v.x0, w.x0) > 0 and min(v.y1, w.y1) - max(v.y0, w.y0) > 0 for v in ws):
-                ws.append(w)
-    for x, y, w, h, far, _p in flaechen:
-        if 4 <= h <= 30 and w > 25 and _hell(far) < 175:
-            # helle Schrift → schwarz auf weiß: was deutlich heller als die Fläche ist, ist Schrift
-            c = img.copy(int(x / fx), int(y / fy), int(w / fx), int(h / fy)).convertToFormat(QImage.Format_Grayscale8)
-            nach(_dunkel(c, (_hell(far) + 255) / 2, umgekehrt=True), int(x / fx), int(y / fy))
-    grau = img.convertToFormat(QImage.Format_Grayscale8)
-    nach(_dunkel(grau))
-    teile = []
-    for z in E._zeilen(ws):
-        stueck = []
-        for w in z:
-            if stueck and (w.x0 - stueck[-1].x1 > 1.6 * (w.y1 - w.y0) or re.fullmatch(r"(?i)pos\.?|position", stueck[-1].t)):
-                teile.append(_teil_bild(stueck, px, fx, fy, B, H))
-                stueck = []
-            stueck.append(w)
-        teile.append(_teil_bild(stueck, px, fx, fy, B, H))
-    teile = [t for t in teile if t]
-    # Kleine Farbflecken ganz oben sind ein Logo – dort kommt das eigene hin
-    bilder = []
-    klein = [f for f in flaechen if f[1] < 60 and f[2] < 70 and f[3] < 45]
-    if klein:
-        flaechen = [f for f in flaechen if f not in klein]
-        grund = next((f[4] for f in flaechen if f[0] <= klein[0][0] and f[1] <= klein[0][1] and f[0] + f[2] >= klein[0][0] + klein[0][2]), "#ffffff")
-        q = QColor(grund)
-        x0, y0 = min(f[0] for f in klein), min(f[1] for f in klein)
-        x1, y1 = max(f[0] + f[2] for f in klein), max(f[1] + f[3] for f in klein)
-
-        def belegt(i):
-            return 0 <= i < N and any(sum(abs(a - b_) for a, b_ in zip(px(min(int((i + 0.5) / fx), B - 1), min(int((j + 0.5) / fy), H - 1)),
-                                                                    (q.red(), q.green(), q.blue()))) > 120 for j in range(int(y0), int(y1)))
-        while x0 > 2 and any(belegt(int(x0) - d) for d in range(1, 6)):
-            x0 -= 1
-        while x1 < 208 and any(belegt(int(x1) + d) for d in range(0, 6)):
-            x1 += 1
-        bilder.append((x0, y0, x1 - x0, y1 - y0))
-        teile = [t for t in teile if not (t.x1 > x0 - 1 and t.x < x1 + 1 and t.y1 > y0 and t.y < y1)]
-    qr = next((t for t in teile if re.search(r"(?i)banking|scannen|qr-?code", t.t) and t.y > 100), None)
-    if qr:
-        x = min(max((qr.x + qr.x1) / 2 - 12, 5), 180)
-        bilder.append((x, qr.y - 26, 24, 24))
-        teile = [t for t in teile if not (t.x1 > x - 1 and t.x < x + 25 and qr.y - 27 < t.y < qr.y + 8)]
-    kanten = [(f[0], f[0] + f[2], y) for f in flaechen for y in (f[1], f[1] + f[3])]
-    linien = [l_ for l_ in linien if not any(abs(l_[1] - y) < 1.8 and l_[0] > a - 3 and l_[0] + l_[2] < b_ + 3 for a, b_, y in kanten)]
-    return teile, flaechen, linien, bilder
-
-
-def _dunkel(grau, grenze=205, umgekehrt=False):
-    """Alles, was nicht fast weiß ist, schwarz machen – so wird auch hellgraue Schrift lesbar."""
-    out = QImage(grau.size(), QImage.Format_Grayscale8)
-    tab = bytes(0 if (i < grenze) != umgekehrt else 255 for i in range(256))
-    d = bytes(grau.constBits()).translate(tab)
-    memoryview(out.bits())[:len(d)] = d
-    return out
+def aus_bild(pfad, ordner, ablage=None):
+    """Wie aus_pdf, aber für Fotos und Bildschirmfotos. Dazu kommt Beiwerk: Papierfarbe, Grafiken, Foto/Querformat."""
+    from .bildvorlage import lesen
+    return lesen(pfad, ordner, ablage)
 
 
 _MASS = {}
@@ -315,23 +197,31 @@ def _glatt(p, tol=0.02):
 
 
 # ------------------------------------------------------------------ Verstehen
-_KOPF = {"pos": r"pos(ition)?\.?|nr\.?|#", "beschreibung": r"beschreibung|bezeichnung|leistung|artikel|description|item|produkt|text",
-         "menge": r"menge|anzahl|qty|quantity|stunden|std\.?|einheit", "einzelpreis": r"einzelpreis|e-?preis|preis|unit price|satz|einzel|price|rate",
-         "gesamt": r"gesamtpreis|gesamt|betrag|summe|total|amount|netto"}
+_KOPF = {"pos": r"pos(ition)?\.?|nr\.?|#", "beschreibung": r"beschreibung|bezeichnung|leistung(en)?|artikel|description|item|produkt|text|was|gegenstand|arbeit(en)?|beitrag|position|ware|tätigkeit|"
+         r"titel|posten|service|wein|speise|dienstleistung", "menge": r"menge|anzahl|anz\.?|qty|quantity|stunden|std\.?|einheit(en)?|stk\.?|stück|hours|tage|flaschen|umfang",
+         "einzelpreis": r"einzelpreis|e-?preis|preis|unit price|satz|einzel|price|rate|honorar|ep|à|je",
+         "gesamt": r"gesamtpreis|gesamt|betrag|summe|total|amount|netto|gp|wert"}
 _MEHR = {"betreff": "betreff", "ansprechpartner": "name", "ihransprechpartner": "name", "rechnungsnr": "nummer"}
 _FELDLABEL = {"nummer": "nummer", "kundennummer": "kundennr", "datum": "datum", "lieferdatum": "lieferdatum", "faellig": "faellig"}
 
 
-def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
-    """Bausteine → (Layout, Akzentfarbe, Hinweise)"""
+def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None, bei=None):
+    """Bausteine → (Layout, Akzentfarbe, Hinweise). bei: Beiwerk aus einem Bild (Papierfarbe, Grafiken …)"""
     from .importer import _empfaenger
     n = F.neu
     hin, el, weg = [], [], set()
     nah = lambda a, b, t=3: abs(a - b) < t
+    bei = bei or {}
+    papier = "#%02x%02x%02x" % tuple(bei.get("papier") or (255, 255, 255))
+    if _hell(papier) < 250 or max(bei.get("papier") or [0]) - min(bei.get("papier") or [0]) > 8:
+        el.append(n("flaeche", x=0, y=0, w=210, h=297, farbe=papier, seite="alle"))
+    else:
+        papier = "#ffffff"
+    teile = [q for t in teile for q in _angaben_trennen(t)]
     # ---- Tabelle finden
     kopf, tabkopf = None, {}
     for t in teile:
-        reihe = [x for x in teile if nah((x.y + x.y1) / 2, (t.y + t.y1) / 2, 1.8)]
+        reihe = [x for x in teile if nah((x.y + x.y1) / 2, (t.y + t.y1) / 2, 3.2 if bei.get("foto") else 1.8) and not getattr(x, "dreh", 0)]
         art = {}
         for x in reihe:
             for k, rx in _KOPF.items():
@@ -339,16 +229,22 @@ def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
                                         for t_ in (x.t, x.t.replace(" ", ""))):
                     art[k] = x
                     break
+        if len(art) >= 2 and "beschreibung" not in art:        # „Wein“, „Kurs“ …: die breiteste Spalte ohne bekannten Namen
+            frei = [x for x in reihe if x not in art.values() and re.search(r"[^\W\d]{3}", x.t) and x.x < min(v.x for k, v in art.items() if k != "pos")] \
+                if set(art) - {"pos"} else []
+            if frei:
+                art["beschreibung"] = min(frei, key=lambda x: x.x)
         if len(art) >= 2 and "beschreibung" in art and len(art) > len(tabkopf):
-            kopf, tabkopf = reihe, art
+            links_ = min(x.x for x in art.values()) - 12
+            kopf, tabkopf = [x for x in reihe if x.x > links_], art
     y_tab = min(x.y for x in kopf) if kopf else 125.0
     y_tabk = max(x.y1 for x in kopf) if kopf else 130.0
-    summen = [x for x in teile if x.y > y_tabk and re.match(r"(?i)\s*(gesamt|summe|total|rechnungsbetrag|zu zahlen|endbetrag|brutto)", x.t) and x not in (kopf or [])]
+    summen = [x for x in teile if x.y > y_tabk and re.match(r"(?i)\s*(gesamt|summe|total|rechnungs(betrag|summe)|zu (be)?zahlen|endbetrag|endsumme|zahlbetrag|macht|brutto)", x.t) and x not in (kopf or [])]
     y_fuss = 262.0
     s = max(summen, key=lambda x: (x.size, x.fett, x.y)) if summen else None
-    zwi = [x for x in teile if re.match(r"(?i)\s*(zwischensumme|netto|summe netto|gesamtbetrag netto|total net|mwst|ust|gesamt|summe)", x.t) and x.y > y_tabk]
+    zwi = [x for x in teile if re.match(r"(?i)\s*(zwischensumme|netto|summe netto|gesamtbetrag netto|total net|mwst|ust|umsatzst|zzgl|abzgl|rabatt|\d+ ?%|gesamt|summe|subtotal)", x.t) and x.y > y_tabk]
     y_sum = min([x.y for x in zwi + summen] or [y_tabk + 40])
-    y_ende = s.y1 if s else y_sum
+    y_ende = s.y1 if s else max([x.y1 for x in teile if x.y > y_tabk and x.x > 100 and re.search(r"\d,\d\d\b|\d\.\d\d\b", x.t)] + [y_sum if zwi else 0, y_tabk + 20])
     # ---- Fußbereich: unterster zusammenhängender Block
     unten = sorted((x for x in teile if x.y > max(y_ende + 6, 235)), key=lambda x: -x.y1)
     f_unten = [f for f in flaechen if f[1] > 235 and f[2] > 120]
@@ -369,22 +265,36 @@ def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
     zebra, links_k = "", []
     for f in flaechen:
         x, y, w, h, far, pk = f
+        zus = dict(farbe2=getattr(f, "farbe2", ""), verlauf=getattr(f, "verlauf", "unten"), rund=round(getattr(f, "rund", 0), 1))
+        if zus["rund"] and w > 150 and h > 200:
+            zus["rund"] = 0
         if f is f_kopf or f is f_sum or kopf and h < 25 and y < y_tabk and y + h > y_tab and y_tab - y < 12:
-            links_k.append((x, x + w))
+            if f is not f_sum:
+                links_k.append((x, x + w))
             continue
         if y > y_tab - 1 and y + h < y_ende + 3 and y > y_tabk - 2:
             if w > 100:
                 zebra = far
             continue
         el.append(n("flaeche", x=round(x, 1), y=round(y, 1), w=round(w, 1), h=round(h, 1), farbe=far, punkte=[(round(a, 3), round(b, 3)) for a, b in pk] if pk else None,
-                    seite=alle(y)))
+                    seite="alle" if h > 200 else alle(y), **zus))
     if len(el) > 60:
         el = sorted(el, key=lambda e: -e["w"] * e["h"])[:60]
         hin.append("sehr viele Zierelemente – nur die größten übernommen")
-    tl = [l_ for l_ in linien if y_tab - 6 < l_[1] < y_ende + 2]
-    for x, y, w, h, d, far in linien:
-        if (x, y, w, h, d, far) not in tl:
-            el.append(n("linie", x=round(x, 1), y=round(y, 1), w=round(w, 1), h=round(h, 1), dicke=round(min(max(d, 0.1), 3), 2), farbe=far, seite=alle(y)))
+    tl = [l_ for l_ in linien if y_tab - 6 < l_[1] < y_ende + 2 and l_[1] + l_[3] < y_ende + 8]
+    in_tl = {id(l_) for l_ in tl}
+    for l_ in linien:
+        x, y, w, h, d, far = l_
+        if id(l_) not in in_tl and not (s and h == 0 and s.y - 5 < y < s.y1 + 11 and w < 100 and x > 80):
+            el.append(n("linie", x=round(x, 1), y=round(y, 1), w=round(w, 1), h=round(h, 1), dicke=round(min(max(d, 0.1), 3), 2), farbe=far,
+                        strich=bool(getattr(l_, "strich", False)), seite="alle" if h > 200 else alle(y)))
+    for x, y, w, h, pfad in bei.get("grafiken") or []:
+        if kopf and y > y_tab - 9 and y + h < y_ende + 6 and x > 2:
+            continue                                        # Raster und Muster der Tabelle
+        if y > y_ende - 6 and y + h < 285 and x > 4 and x + w < 206 and s:
+            hin.append("Ein Stempel, eine Unterschrift oder ein Bild unter dem Gesamtbetrag wurde weggelassen")
+            continue
+        el.append(n("bild", x=x, y=y, w=w, h=h, pfad=pfad, seite=alle(y)))
     # ---- Logo, QR
     b_ = sorted((b for b in bilder if b[2] > 6 and b[3] > 4), key=lambda b: -b[2] * b[3])
     logo = next((b for b in b_ if b[1] < 95 and b[2] < 150), None)
@@ -398,18 +308,26 @@ def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
     if logo:
         el.append(n("logo", x=round(logo[0], 1), y=round(logo[1], 1), w=round(logo[2], 1), h=round(logo[3], 1), seite=alle(logo[1])))
     # ---- Textstücke
+    k_l = min([x.x for x in kopf] or [0]) if kopf else 0
+    neben = lambda x: kopf and x.x1 < k_l - 2 and k_l > 40            # Spalte links neben der Tabelle
     def st(x, **k):
+        if getattr(x, "dreh", 0):
+            k = dict(k, dreh=x.dreh)
         return dict(size=x.size, schrift=x.schrift, fett=x.fett, kursiv=x.kursiv, farbe=x.farbe, **k)
     if kopf:
-        weg |= {id(x) for x in teile if y_tab - 1 <= x.y <= y_ende + 1}
+        weg |= {id(x) for x in teile if y_tab - 1 <= x.y <= y_ende + 1 and not neben(x)}
     # Kunde
     adr = (_empfaenger(g, db) or "").split("\n")
     kunde = []
+    treff = []
     for z in adr:
-        t = next((x for x in teile if z and E._norm(z) and E._norm(z) == E._norm(x.t) and id(x) not in weg), None) or \
-            next((x for x in teile if len(E._norm(z)) > 5 and E._norm(z) in E._norm(x.t) and id(x) not in weg), None)
+        t = [x for x in teile if z and E._norm(z) and E._norm(z) == E._norm(x.t) and id(x) not in weg] or \
+            [x for x in teile if len(E._norm(z)) > 5 and E._norm(z) in E._norm(x.t) and id(x) not in weg]
         if t:
-            kunde.append(t)
+            treff.append(t)
+    for t in sorted(treff, key=len):                # Eindeutiges zuerst, Mehrdeutiges („9020 Klagenfurt“) dort, wo der Rest steht
+        kunde.append(min(t, key=lambda x: min([abs(x.y - k.y) + abs(x.x - k.x) for k in kunde] or [0])))
+    kunde.sort(key=lambda t: t.y)
     if len(kunde) < 2:                              # ohne Postleitzahl: der Block links oben mit mindestens drei Zeilen
         for t in sorted((t for t in teile if t.x < 70 and 38 < t.y < min(100, y_tab - 20) and id(t) not in weg and len(t.t) < 45), key=lambda t: t.y):
             if not kunde or nah(t.x, kunde[0].x, 2) and t.y - kunde[-1].y < 8 and nah(t.size, kunde[-1].size, 2.5):
@@ -428,10 +346,18 @@ def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
     else:
         el.append(n("text", x=21, y=56.5, w=85, text="{empfaenger}"))
         hin.append("Kundenadresse nicht sicher erkannt – sie steht an der üblichen Stelle fürs Fensterkuvert")
+    # Absenderzeile über dem Kunden, auch wenn sie über zwei Zeilen läuft
+    if len(kunde) >= 2:
+        ab_ = [t for t in teile if id(t) not in weg and y - 16 < t.y < y - 1 and x - 3 <= t.x < x + 85 and t.size <= k0.size - 0.8 and not getattr(t, "dreh", 0)]
+        ab_ = [t for t in ab_ if abs(t.size - min(q.size for q in ab_)) < 1.1]
+        if ab_ and re.search(r"\b\d{4,5}\b", " ".join(t.t for t in ab_)):
+            weg |= {id(t) for t in ab_}
+            a0 = min(ab_, key=lambda t: (round(t.y), t.x))
+            el.append(n("text", x=round(min(t.x for t in ab_), 1), y=round(a0.y, 1), w=88, text="{absender}", **st(a0)))
     # Titel
     eng = lambda x: E._norm(x.t)
-    tit = [x for x in teile if id(x) not in weg and re.match(r"(rechnung|invoice|angebot|faktura|honorarnote)", eng(x)) and len(x.t) < 60
-           and not re.match(r"rechnungs?(nr$|nummer|datum|betrag)", eng(x)) and x.y < y_tab and (x.size >= 9)
+    tit = [x for x in teile if id(x) not in weg and re.match(r"(rechnun|invoice|angebot|faktura|honorarnote)", eng(x)) and len(x.t) < 60
+           and not re.match(r"rechnungs?(nr$|nummer|datum|betrag)", eng(x)) and (x.y < y_tab or getattr(x, "dreh", 0)) and (x.size >= 9)
            and not (E._ALLE.get(re.sub(r"\d.*", "", eng(x))) and x.size < 11)]
     tt = max(tit, key=lambda x: x.size) if tit else None
     if tt and tt.size >= 9:
@@ -442,20 +368,39 @@ def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
             weg.add(id(nr))
             mit = True
         re_b = tt.x > 110 and tt.x1 > 170
-        gross = tt.t.isupper()
-        el.append(n("text", x=round(20 if not re_b and tt.x < 25 else min(tt.x, 100) if re_b else tt.x, 1), y=round(tt.y, 1), w=round((tt.x1 - min(tt.x, 100)) if re_b
+        mittig = tt.x > 45 and nah(tt.x + tt.x1, 210, 8)
+        gross = tt.t.isupper() and not mit or re.match(r"[A-ZÄÖÜ]{5}", tt.t)
+        if getattr(tt, "dreh", 0):
+            lang = tt.h * 1.12 + 4                          # Länge entlang der Schrift
+            el.append(n("text", x=round(tt.x - tt.size * PT * 0.2, 1), y=round(tt.y1 - lang if tt.dreh == 90 else tt.y, 1), w=round(lang, 1),
+                        text="{titel}", seite="alle" if tt.h > 80 else "erste", **st(tt)))
+        elif mittig:
+            el.append(n("text", x=15, y=round(tt.y, 1), w=180, text=("{titel} Nr. {nummer}" if mit else "{titel}"), ausr="mitte", **st(tt)))
+        else:
+            el.append(n("text", x=round(20 if not re_b and tt.x < 25 else min(tt.x, 100) if re_b else tt.x, 1), y=round(tt.y, 1), w=round((tt.x1 - min(tt.x, 100)) if re_b
                     else max(tt.w + 25, 100), 1), text=("{titel} Nr. {nummer}" if mit else "{titel}"), ausr="rechts" if re_b else "links", **st(tt)))
-        if gross:
-            hin.append("Der Titel stand in Großbuchstaben – ändern kannst du ihn in der Vorlage unter „Titel im Dokument“")
+        if gross and re.match(r"(rechnung|honorarnote|faktura)", eng(tt)):
+            bei["titel"] = re.match(r"\w+", tt.t).group(0).upper()
+    # Schriftzüge, die nicht lesbar waren: oben der Firmenname, in der Mitte der Titel, sonst (Stempel …) weglassen
+    for x, y, w, h, far in bei.get("schriften") or []:
+        g_ = dict(size=round(min(max(h / PT * 0.8, 9), 44)), farbe=far, schrift=(max(teile, key=lambda t: t.size).schrift if teile else ""))
+        lage = dict(x=15, w=180, ausr="mitte") if nah(2 * x + w, 210, 10) and x > 35 else dict(x=x, w=round(max(w * 1.25, 60), 1))
+        if y < 60 and y < y_tab - 60:
+            el.append(n("text", y=y, text="{firma}", **g_, **lage))
+        elif y < y_tab and not any("{titel}" in str(e.get("text")) for e in el):
+            el.append(n("text", y=y, text="{titel}", **g_, **lage))
+        elif y > y_tab:
+            hin.append("Ein Schriftzug oder Stempel im Original wurde weggelassen")
+    if bei.get("grafiken"):
+        hin.append("Bilder aus dem Original sind übernommen – prüf, ob sie wirklich zu dir gehören (im Editor anklicken und Entf löscht sie)")
     # Rechnungsdaten
     meta, wert = [], []
     for x in teile:
-        if id(x) in weg or x.y > y_tab:
+        if id(x) in weg and not neben(x) or x.y > y_tab and not neben(x) or getattr(x, "dreh", 0):
             continue
-        m = re.match(r"\s*([A-Za-zÄÖÜäöü.\- ]{4,28}?)\s*[:.]?\s*((?:\S*\d\S*).*)?$", x.t)
-        k = E._ALLE.get(E._norm(m.group(1))) if m else None
-        if k in _FELDLABEL:
-            meta.append((_FELDLABEL[k], x, m.group(1).strip().rstrip(":"), m.group(2)))
+        ang = _angabe(x.t)
+        if ang:
+            meta.append((ang[0], x, ang[1], ang[2]))
             continue
         m = re.match(r"\s*(Betreff|(?:Ihr )?Ansprechpartner)\s*:?\s*(\S.*)?$", x.t)
         if m:
@@ -469,7 +414,11 @@ def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
     if meta:
         x0, y0 = min(m[1].x for m in meta), min(m[1].y for m in meta)
         ue = [m for m in meta if nah(m[1].y, meta[0][1].y, 2)]
-        quer = len(ue) >= 2 and ue is not None and len({round(m[1].y) for m in meta}) < len(meta)
+        def nachbar(x):
+            return any(id(y) not in weg and nah((y.y + y.y1) / 2, (x.y + x.y1) / 2, 2) and 0 < y.x - x.x1 < 60 and re.search(r"\d", y.t) for y in teile)
+        gestapelt = [m for m in meta if m[3] is None and not nachbar(m[1]) and any(
+            id(y) not in weg and 1 < y.y - m[1].y < 12 and nah(y.x, m[1].x, 3) for y in teile)]
+        quer = len(gestapelt) >= 2 or sum(1 for m in ue if m[3] is None) >= 2 and len(ue) >= 2 and ue is not None and len({round(m[1].y) for m in meta}) < len(meta)
         for f_, x, lab, v in meta:
             weg.add(id(x))
             if v is None:                         # Wert steht rechts daneben oder darunter
@@ -488,25 +437,58 @@ def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
             ab = min([b - a for a, b in zip(ys, ys[1:]) if b - a > 2] or [5.4])
             x1 = max([w.x1 for w in wert] or [m[1].x1 for m in meta])
             rechts = len(wert) > 1 and max(w.x1 for w in wert) - min(w.x1 for w in wert) < 1 < max(w.x for w in wert) - min(w.x for w in wert)
-            sp = min(w.x for w in wert) - x0 if wert else max(m[1].w for m in meta) * 0.6
+            sp = min(w.x for w in wert) - x0 if wert else 0
             felder = list(dict.fromkeys(m[0] for m in meta))
             namen = {m[0]: m[2] for m in meta if len(m[2]) > 3}
             for f_ in ("nummer", "datum", "lieferdatum"):
                 if f_ not in felder and not (f_ == "nummer" and any("{nummer}" in str(e.get("text")) for e in el)):
                     felder.append(f_)
-            breit = max(x1 - x0, 50) if rechts else max(x1 - x0, sp + 28)
-            sp = min(sp, breit - 28)
+            fm = QFont(l0.schrift or "Arial")
+            fm.setPixelSize(100)
+            fm.setBold(l0.fett)
+            lab_b = max(QFontMetricsF(fm).horizontalAdvance(namen.get(f_) or F.FELD.get(f_, (f_,))[0]) for f_ in felder) / 100 * l0.size * PT + 2.5
+            sp = max(sp, lab_b)                             # Beschriftung und Wert dürfen sich nie überlappen
+            breit = max(x1 - x0, lab_b + 26) if rechts else max(x1 - x0, sp + 28)
+            if rechts:
+                x0, sp = x1 - breit, min(sp, breit - 26)
             el.append(n("daten", x=round(min(x0, 208 - breit), 1), y=round(y0, 1), w=round(breit, 1), size=l0.size, schrift=l0.schrift, farbe=l0.farbe,
-                        fett=l0.fett, wert_farbe=w0.farbe, wert_fett=w0.fett, wert_ausr="rechts" if rechts else "links", spalte=round(max(sp, 20), 1),
+                        fett=l0.fett, wert_farbe=w0.farbe, wert_fett=w0.fett, wert_ausr="rechts" if rechts else "links", spalte=round(max(sp, 12), 1),
                         abstand=round(max(min(ab, 12), l0.size * 0.42), 2), felder=felder, titel=namen))
         else:
+            if "nummer" not in {m[0] for m in meta} and r["nummer"]:       # Nummer ohne eigene Beschriftung
+                w = next((x for x in teile if id(x) not in weg and E._norm(x.t) == E._norm(r["nummer"]) and (x.y < y_tab or neben(x))), None)
+                if w:
+                    weg.add(id(w))
+                    el.append(n("text", x=round(w.x, 1), y=round(w.y, 1), w=max(round(w.w + 12, 1), 34), text="{nummer}", **st(w)))
             da = {m[0] for m in meta}
             fehlt = [f_ for f_ in ("nummer", "datum", "lieferdatum") if f_ not in da and not (f_ == "nummer" and any("{nummer}" in str(e.get("text")) for e in el))]
             if fehlt:
                 el.append(n("daten", x=125, y=round(max([y_tab - 14, 60]), 1), w=70, felder=fehlt))
-    else:
-        el.append(n("daten", x=125, y=47))
-        hin.append("Rechnungsnummer und Datum nicht erkannt – sie stehen jetzt rechts oben")
+    else:                                           # keine Beschriftungen: dort, wo Nummer oder Datum im Original stehen
+        dat = r["datum"] or ""
+        k_ = [x for x in teile if (id(x) not in weg or neben(x)) and x.y < y_tab and x.x > 0 and (
+            r["nummer"] and len(r["nummer"]) > 1 and E._norm(r["nummer"]) in E._norm(x.t) or dat and _datum_drin(dat, x.t))]
+        if k_:
+            a0 = min(k_, key=lambda x: x.y)
+            weg |= {id(x) for x in k_}
+            felder = [f_ for f_ in ("nummer", "datum", "lieferdatum") if not (f_ == "nummer" and any("{nummer}" in str(e.get("text")) for e in el))]
+            fm = QFont(a0.schrift or "Arial")
+            fm.setPixelSize(100)
+            sp = QFontMetricsF(fm).horizontalAdvance("Rechnungsdatum") / 100 * a0.size * PT + 3
+            br = sp + max(26, a0.size * 2.8)
+            mitte = nah(a0.x + a0.x1, 210, 10) and a0.x > 30
+            x = (210 - br) / 2 if mitte else a0.x1 - br if a0.x1 > 170 else a0.x
+            for e in el:                                # der Titel steht daneben: nicht in ihn hineinschreiben
+                if e["t"] == "text" and "{titel}" in e["text"] and nah(e["y"], a0.y, 6) and e["ausr"] == "links" and x < e["x"] + 60:
+                    x = min(e["x"] + 75, 205 - br)
+            el.append(n("daten", x=round(max(x, 5), 1), y=round(a0.y, 1), w=round(br, 1), size=a0.size, schrift=a0.schrift, farbe=a0.farbe, wert_farbe=a0.farbe,
+                        wert_fett=False, wert_ausr="links", spalte=round(sp, 1), abstand=round(max(a0.size * 0.5, 4), 2), felder=felder))
+        else:
+            belegt_ = [e for e in el if e["t"] == "text" and e["x"] + e["w"] > 125 and 40 < e["y"] < 72]
+            dunkel = next((f for f in flaechen if f[0] < 150 < f[0] + f[2] and f[1] < 60 < f[1] + f[3] + 6 and f[3] < 100), None)
+            y_ = max([47] + [e["y"] + 10 for e in belegt_] + ([dunkel[1] + dunkel[3] + 6] if dunkel else []))
+            el.append(n("daten", x=125, y=round(min(y_, max(y_tab - 24, 47)), 1)))
+            hin.append("Rechnungsnummer und Datum nicht erkannt – sie stehen jetzt rechts oben")
     # Eigene Angaben
     ktx = _eigene(db, r, ki)
     offen, fremd = [], 0
@@ -519,6 +501,8 @@ def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
         nr = r["nummer"]
         if nr and len(nr) >= 3 and nr in x.t and x.y < y_tab:
             t = "Nr. {nummer} · {betreff}" if re.match(r"(?i)\s*(nr|no|#)", x.t) else "{titel} Nr. {nummer}" if re.search(r"(?i)rechnung", x.t) else "{nummer}"
+            if any(e["t"] == "daten" and "nummer" in e["felder"] for e in el if isinstance(e, dict)):
+                continue
         if t is None:
             if x.y < y_fuss - 2 and x.y > max([75] + [k.y1 + 8 for k in kunde]) and x.x < 90 and re.search(r"[a-zäöü]{3}.*\s.*[a-zäöü]{3}", x.t):
                 offen.append(x)                            # Anrede/Einleitung
@@ -527,11 +511,6 @@ def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
             continue
         el.append((x, t))
     el = _gruppen(el, n, st, alle)
-    ein = min([x.y for x in offen if x.y < y_tab] or [y_tab - 22])
-    if not [x for x in offen if x.y < y_tab]:             # kein Platz im Original: unter den Rechnungsdaten, die Tabelle rutscht nach
-        ein = max([ein] + [m[1].y1 + 5 for m in meta if m[1].y < y_tab] + [w_.y1 + 5 for w_ in wert])
-    e0 = next((x for x in offen if x.y < y_tab), None)
-    el.append(n("text", x=round(e0.x if e0 else 20, 1), y=round(ein, 1), w=175, text="{anrede}\n\n{einleitung}", **(st(e0) if e0 else {})))
     if not any("{firma}" in str(e.get("text")) or "{absender}" in str(e.get("text")) for e in el):
         el.append(n("text", x=round(kunde[0].x, 1) if len(kunde) >= 2 else 21, y=max(round(min(t.y for t in kunde) - 9, 1), 4) if len(kunde) >= 2 else 48, w=88,
                     text="{absender}", size=7, farbe="#6b7280"))
@@ -539,14 +518,48 @@ def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
     if fremd:
         hin.append(f"{fremd} Textstück{'e' if fremd > 1 else ''} ohne klare Zuordnung weggelassen")
     # ---- Tabelle, Summe, Schluss
-    links = min([x.x for x in kopf] or [20]) if kopf else 20
-    rechts_ = max([x.x1 for x in kopf]) if kopf else 195
+    rand_ = [(f[0], f[0] + f[2]) for f in list(flaechen) + list(bei.get("grafiken") or []) if f[3] > 190 and f[2] < 110]     # Seitenstreifen
+    r_l = max([b_ + 6 for a, b_ in rand_ if a < 4] or [20])
+    r_r = min([a - 6 for a, b_ in rand_ if b_ > 206] or [195])
+    links = min([x.x for x in kopf] or [20]) if kopf else r_l
+    rechts_ = max([x.x1 for x in kopf]) if kopf else r_r
     if links_k:
         links, rechts_ = min(a for a, _b in links_k), max(b for _a, b in links_k)
+    links, rechts_ = max(links, 5), min(rechts_, 206)
+    # Anrede und Einleitung: bündig mit der Tabelle, unter allem, was darüber steht – die Tabelle rutscht bei Bedarf nach
+    e0 = next((x for x in offen if x.y < y_tab), None)
+    norm = [x for x in teile if len(x.t) > 6 and not getattr(x, "dreh", 0) and x.size < 14]
+    e0_ = e0 or (min(norm, key=lambda x: abs(x.y - y_tab - 10)) if norm else None)
+    hoch = lambda e: (len(e["felder"]) * e["abstand"] if e["t"] == "daten" else
+                      (5 if "{empfaenger}" in e["text"] else e["text"].count("\n") + 1) * e["size"] * 0.3528 * e["zeile"] * 1.06)
+    ein = e0.y if e0 else y_tab - 22
+    for e in el:
+        if e["t"] in ("text", "daten") and not e.get("dreh") and e["y"] < y_tab - 1 and e["x"] < rechts_ - 4 and e["x"] + e["w"] > links + 4:
+            u = e["y"] + hoch(e)
+            if u + 2 > ein:
+                ein = u + 4
+    if not any("{titel}" in str(e.get("text")) for e in el):
+        el.append(n("text", x=round(links, 1), y=round(ein, 1), w=120, text="{titel}" if any("{nummer}" in str(e.get("text")) or "nummer" in (e.get("felder") or []) for e in el)
+                    else "{titel} Nr. {nummer}", **dict(st(e0_) if e0_ else {}, size=16, fett=True)))
+        hin.append("Kein Titel erkannt – ich habe einen über der Anrede ergänzt")
+        ein += 11
+    el.append(n("text", x=round(links, 1), y=round(ein, 1), w=round(max(rechts_ - links, 120), 1), text="{anrede}\n\n{einleitung}",
+                **(dict(st(e0_), size=min(max(e0_.size, 8), 11), fett=False) if e0_ else {})))
     if kopf:
         k0 = tabkopf["beschreibung"]
         inh = [x for x in teile if y_tabk < x.y < y_sum - 1]
         i0 = next((x for x in inh if len(x.t) > 5 and x.x >= k0.x - 4), k0)
+        ausr = {}
+        ks = sorted(tabkopf.items(), key=lambda a: a[1].x)
+        for i_, (k_, h_) in enumerate(ks):                 # Spalten links-, rechtsbündig oder mittig?
+            lo = ks[i_ - 1][1].x1 if i_ else 0
+            hi = ks[i_ + 1][1].x if i_ + 1 < len(ks) else 210
+            ze = [x for x in inh if x.x > lo - 6 and x.x1 < hi + 6 and lo < (x.x + x.x1) / 2 < hi and id(x) not in {id(v) for v in kopf}] + [h_]
+            if len(ze) >= 2 and max(x.w for x in ze) - min(x.w for x in ze) > 2.5:
+                sprung = lambda f: max(f(x) for x in ze) - min(f(x) for x in ze)
+                a_ = min((sprung(lambda x: x.x), "links"), (sprung(lambda x: x.x1), "rechts"), (sprung(lambda x: (x.x + x.x1) / 2), "mitte"))
+                if a_[0] < 2.2:
+                    ausr[k_] = a_[1]
         waag = [l_ for l_ in tl if l_[2] > 60]
         sp = list(tabkopf)
         if "pos" not in sp and any(re.fullmatch(r"1\.?", x.t.strip()) and x.x < k0.x + 4 for x in inh):
@@ -556,31 +569,75 @@ def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
                 sp.append(k)
         sp.sort(key=[k_ for k_, _n in F.SPALTEN].index)
         zwischen = [l_ for l_ in waag if y_tabk + 6 < l_[1] < y_sum - 6]
-        el.append(n("tabelle", x=round(links, 1), y=round(max(min(y_tab, f_kopf[1] if f_kopf else y_tab), ein + 12), 1), w=round(max(rechts_ - links, 120), 1), size=min(max(i0.size, 7), 12),
-                    schrift=i0.schrift, kopf_size=min(max(k0.size, 6), 12), kopf_fett=k0.fett, kopf_text=k0.farbe if f_kopf or _hell(k0.farbe) < 200 else "#000000",
-                    kopf_farbe=f_kopf[4] if f_kopf else "", linie=waag[0][5] if waag else "", trenner=zwischen[0][5] if len(zwischen) > 1 else "", zebra=zebra, spalten=sp,
+        el.append(n("tabelle", x=round(links, 1), y=round(max(min(y_tab, f_kopf[1] if f_kopf else y_tab), ein + 15), 1), w=round(max(rechts_ - links, 120), 1), size=min(max(i0.size, 7), 12),
+                    schrift=i0.schrift, kopf_size=min(max(k0.size, 6), 12), kopf_fett=k0.fett, kopf_text=k0.farbe,
+                    kopf_farbe=f_kopf[4] if f_kopf else "", linie=waag[0][5] if waag else "",
+                    dicke=round(min(max(waag[0][4], 0.1), 1.5), 2) if waag else 0.2, trenn_dicke=round(min(max(zwischen[0][4], 0.08), 1.2), 2) if zwischen else 0.12,
+                    farbe=i0.farbe, ausr=ausr, trenner=zwischen[0][5] if len(zwischen) > 1 else "", zebra=zebra, spalten=sp,
                     titel=dict({"pos": " "} if "pos" not in tabkopf else {}, **{k: re.sub(r"\s*\((netto|brutto)\)", "", x.t.strip() if not x.t.isupper() else x.t.replace(" ", "")) for k, x in tabkopf.items()
                                                                                if not re.search(r"(?i)ust|mwst|%", x.t)})))
     else:
-        el.append(n("tabelle", y=round(min(max(y_tab, 110), 170), 1)))
+        el.append(n("tabelle", x=round(links, 1), w=round(rechts_ - links, 1), y=round(min(max(y_tab, ein + 15), 175), 1), **(
+            dict(schrift=e0_.schrift, farbe=e0_.farbe, kopf_text=e0_.farbe, linie=e0_.farbe, size=min(max(e0_.size, 8), 11)) if e0_ else {})))
         hin.append("Die Positionstabelle war nicht erkennbar – ich habe eine schlichte eingesetzt")
     if s:
         rb = [x for x in teile if nah((x.y + x.y1) / 2, (s.y + s.y1) / 2, 2.5) and x.x > s.x + 5]
         x1 = max([x.x1 for x in rb] or [rechts_])
-        x0 = min(s.x, x1 - 60)
-        el.append(n("summe", x=round(max(x0, 10), 1), w=round(min(x1 - x0, 185), 1), size=min(max(s.size, 8), 20), schrift=s.schrift, balken=f_sum[4] if f_sum else "",
-                    farbe=s.farbe if f_sum or _hell(s.farbe) < 200 else "#000000", abstand=4))
+        x1 = rechts_ if x1 < rechts_ - 35 else x1
+        x0 = min(s.x, x1 - max(62, s.size * 6.4))
+        if f_sum:
+            x0, x1 = min(x0, f_sum[0] + 3), max(x1, min(f_sum[0] + f_sum[2] - 3, 205))
+        lab = re.sub(r"[\d.,]+\s*(€|EUR|USD|\$)?\s*$", "", s.t).strip(" :")
+        lab = lab if 4 < len(lab) < 24 and not re.search(r"(?i)brutto|netto|\d", lab) else "Gesamtbetrag"
+        zw = next((x for x in zwi if x is not s and x not in summen), None)
+        el.append(n("summe", x=round(max(x0, 6), 1), w=round(min(x1 - x0, 195), 1), size=min(max(s.size, 8), 20), schrift=s.schrift, balken=f_sum[4] if f_sum else "",
+                    farbe=s.farbe, titel=lab, netto=bool(zw), netto_farbe=zw.farbe if zw else "#000000", abstand=4))
     else:
-        el.append(n("summe", balken="", farbe="#000000"))
+        el.append(n("summe", balken="", farbe=e0_.farbe if e0_ else "#000000", netto_farbe=e0_.farbe if e0_ else "#000000", schrift=e0_.schrift if e0_ else "",
+                    x=round(rechts_ - 83, 1)))
     tx = next((x for x in teile if y_ende + 2 < x.y < y_fuss - 2), None)
-    k = dict(schrift=tx.schrift, size=min(max(tx.size, 7), 11)) if tx else {}
-    el += [n("hinweis", x=round(max(min(links, 25), 10), 1), **dict(k, size=8.5)), n("schluss", x=round(max(min(links, 25), 10), 1), **k)]
+    tx = tx or e0_
+    k = dict(schrift=tx.schrift, farbe=tx.farbe, size=min(max(tx.size, 7), 11)) if tx else {}
+    b_t = dict(x=round(links, 1), w=round(max(rechts_ - links, 120), 1))
+    el += [n("hinweis", **dict(k, size=min(k.get("size", 8.5), 8.5)), **b_t), n("schluss", **k, **b_t)]
+    # Schrift muss sich vom tatsächlichen Untergrund abheben
+    def grund(x, y):
+        f = next((e for e in reversed(el) if e["t"] == "flaeche" and e["x"] <= x <= e["x"] + e["w"] and e["y"] <= y <= e["y"] + e["h"]), None)
+        if not f:
+            return papier
+        if not f.get("farbe2"):
+            return f["farbe"]
+        a_, b_ = QColor(f["farbe"]), QColor(f["farbe2"])
+        v = (x - f["x"]) / max(f["w"], 1) if f["verlauf"] == "rechts" else (y - f["y"]) / max(f["h"], 1)
+        return "#%02x%02x%02x" % tuple(int(p + (q - p) * v) for p, q in ((a_.red(), b_.red()), (a_.green(), b_.green()), (a_.blue(), b_.blue())))
+    # Pflichtangaben, die das Original nicht (lesbar) hatte, ergänzen
+    fehlt = F.pflicht(el)
+    dt = next((e for e in el if e["t"] == "daten"), None)
+    fe_ = [f_ for f_, name in (("nummer", "Rechnungsnummer"), ("datum", "Rechnungsdatum"), ("lieferdatum", "Lieferdatum")) if name in fehlt]
+    if fe_ and dt:
+        dt["felder"] = [f_ for f_ in ("nummer", "datum", "lieferdatum") if f_ in fe_ or f_ in dt["felder"]] + [f_ for f_ in dt["felder"] if f_ not in ("nummer", "datum", "lieferdatum")]
+        fm = QFont(dt["schrift"] or "Arial")
+        fm.setPixelSize(100)
+        dt["spalte"] = round(max(dt["spalte"], QFontMetricsF(fm).horizontalAdvance("Rechnungsdatum") / 100 * dt["size"] * PT + 3), 1)
+        dt["w"] = max(dt["w"], dt["spalte"] + 28)
+    if "dein Name mit Adresse" in fehlt:
+        kd = next(e for e in el if e["t"] == "text" and "{empfaenger}" in e["text"])
+        el.append(n("text", x=kd["x"], y=round(max(kd["y"] - 7, 4), 1), w=88, text="{absender}", size=7, schrift=kd["schrift"], farbe=kd["farbe"]))
+    _einpassen(el, db)
+    for e in el:
+        if e["t"] in ("text", "daten", "tabelle", "summe", "hinweis", "schluss"):
+            y = e["y"] + 2 if e["t"] in ("text", "daten", "tabelle") else y_ende + 8
+            breit = e["w"] if e.get("ausr") != "rechts" and not e.get("dreh") else 0
+            u = grund(e["x"] + (min(breit, 30) / 2 if e.get("ausr") != "rechts" else e["w"] - 8), y)
+            for f_ in ("farbe", "wert_farbe", "netto_farbe", "kopf_text"):
+                if f_ in e and not (f_ == "kopf_text" and e["kopf_farbe"] or f_ == "farbe" and e.get("balken")) and _abst_hell(e[f_], u) < 48:
+                    e[f_] = "#ffffff" if _hell(u) < 140 else "#1f2937"
     for e in el:                                    # Schrift muss sich vom Hintergrund abheben
         for sf, hf in (("kopf_text", "kopf_farbe"), ("farbe", "balken")):
-            if e["t"] in ("tabelle", "summe") and e.get(sf) and abs(_hell(e[sf]) - (_hell(e[hf]) if e.get(hf) else 255)) < 75:
+            if e["t"] in ("tabelle", "summe") and e.get(sf) and e.get(hf) and abs(_hell(e[sf]) - _hell(e[hf])) < 60:
                 e[sf] = "#ffffff" if e.get(hf) and _hell(e[hf]) < 150 else "#000000"
     # Akzentfarbe: kräftigste Farbe der großen Flächen, sonst der Schrift
-    kand = [(f[2] * f[3], f[4]) for f in flaechen] + [(x.w * x.h * 0.4, x.farbe) for x in teile] + [(l_[2] * 1.0, l_[5]) for l_ in linien]
+    kand = [(min(f[2] * f[3], 9000), f[4]) for f in flaechen] + [(x.w * x.h * 0.4, x.farbe) for x in teile] + [(l_[2] * 1.0, l_[5]) for l_ in linien]
     summe_ = {}
     for a, c in kand:
         q = QColor(c)
@@ -592,6 +649,82 @@ def bauen(teile, flaechen, linien, bilder, g, r, db, ki=None):
             if e.get(f_) == akz:
                 e[f_] = "akzent"
     return el, akz, list(dict.fromkeys(hin))
+
+
+def _angabe(t):
+    """„Rechnungs-Nr. BK 2026/0455“ → (nummer, Rechnungs-Nr., BK 2026/0455)"""
+    m = re.match(r"\s*([A-Za-zÄÖÜäöü.\- ]{4,28}?)\s*[:.]?\s*((?:\S*\d\S*).*)?$", t)
+    if not m:
+        return None
+    w = m.group(1).split()
+    for i in range(len(w), 0, -1):
+        k = E._ALLE.get(E._norm(" ".join(w[:i])))
+        if k in _FELDLABEL and (i == len(w) or m.group(2)):
+            rest = " ".join(w[i:] + ([m.group(2)] if m.group(2) else []))
+            return _FELDLABEL[k], " ".join(w[:i]).rstrip(":"), rest or None
+    return None
+
+
+def _datum_drin(iso, t):
+    j, m, d = iso.split("-")
+    mon = ("jän|jan", "feb", "mär|mar", "apr", "mai|may", "jun", "jul", "aug", "sep", "okt|oct", "nov", "dez|dec")[int(m) - 1]
+    return bool(re.search(rf"\b0?{int(d)}\s*[./]\s*0?{int(m)}\s*[./]\s*({j}|{j[2:]})\b|{iso}|\b0?{int(d)}\.?\s*({mon})\w*\.?\s*{j}", t, re.I))
+
+
+def _einpassen(el, db):
+    """Die eigenen Angaben sind oft länger als die im Original: erst breiter werden, dann die Schrift etwas verkleinern."""
+    o = db.own_contact()
+    v = dict(firma=db.firm_name(o) or o["name"] or "", name=o["name"] or "", strasse=o["strasse"] or "", plz=o["plz"] or "", ort=o["ort"] or "",
+             tel=o["telefon"] or "", email=o["email"] or "", iban=o["iban"] or "", bic=o["bic"] or "", bank=o["bank"] or "", titel="Honorarnote", nummer="RE-20261234")
+    v["absender"] = " · ".join(x for x in (v["firma"], v["strasse"], f"{v['plz']} {v['ort']}".strip()) if x)
+    for e in el:
+        if e["t"] != "text" or e.get("dreh") or "{einleitung}" in e["text"] or "{empfaenger}" in e["text"]:
+            continue
+        zs = [re.sub(r"\{(\w+)\}", lambda m: str(v.get(m.group(1), "00.00.0000")), z) for z in e["text"].split("\n")]
+        f = QFont(e["schrift"] or "Arial")
+        f.setPixelSize(100)
+        f.setBold(bool(e["fett"]))
+        brauch = max(QFontMetricsF(f).horizontalAdvance(z) for z in zs) / 100 * PT * 1.03 + 0.5
+        if brauch * e["size"] <= e["w"]:
+            continue
+        h = e["size"] * 0.4 * len(zs)
+        if e["ausr"] == "links":
+            rand = min([q["x"] - 2 for q in el if q is not e and q["t"] in ("text", "daten", "logo", "bild") and q["x"] > e["x"] + 12 and q["y"] < e["y"] + h
+                        and q["y"] + max(q.get("h") or 0, 5) > e["y"]] + [205])
+            e["w"] = round(max(min(brauch * e["size"], rand - e["x"]), e["w"]), 1)
+        elif e["ausr"] == "rechts":
+            r_ = e["x"] + e["w"]
+            e["w"] = round(min(brauch * e["size"], r_ - 8), 1)
+            e["x"] = round(r_ - e["w"], 1)
+        if brauch * e["size"] > e["w"]:
+            e["size"] = max(round(e["w"] / brauch * 2 - 0.5) / 2, 6 if e["size"] < 12 else 9)
+
+
+def _abst_hell(a, b):
+    """Kontrast: Helligkeit zählt, kräftige Farbunterschiede helfen etwas mit"""
+    p, q = QColor(a), QColor(b)
+    bunt = abs(p.red() - q.red()) + abs(p.green() - q.green()) + abs(p.blue() - q.blue())
+    return max(abs(_hell(a) - _hell(b)), bunt * 0.22)
+
+
+_TRENN = re.compile(r"(?i)(?<=\S)\s+(?:[·|•/–\-]\s*)?(?=(?:rechnungs-?(?:nr|nummer|datum)|(?:rechnungs|leistungs|liefer|fälligkeits)?-?datum|kunden-?(?:nr|nummer)|"
+                    r"leistungszeitraum|zeitraum|fällig|zahlbar bis|kd-?nr)\b)")
+
+
+def _angaben_trennen(t):
+    """„Datum: 1.3.2026 Kundennummer: 12“ steht in einer Zeile, sind aber zwei Angaben."""
+    if getattr(t, "dreh", 0) or len(t.t) < 18:
+        return [t]
+    ps = [0] + [m.end() for m in _TRENN.finditer(t.t)] + [len(t.t)]
+    if len(ps) == 2:
+        return [t]
+    out = []
+    for a, b in zip(ps, ps[1:]):
+        s = re.sub(r"\s*[·|•]\s*$", "", t.t[a:b]).strip()
+        if s:
+            q = Teil(s, t.x + t.w * a / len(t.t), t.y, t.w * len(s) / len(t.t), t.h, t.size, t.schrift, t.fett, t.kursiv, t.farbe)
+            out.append(q)
+    return out
 
 
 def _abstand(ts):
@@ -651,7 +784,7 @@ def _stueck(t, ktx, oben):
         return (v("") if vor and ":" in t[:12] else "") + "{web}"
     if re.match(r"(?i)\s*(tel|telefon|mobil|phone|fon|handy)\b", t) or re.fullmatch(r"\+?[\d ()/\-]{8,20}", t.strip()):
         return v("Tel. ") + "{tel}"
-    if re.search(r"(?i)\b(ust|uid|umsatzsteuer|vat)\b.{0,14}(id|nr|nummer|no|:)?", t) and re.search(r"\d|:", t) and "%" not in t:
+    if re.search(r"(?i)\b(uid|(ust|umsatzsteuer|vat).{0,3}(id|nr|nummer|no|identi))|\b(ATU\d|DE\d{9})", t) and re.search(r"\d|:", t) and "%" not in t:
         return v("UID ") + "{uid}"
     if re.search(r"(?i)steuer-?\s?(nr|nummer)|st\.?-?nr", t):
         return v("Steuer-Nr. ") + "{steuernr}"
@@ -712,8 +845,8 @@ class _Grp(list):
         self.k = set()
 
 
-def vorlage_aus(pfad, db, ki=None):
-    """(Layout, Akzent, Hinweise, Titel). ki: Rohantwort der KI (dict) oder None. Fehler → ValueError mit Klartext."""
+def vorlage_aus(pfad, db, ki=None, ablage=None):
+    """(Layout, Akzent, Hinweise, Titel). ablage: Ordner für herausgelöste Grafiken. ki: Rohantwort der KI (dict) oder None. Fehler → ValueError mit Klartext."""
     pfad = Path(pfad)
     g = E.lesen(pfad)
     if g.fehler and not g.woerter:
@@ -721,20 +854,22 @@ def vorlage_aus(pfad, db, ki=None):
     tmp = Path(tempfile.mkdtemp(prefix="quittly_vorlage_"))
     try:
         if g.quelle == "pdf":
-            b = aus_pdf(pfad)
+            b, bei = aus_pdf(pfad), {}
             ex = []
         else:
             q = E.pdf_bilder(pfad, tmp, 1, 1700)[0] if pfad.suffix.lower() == ".pdf" else pfad
-            b = aus_bild(q, tmp)
-            ex = ["Aus einem Bild gelesen: Schriftarten lassen sich nicht erkennen, Plätze können leicht abweichen. Mit dem Original-PDF wird es genauer"]
-            if not any(q_[1] < 60 for q_ in b[3]):
-                ex.append("Ein Logo im Bild wird nicht erkannt – setz es über „+ Element“")
+            *b, bei = aus_bild(q, tmp, ablage)
+            ex = ["Aus einem Bild gelesen: verwendet wird die ähnlichste Schriftart auf diesem Computer. Mit dem Original-PDF wird es genauer"]
+            if bei["foto"]:
+                ex.append("Das ist ein Foto: Papier und Hintergrund werden weiß, Farbflächen und Bilder bleiben weg. Mit einem Scan klappt es besser")
+            if bei["quer"]:
+                ex.append("Das Original ist im Querformat – die Vorlage ist auf A4 hoch umgerechnet")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     r = E.deuten(g, db)
-    el, akz, hin = bauen(*b, g, r, db, ki)
+    el, akz, hin = bauen(*b, g, r, db, ki, bei)
     m = re.search(r"(?i)\b(honorarnote|faktura)\b", g.text)
-    return el, akz, ex + hin, m.group(1).capitalize() if m else ""
+    return el, akz, ex + hin, bei.get("titel") or (m.group(1).capitalize() if m else "")
 
 
 # ------------------------------------------------------------------ Fenster: Original und Ergebnis nebeneinander
@@ -756,7 +891,7 @@ class VorlageAusRechnung(QDialog):
                     roh = KI.fragen(E.lesen(pfad), KI.kontext(db))
                 except Exception:  # noqa: BLE001 – dann eben ohne KI
                     roh = None
-            self.el, akz, self.hinweise, titel = vorlage_aus(pfad, db, roh)
+            self.el, akz, self.hinweise, titel = vorlage_aus(pfad, db, roh, self.tmp)
         finally:
             QApplication.restoreOverrideCursor()
         self.tpl = dict(tpl, stil="frei", akzent=akz)
@@ -819,6 +954,11 @@ class VorlageAusRechnung(QDialog):
         if f and QMessageBox.question(self, "Pflichtangaben fehlen", "Auf der Rechnung fehlt: " + ", ".join(f) + ".\n\nTrotzdem speichern?") \
                 != QMessageBox.Yes:
             return
+        for e in self.el:                                   # Grafiken aus dem Original in den Datenordner übernehmen
+            if e["t"] == "bild" and e.get("pfad") and Path(e["pfad"]).parent == self.tmp:
+                ziel = self.db.data_dir / f"vorlage_{uuid.uuid4().hex[:10]}.png"
+                shutil.copyfile(e["pfad"], ziel)
+                e["pfad"] = ziel.name
         self.tid = self.db.save_template(self.typ, self.name.text().strip() or "Neue Vorlage", dict(self.tpl, layout=json.dumps(self.el)))
         self.accept()
 
