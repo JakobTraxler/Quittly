@@ -21,9 +21,12 @@ def score(db, d, b, total=None):
     digits = re.sub(r"\D", "", d["nummer"] or "")
     if nr and nr in text:
         sc += 5
-    elif digits and (digits in text or digits[-4:] in re.findall(r"\d{4,}", text)[-1:] or
-                     any(t.endswith(digits[-4:]) for t in re.findall(r"\d{4,}", text))):
-        sc += 4
+    elif digits:
+        zahlen = re.findall(r"\d+", (b["beschreibung"] or "") + " " + (b["notiz"] or ""))
+        if digits in zahlen or (len(digits) >= 6 and digits in text):
+            sc += 4                             # die ganze Nummer steht im Text
+        elif len(digits) >= 4 and digits[-4:] in zahlen:
+            sc += 2                             # nur die letzten vier Ziffern – ein Vorschlag, aber nicht sicher
     names = []
     if d["contact_id"]:
         c = db.one("SELECT firma, name FROM contacts WHERE id=?", (d["contact_id"],))
@@ -47,7 +50,7 @@ def candidates(db, d):
     """Unverknüpfte Bank-Eingänge, sortiert nach Passgenauigkeit."""
     total = db.document_total(d["id"])
     rows = db.q("SELECT * FROM bookings WHERE art=? AND invoice_id IS NULL AND bank_ref IS NOT NULL "
-                "AND bank_ref NOT LIKE 'wiederkehrend:%' AND bank_ref NOT LIKE 'verkauf:%'",
+                "AND bank_ref NOT LIKE 'wiederkehrend:%' AND bank_ref NOT LIKE 'verkauf:%' AND bank_ref NOT LIKE 'gebuehr:%'",
                 ("A" if total < 0 else "E",))
     out = [(score(db, d, b, total), b) for b in rows]
     return sorted([x for x in out if x[0] > 0], key=lambda x: (-x[0], x[1]["datum"]))
@@ -68,6 +71,47 @@ def link_payment(db, d, b):
     if d["pdf_pfad"] and not db.one("SELECT 1 FROM attachments WHERE booking_id=? AND pfad=?", (b["id"], d["pdf_pfad"])):
         db.link_attachment(b["id"], d["pdf_pfad"], d["pdf_pfad"].split("/")[-1])
     db.run("UPDATE documents SET status='Bezahlt', bezahlt_am=? WHERE id=?", (b["datum"], d["id"]))
+
+
+def link_gebuehr(db, d, b):
+    """Zahlungsdienst (PayPal, SumUp …) hat seine Gebühr abgezogen: volle Einnahme buchen, Gebühr als Ausgabe."""
+    voll = abs(db.document_total(d["id"]))
+    gebuehr = round(voll - b["betrag"], 2)
+    k = db.one("SELECT id FROM categories WHERE art='A' AND name LIKE 'Übrige%' ORDER BY sort, id LIMIT 1")
+    db.run("UPDATE bookings SET betrag=? WHERE id=?", (voll, b["id"]))
+    link_payment(db, d, db.one("SELECT * FROM bookings WHERE id=?", (b["id"],)))
+    db.save_booking(dict(art="A", datum=b["datum"], betrag=gebuehr, beschreibung=f"Gebühr Zahlungsdienst zu {d['nummer']}",
+                         kategorie_id=k["id"] if k else db.unassigned_category("A"), contact_id=None,
+                         zahlungsart=b["zahlungsart_name"] or b["zahlungsart"], privatanteil=0,
+                         notiz=f"{voll:.2f} € verrechnet, {b['betrag']:.2f} € angekommen".replace(".", ","), invoice_id=None,
+                         bank_ref=f"gebuehr:{b['id']}", privat=0))
+
+
+_DIENST = re.compile(r"paypal|sumup|stripe|klarna|zettle|mollie|wise|square", re.I)
+
+
+def gebuehr_proposals(db, docs, linked, used):
+    """Eingang etwas kleiner als die Rechnung und von einem Zahlungsdienst: Gebühr vorschlagen (nie als „sicher“)."""
+    out = []
+    banks = db.q("SELECT * FROM bookings WHERE art='E' AND bank_ref IS NOT NULL AND invoice_id IS NULL AND betrag>0")
+    for d in docs:
+        if d["id"] in linked or ("d", d["id"]) in used or d["status"] != "Offen":
+            continue
+        voll = db.document_total(d["id"])
+        for b in banks:
+            text = f"{b['beschreibung'] or ''} {b['notiz'] or ''}"
+            if ("b", b["id"]) in used or not _DIENST.search(text) or b["datum"] < (d["datum"] or ""):
+                continue
+            diff = round(voll - b["betrag"], 2)
+            if not 0.005 < diff <= max(voll * 0.05 + 0.5, 0.6):
+                continue
+            used |= {("d", d["id"]), ("b", b["id"])}
+            out.append(dict(art="Zahlung zuordnen", text=f"{d['nummer']} ↔ {iso_to_de(b['datum'])}: {b['beschreibung']}",
+                            detail=f"{voll:.2f} € verrechnet, {b['betrag']:.2f} € angekommen – {diff:.2f} € als Gebühr buchen"
+                            .replace(".", ","), sicher=False, booking_id=b["id"], nummern=d["nummer"],
+                            apply=lambda d=d, b=b: link_gebuehr(db, d, b)))
+            break
+    return out
 
 
 def link_multi(db, b, docs):
@@ -260,6 +304,7 @@ def _proposals(db):
                         sicher=sc >= 5, booking_id=b["id"], nummern=d["nummer"],
                         apply=lambda d=d, b=b: link_payment(db, d, b)))
     out += multi_proposals(db, docs, linked, used)
+    out += gebuehr_proposals(db, docs, linked, used)
     out += double_proposals(db)
     for b in db.q("SELECT * FROM bookings WHERE bank_ref IS NOT NULL AND ABS(betrag) < 0.005"):
         out.append(dict(art="0-€-Infozeile löschen", text=f"{iso_to_de(b['datum'])}: {(b['beschreibung'] or '')[:90]}",

@@ -45,7 +45,7 @@ jobs:
           pyinstaller --noconfirm --windowed --name Quittly --icon app\assets\icon.ico
           --add-data "app\assets\fonts;app\assets\fonts" --add-data "app\assets\icon.png;app\assets" --add-data "app\assets\adler.png;app\assets"
           --add-data "app\assets\icon.ico;app\assets" --add-data "app\assets\leaflet;app\assets\leaflet" --add-data "LICENSE;."
-          --collect-all pi_heif --hidden-import _pi_heif main.py
+          --collect-data pdfminer --collect-all pi_heif --hidden-import _pi_heif main.py
       - name: Selbsttest (iPhone-Fotos im fertigen Programm)
         shell: pwsh
         continue-on-error: true

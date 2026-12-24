@@ -141,13 +141,95 @@ def per_activity(db, jid, only_open=True):
 
 def invoice_items(db, jid, satz):
     """Rechnungspositionen aus noch nicht verrechneten Zeiten (pro Tätigkeit)."""
+    from .kalkulation import grund_positionen, taetigkeit_info
     items = []
     for t, sek in per_activity(db, jid).items():
         h = round(sek / 3600, 2)
-        if h > 0:
+        x = taetigkeit_info(db, t)
+        if h > 0 and x.get("grund") and satz is None:
+            items += grund_positionen(t, "Arbeitszeit lt. Zeiterfassung", h, "Std", x.get("satz"), x["grund"], x.get("inkl"))
+        elif h > 0:
             items.append(dict(beschreibung=t, details="Arbeitszeit lt. Zeiterfassung", menge=h, einheit="Std",
                               preis=satz if satz is not None else rate_for(db, t) or 60.0))
     return items
+
+
+LANG = 10 * 3600
+
+
+def stopp_nachfrage(db, parent):
+    """Vor dem Stoppen eines sehr langen Timers: Wann war wirklich Schluss? False = weiterlaufen lassen."""
+    st = running(db)
+    if not st or elapsed(db) <= LANG:
+        return True
+    j = db.job(st["job_id"])
+    dlg = StoppDialog(datetime.fromisoformat(st["start"]), j["titel"] if j else "", parent)
+    if not dlg.exec():
+        return False
+    ende = dlg.ende()
+    s = datetime.fromisoformat(st["start"])
+    sek = int((ende - s).total_seconds())
+    if sek >= 5:
+        db.run("INSERT INTO time_entries(job_id, start, ende, sekunden, taetigkeit) VALUES(?,?,?,?,?)",
+               (st["job_id"], s.isoformat(), ende.isoformat(), sek, st.get("taetigkeit") or ""))
+    _set_state(db, {})
+    return True
+
+
+def schliessen_nachfrage(db, parent):
+    """Quittly wird beendet, der Timer läuft: weiterlaufen lassen oder stoppen? False = nicht beenden."""
+    st = running(db)
+    if not st:
+        return True
+    j = db.job(st["job_id"])
+    box = QMessageBox(QMessageBox.Question, "Timer läuft noch", f"Der Timer für „{j['titel'] if j else 'einen Auftrag'}“ läuft seit "
+                      f"{fmt(elapsed(db), short=True)}.", parent=parent)
+    box.setInformativeText("Weiterlaufen lassen heißt: Die Zeit zählt auch, wenn Quittly zu und der PC aus ist.")
+    b_st = box.addButton("Stoppen", QMessageBox.AcceptRole)
+    b_w = box.addButton("Weiterlaufen lassen", QMessageBox.ActionRole)
+    box.addButton("Abbrechen", QMessageBox.RejectRole)
+    box.setDefaultButton(b_st)
+    box.exec()
+    if box.clickedButton() is b_w:
+        return True
+    if box.clickedButton() is not b_st or not stopp_nachfrage(db, parent):
+        return False
+    stop(db)
+    return True
+
+
+class StoppDialog(QDialog):
+    def __init__(self, start_, titel, parent=None):
+        super().__init__(parent)
+        from PySide6.QtCore import QDateTime
+        self.start = start_
+        self.setWindowTitle("Wann hast du aufgehört?")
+        self.resize(440, 200)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 18, 22, 14)
+        l = QLabel(f"Der Timer für „{titel or 'den Auftrag'}“ läuft schon seit {fmt((_now() - start_).total_seconds(), True)} "
+                   f"(Beginn {start_:%d.%m.%Y %H:%M}). Hast du ihn vergessen? Dann trag ein, wann du wirklich fertig warst.")
+        l.setWordWrap(True)
+        lay.addWidget(l)
+        self.e = QDateTimeEdit(QDateTime(_now()))
+        self.e.setCalendarPopup(True)
+        self.e.setDisplayFormat("dd.MM.yyyy HH:mm")
+        self.e.setMinimumDateTime(QDateTime(start_))
+        self.e.setMaximumDateTime(QDateTime(_now()))
+        lay.addWidget(self.e)
+        self.d = QLabel()
+        lay.addWidget(self.d)
+        self.e.dateTimeChanged.connect(self._zeigen)
+        self._zeigen()
+        lay.addStretch()
+        from .dialogs import dialog_footer
+        lay.addWidget(dialog_footer([], "Stoppen und speichern", self.accept, "Weiterlaufen lassen", self.reject))
+
+    def ende(self):
+        return self.e.dateTime().toPython().replace(microsecond=0)
+
+    def _zeigen(self, *_):
+        self.d.setText(f"Das sind <b>{hours_txt(max((self.ende() - self.start).total_seconds(), 0))}</b>.")
 
 
 # ---------------------------------------------------------------- Statusleiste
@@ -211,12 +293,16 @@ class StatusTimer(QWidget):
     def toggle(self):
         db = self.main.db
         if running(db):
+            if not stopp_nachfrage(db, self.main):
+                return
             pause(db)
         else:
             resume(db)
         self.update_view()
 
     def stop(self):
+        if not stopp_nachfrage(self.main.db, self.main):
+            return
         stop(self.main.db)
         self.update_view()
 
@@ -244,15 +330,15 @@ def rate_for(db, taetigkeit):
 
 def value(db, jid, only_open=False):
     """Wert der erfassten Arbeit in € (Stunden × Satz der Tätigkeit)."""
-    tot = 0.0
+    from .kalkulation import lbetrag, taetigkeit_info
+    std = {}
     for e in entries(db, jid):
-        if only_open and e["verrechnet"]:
-            continue
-        tot += e["sekunden"] / 3600 * rate_for(db, e["taetigkeit"])
+        if not (only_open and e["verrechnet"]):
+            std[e["taetigkeit"] or ""] = std.get(e["taetigkeit"] or "", 0.0) + e["sekunden"] / 3600
     st = running(db)
     if st and st["job_id"] == jid:
-        tot += elapsed(db) / 3600 * rate_for(db, st.get("taetigkeit"))
-    return round(tot, 2)
+        std[st.get("taetigkeit") or ""] = std.get(st.get("taetigkeit") or "", 0.0) + elapsed(db) / 3600
+    return round(sum(lbetrag(dict(taetigkeit_info(db, t), stunden=h, satz=rate_for(db, t))) for t, h in std.items()), 2)
 
 
 class EntryDialog(QDialog):
@@ -359,6 +445,19 @@ class JobTimerTab(QWidget):
         self.b_inv.clicked.connect(self.to_invoice)
         bar.addWidget(self.b_inv)
         lay.addLayout(bar)
+        from .hilfe import mit_i
+        kr = QHBoxLayout()
+        kr.addWidget(mit_i("Kalkulation", "nachkalkulation"))
+        self.kalk = QComboBox()
+        self.kalk.setMinimumWidth(280)
+        self.kalk.activated.connect(self._kalk_wahl)
+        kr.addWidget(self.kalk)
+        self.b_nach = QPushButton("Nachkalkulation …")
+        self.b_nach.setToolTip("Geplant und tatsächlich vergleichen")
+        self.b_nach.clicked.connect(lambda *_: self.nachkalkulation())
+        kr.addWidget(self.b_nach)
+        kr.addStretch()
+        lay.addLayout(kr)
         self.tick = QTimer(self)
         self.tick.setInterval(1000)
         self.tick.timeout.connect(self.update_clock)
@@ -384,6 +483,8 @@ class JobTimerTab(QWidget):
                                     f"Für „{other['titel'] if other else 'einen anderen Auftrag'}“ läuft gerade die "
                                     "Zeit. Diese stoppen und hier starten?") != QMessageBox.Yes:
                 return
+            if not stopp_nachfrage(self.db, self):
+                return
             stop(self.db)
         if paused(self.db) and paused(self.db)["job_id"] == self.jid:
             resume(self.db)
@@ -393,10 +494,14 @@ class JobTimerTab(QWidget):
         self.refresh()
 
     def on_pause(self):
+        if not stopp_nachfrage(self.db, self):
+            return
         pause(self.db)
         self.refresh()
 
     def on_stop(self):
+        if not stopp_nachfrage(self.db, self):
+            return
         stop(self.db)
         self.refresh()
 
@@ -427,8 +532,39 @@ class JobTimerTab(QWidget):
         txt += "  —  Der Timer läuft auch weiter, wenn du das Fenster schließt (unten rechts im Hauptfenster)."
         self.info.setText(txt)
 
+    def _kalk_fuellen(self):
+        from . import kalkulation as K
+        cid = K.zuordnung(self.db, self.jid)[0] if self.jid else None
+        self.kalk.clear()
+        self.kalk.addItem("— keine —", None)
+        for k in K.templates(self.db):
+            self.kalk.addItem(k["name"] or "(ohne Name)", k["id"])
+        self.kalk.setCurrentIndex(max(self.kalk.findData(cid), 0))
+        self.b_nach.setEnabled(bool(cid))
+
+    def _kalk_wahl(self, *_):
+        from . import kalkulation as K
+        neu = self.kalk.currentData()
+        if not self.dlg.ensure_saved():
+            self._kalk_fuellen()
+            return
+        alt = K.zuordnung(self.db, self.jid)[0]
+        if neu != alt and (not alt or QMessageBox.question(
+                self, "Kalkulation ändern?", "Der gemerkte Plan für diesen Auftrag wird dabei ersetzt. Fortfahren?"
+                ) == QMessageBox.Yes):
+            K.zuordnen(self.db, self.jid, neu)
+        self._kalk_fuellen()
+
+    def nachkalkulation(self):
+        from .kalkulation import NachkalkDialog
+        if self.jid:
+            NachkalkDialog(self.dlg.main, self.jid, self).exec()
+            self.refresh()
+            self.dlg.refresh_links()
+
     def refresh(self):
         self.table.setRowCount(0)
+        self._kalk_fuellen()
         if not self.jid:
             self.update_clock()
             return

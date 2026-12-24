@@ -5,7 +5,7 @@ from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QRectF, Qt
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetricsF, QImage, QPageLayout,
                            QPageSize, QPainter, QPdfWriter, QPen)
 
-from .core import eur, iso_to_de
+from .core import eur, iso_to_de, summe, zeile
 
 ASSETS = Path(__file__).parent / "assets"
 BLACK = QColor("#000000")
@@ -78,6 +78,16 @@ def payment_text(tpl, datum, faellig):
     out = [t.replace("{tage}", str(max(tage if tage is not None else int(tpl.get("tage") or 0), 0)))
            .replace("{faellig}", datum_de) for t in (bed, hin)]
     return "\n\n".join(t for t in out if t.strip())
+
+
+def _gesamt(doc, items):
+    """Rechnungssumme. Vor 0.18 fertiggestellte Rechnungen behalten ihre damalige Summe (summe_fix)."""
+    try:
+        if doc["summe_fix"] is not None:
+            return doc["summe_fix"]
+    except (KeyError, IndexError, TypeError):
+        pass
+    return summe(items)
 
 
 class _Layout:
@@ -197,6 +207,9 @@ class _Layout:
         return self.tpl.get("titel") or ("Rechnung" if self.is_re else "Angebot")
 
     # ---------------------------------------------------------- Seiten
+    def gesamt(self):
+        return _gesamt(self.doc, self.items)
+
     def new_page(self):
         self.footer()
         if self.p:
@@ -346,7 +359,7 @@ class _Layout:
             if (it["einheit"] or "").lower() == "pauschal":
                 return "pauschal"
             return menge_fmt(it["menge"]) + (f" {it['einheit']}" if it["einheit"] else "")
-        w_ges = max([self.width("Gesamtpreis", 10)] + [self.width(geld(it["menge"] * it["preis"]), 10) for it in self.items])
+        w_ges = max([self.width("Gesamtpreis", 10)] + [self.width(geld(zeile(it["menge"], it["preis"])), 10) for it in self.items])
         w_ein = max([self.width("Einzelpreis", 10)] + [self.width(geld(it["preis"]), 10) for it in self.items])
         ein_r = 195.0 - max(w_ges, 18.6) - 6.4
         men_r = ein_r - max(w_ein, 16.3) - 8.2
@@ -367,19 +380,19 @@ class _Layout:
             if (it["einheit"] or "").lower() == "pauschal":
                 self.text(self.cols[0] + 0.1, y, "pauschal", 10, align="right")
                 self.text(self.cols[1] + 0.1, y, geld(it["preis"]), 10, align="right")
-                self.text(195.1, y, geld(it["menge"] * it["preis"]), 10, align="right")
+                self.text(195.1, y, geld(zeile(it["menge"], it["preis"])), 10, align="right")
             else:
                 einheit = f" {it['einheit']}" if it["einheit"] else ""
                 self.text(self.cols[0] + 0.1, y, menge_fmt(it["menge"]) + einheit, 10, align="right")
                 self.text(self.cols[1] + 0.1, y, geld(it["preis"]), 10, align="right")
-                self.text(195.1, y, geld(it["menge"] * it["preis"]), 10, align="right")
+                self.text(195.1, y, geld(zeile(it["menge"], it["preis"])), 10, align="right")
             yy = y
             for l in title_lines + det_lines:
                 self.text(28.0, yy, l, 10)
                 yy += 4.6
             y = yy + 4.0
         y = y - 4.0 - 4.6 + 8.8   # Abstand letzte Zeile → Linie wie im Original
-        total = sum(it["menge"] * it["preis"] for it in self.items)
+        total = self.gesamt()
 
         # Summenblock
         if self.stil != "klassisch":
@@ -711,21 +724,35 @@ def add_watermark(pdf_path, text="ENTWURF"):
     wm.unlink(missing_ok=True)
 
 
-def render_pdf(db, doc, items, out_path, watermark=False):
-    """doc/items dürfen Datenbank-Zeilen oder einfache dicts sein."""
+def _layout_art(db, doc, mahnung=False):
+    """Normale Gestaltung oder freie Vorlage?"""
+    keys = doc.keys() if hasattr(doc, "keys") else []
+    tpl = doc["_tpl"] if "_tpl" in keys else db.template(doc["vorlage_id"] if "vorlage_id" in keys else None, doc["typ"])
+    if (tpl.get("stil") or "") == "frei":
+        from . import freilayout as F
+        if F.lesen(tpl):
+            return F.FreiMahnung if mahnung else F.Frei
+    return _ReminderLayout if mahnung else _Layout
+
+
+def render_pdf(db, doc, items, out_path, watermark=False, boxen=None):
+    """doc/items dürfen Datenbank-Zeilen oder einfache dicts sein. boxen (dict) bekommt bei freien Vorlagen den Platz der Elemente."""
     buf = QBuffer()
     buf.open(QIODevice.WriteOnly)
-    pages = _Layout(db, doc, items, _writer(buf)).render()      # Durchlauf 1: Seiten zählen
+    art = _layout_art(db, doc)
+    pages = art(db, doc, items, _writer(buf)).render()      # Durchlauf 1: Seiten zählen
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     w = _writer(str(out_path))
     w.setTitle(("Rechnung Nr. " if doc["typ"] == "Rechnung" else "Angebot Nr. ") + (doc["nummer"] or "Entwurf"))
     w.setAuthor(db.own_contact()["name"])
     p = QPainter(w)
-    lay = _Layout(db, doc, items, w, p)
+    lay = art(db, doc, items, w, p)
     lay.pages = pages
     lay.render()
     p.end()
+    if boxen is not None:
+        boxen.update(getattr(lay, "boxen", {}))
     # Vertrag / AGB ans Angebot hängen (Einstellungen → Buchhaltung & Texte)
     agb = (db.setting("agb_text") or "").strip()
     if doc["typ"] == "Angebot" and agb and db.setting("agb_angebot", "1") == "1":
@@ -769,13 +796,21 @@ class _ReminderLayout(_Layout):
         y = 123.1
         self.text(20.0, y, self.tpl.get("anrede") or "Sehr geehrte Damen und Herren,", 10)
         y += 8.8
-        text = db.setting(f"mahnung_text_{stufe}").replace("{nummer}", d["nummer"]).replace(
-            "{datum}", iso_to_de(d["datum"])).replace("{frist}", iso_to_de(rem["frist"]))
-        for l in self.wrap(text.replace("\\n", "\n"), 10, 175):
+        return self.inhalt(y, self._absatz, 20.0, 195.0)
+
+    def _absatz(self, text, y):
+        for l in self.wrap(text, 10, 175):
             self.text(20.0, y, l, 10)
             y += 5.3
-        y += 8
-        total = sum(it["menge"] * it["preis"] for it in self.items)
+        return y
+
+    def inhalt(self, y, absatz, x0, x1):
+        """Text, Beträge und Schluss der Mahnung – auch für freie Vorlagen (freilayout.py)."""
+        d, rem, db = self.doc, self.rem, self.db
+        text = db.setting(f"mahnung_text_{rem['stufe']}").replace("{nummer}", d["nummer"]).replace(
+            "{datum}", iso_to_de(d["datum"])).replace("{frist}", iso_to_de(rem["frist"]))
+        y = absatz(text.replace("\\n", "\n"), y) + 8
+        total = self.gesamt()
         try:
             paid = db.doc_paid(self.doc["id"]) if hasattr(db, "doc_paid") else 0.0
         except Exception:  # noqa: BLE001
@@ -784,21 +819,19 @@ class _ReminderLayout(_Layout):
         if rem["gebuehr"]:
             rows.append(("Mahnspesen", rem["gebuehr"]))
         for label, v in rows:
-            self.text(28.0, y, label, 10)
-            self.text(195.1, y, geld(v), 10, align="right")
+            self.text(x0 + 8, y, label, 10)
+            self.text(x1 + 0.1, y, geld(v), 10, align="right")
             y += 5.6
-        self.hline(28, 195, y + 0.5)
+        self.hline(x0 + 8, x1, y + 0.5)
         y += 2.5
-        self.text(28.0, y, "Offener Betrag", 10, bold=True)
-        self.text(195.1, y, geld(total - paid + (rem["gebuehr"] or 0)), 10, bold=True, align="right")
+        self.text(x0 + 8, y, "Offener Betrag", 10, bold=True)
+        self.text(x1 + 0.1, y, geld(total - paid + (rem["gebuehr"] or 0)), 10, bold=True, align="right")
         y += 14
         for para in (db.setting("mahnung_schluss"),
                      (self.tpl.get("gruss") or "Mit freundlichen Grüßen") + "\n" + self.own["name"]):
-            for l in self.wrap(para, 10, 175):
-                self.text(20.0, y, l, 10)
-                y += 5.3
-            y += 3.5
-        self.footer()
+            y = absatz(para, y) + 3.5
+        if type(self) is _ReminderLayout:
+            self.footer()
         return self.page
 
 
@@ -808,9 +841,14 @@ def render_reminder_pdf(db, rem_id, out_path):
     items = db.document_items(doc["id"])
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    art = _layout_art(db, doc, mahnung=True)
+    buf = QBuffer()
+    buf.open(QIODevice.WriteOnly)
+    pages = art(db, doc, items, _writer(buf), None, rem).render()
     w = _writer(str(out_path))
     p = QPainter(w)
-    lay = _ReminderLayout(db, doc, items, w, p, rem)
+    lay = art(db, doc, items, w, p, rem)
+    lay.pages = pages
     lay.render()
     p.end()
     return out_path
@@ -985,7 +1023,7 @@ def epc_qr_payload(db, doc, items):
     """EPC-QR („Zahlen mit Code“/GiroCode) nach EPC069-12, Version 002."""
     o = db.own_contact()
     iban = (o["iban"] or "").replace(" ", "").upper()
-    total = round(sum(i["menge"] * i["preis"] for i in items), 2)
+    total = _gesamt(doc, items)
     if not iban or total <= 0 or total > 999999999.99:
         return None
     name = (db.firm_name(o) or o["name"] or "")[:70]

@@ -20,6 +20,8 @@ from datetime import date
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from .core import summe
+
 BANK_KONTEN = range(2800, 2900)        # Kasse/Bank/Verrechnung in sevdesk
 VERRECHNUNG = {2890}                   # „Geldtransit“ – Zahlungen ohne zugeordneten Beleg
 
@@ -334,7 +336,7 @@ class SevdeskExport:
                     r["nummer"] = r["nummer"] or inv["nummer"]
                     if not r["datum"]:
                         r["datum"] = inv["datum"]
-                    total = sum(i["menge"] * i["preis"] for i in r["items"])
+                    total = summe(r["items"])
                     if abs(abs(total) - abs(inv["betrag"])) > 0.01:
                         r["items"] = [dict(beschreibung=f"Rechnung {inv['nummer']} (aus sevdesk)", details="",
                                            menge=1.0, einheit="Pauschal", preis=inv["betrag"])]

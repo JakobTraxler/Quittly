@@ -67,7 +67,7 @@ class _Day(QFrame):
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(5, 4, 5, 4)
         self.lay.setSpacing(3)
-        self.setMinimumHeight(84)
+        self.setMinimumHeight(66)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
 
     def fill(self, tag, items, monat):

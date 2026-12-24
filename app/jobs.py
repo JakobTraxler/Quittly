@@ -6,9 +6,9 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from PySide6.QtCore import QDate, QSettings, QUrl, Qt
+from PySide6.QtCore import QDate, QSettings, QTimer, QUrl, Qt
 from PySide6.QtGui import QColor, QDesktopServices
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDoubleSpinBox, QFileDialog,
+from PySide6.QtWidgets import (QScrollArea, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton,
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QD
 
 from .tablekit import SORT as _SORT, SortItem  # Zahlen/Datum richtig sortieren
 from . import dialogs as D
-from .core import JOB_ARTEN, JOB_PHASEN, eur, iso_to_de
+from .core import JOB_ARTEN, JOB_PHASEN, eur, iso_to_de, summe
 from .icons import check, icon, push, rich, search_icon
 from . import theme as T
 from .tabs import (GREEN, RED, Filling, add_row, button, cell, header, hint, make_table, selected_id,
@@ -318,8 +318,13 @@ class JobsTab(QWidget):
         create_doc_for_job(self.main.db, jid, typ, self)
         self.main.changed()
 
-    def set_status(self, jid, st):
-        self.main.db.run("UPDATE jobs SET status=? WHERE id=?", (st, jid))
+    def set_status(self, jid, st, hinweis=True):
+        from .kalkulation import abschluss_hinweis, wurde_fertig
+        db = self.main.db
+        j = db.job(jid)
+        db.run("UPDATE jobs SET status=? WHERE id=?", (st, jid))
+        if hinweis and j and wurde_fertig(db, j["status"], st):     # erst, wenn Liste und Menü fertig sind
+            QTimer.singleShot(0, self, lambda: abschluss_hinweis(self.main, jid))
 
     def new(self):
         dlg = JobDialog(self.main, None, self)
@@ -370,7 +375,7 @@ class JobsTab(QWidget):
             m.addSeparator()
         sm = m.addMenu("Status setzen")
         for st in db.job_statuses():
-            sm.addAction(st["name"], lambda n=st["name"]: ([self.set_status(i, n) for i in ids], self.main.changed()))
+            sm.addAction(st["name"], lambda n=st["name"]: ([self.set_status(i, n, len(ids) == 1) for i in ids], self.main.changed()))
         sm.addSeparator()
         sm.addAction("Status anpassen …", self.edit_statuses)
         m.addSeparator()
@@ -517,7 +522,7 @@ def _offer_items(db, jid):
         return None, []
     o = offers[0]
     return o, [dict(beschreibung=i["beschreibung"], details=i["details"], menge=i["menge"], einheit=i["einheit"],
-                    preis=i["preis"]) for i in db.document_items(o["id"])]
+                    preis=i["preis"], rabatt=i["rabatt"]) for i in db.document_items(o["id"])]
 
 
 def _verl_item(db, jid):
@@ -556,7 +561,7 @@ def add_verlaengerung(db, jid, parent):
     if drafts:
         d = drafts[0]
         items = [dict(beschreibung=i["beschreibung"], details=i["details"], menge=i["menge"], einheit=i["einheit"],
-                      preis=i["preis"]) for i in db.document_items(d["id"]) if i["beschreibung"] != "Verlängerung"]
+                      preis=i["preis"], rabatt=i["rabatt"]) for i in db.document_items(d["id"]) if i["beschreibung"] != "Verlängerung"]
         db.save_document(dict(d), items + [it], d["id"])
         QMessageBox.information(parent, "Verlängerung", f"Die Verlängerung ({eur(it['menge'] * it['preis'])}) steht "
                                 "jetzt auf dem Rechnungsentwurf.")
@@ -570,7 +575,7 @@ def add_verlaengerung(db, jid, parent):
 def create_anzahlung(db, jid, parent):
     j = db.job(jid)
     offer, items = _offer_items(db, jid)
-    base = sum(i["menge"] * i["preis"] for i in items)
+    base = summe(items)
     if base > 0:
         pct, ok = QInputDialog.getDouble(parent, "Anzahlungsrechnung",
                                          f"Wie viel Prozent vom Angebot {offer['nummer'] or ''} ({eur(base)})?",
@@ -619,7 +624,7 @@ def offer_to_invoice(db, offer_id, parent):
     tpl = db.template(None, "Rechnung")
     jid = d["job_id"] if "job_id" in d.keys() else None
     items = [dict(beschreibung=i["beschreibung"], details=i["details"], menge=i["menge"], einheit=i["einheit"],
-                  preis=i["preis"]) for i in db.document_items(offer_id)]
+                  preis=i["preis"], rabatt=i["rabatt"]) for i in db.document_items(offer_id)]
     art = ""
     if jid:
         extra, _sk = _dedupe(db, jid, db.job_prefill_items(jid))
@@ -672,7 +677,7 @@ def invoice_menu(owner, db, get_jid, after=None):
 class LinkPicker(QDialog):
     """Liste noch nicht verknüpfter Einträge mit Häkchen."""
 
-    def __init__(self, title, cols, rows, parent=None):
+    def __init__(self, title, cols, rows, parent=None, ok_text="Verknüpfen"):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(820, 520)
@@ -693,10 +698,15 @@ class LinkPicker(QDialog):
                                     else cell(v[0], v[1], sort=v[2] if len(v) > 2 else None) for v in vals])
         self.table.itemDoubleClicked.connect(self.toggle)
         lay.addWidget(self.table, 1)
-        lay.addWidget(hint("Häkchen setzen (oder Doppelklick) und „Verknüpfen“ drücken."))
+        lay.addWidget(hint(f"Häkchen setzen (oder Doppelklick) und „{ok_text}“ drücken."))
         bb = QHBoxLayout()
+        self.b_alle = QPushButton("Alles auswählen")
+        self.b_alle.setToolTip("Hakt alle angezeigten Einträge an – bei einem Filter nur die gefundenen")
+        self.b_alle.clicked.connect(lambda *_: self.alle())
+        bb.addWidget(self.b_alle)
+        self.table.itemChanged.connect(lambda *_: self._alle_text())
         bb.addStretch()
-        ok = QPushButton("Verknüpfen")
+        ok = QPushButton(ok_text)
         ok.setObjectName("primary")
         ok.clicked.connect(self.accept)
         bb.addWidget(ok)
@@ -704,6 +714,23 @@ class LinkPicker(QDialog):
         c.clicked.connect(self.reject)
         bb.addWidget(c)
         lay.addLayout(bb)
+
+    def _sichtbar(self):
+        return [self.table.item(r, 0) for r in range(self.table.rowCount()) if not self.table.isRowHidden(r)]
+
+    def alle(self):
+        its = self._sichtbar()
+        an = any(i.checkState() != Qt.Checked for i in its)
+        self.table.blockSignals(True)
+        for i in its:
+            i.setCheckState(Qt.Checked if an else Qt.Unchecked)
+        self.table.blockSignals(False)
+        self.table.viewport().update()
+        self._alle_text()
+
+    def _alle_text(self):
+        its = self._sichtbar()
+        self.b_alle.setText("Alle abwählen" if its and all(i.checkState() == Qt.Checked for i in its) else "Alles auswählen")
 
     def toggle(self, it):
         c = self.table.item(it.row(), 0)
@@ -715,6 +742,7 @@ class LinkPicker(QDialog):
             line = " ".join(self.table.item(r, c).text() for c in range(1, self.table.columnCount())
                             if self.table.item(r, c)).lower()
             self.table.setRowHidden(r, bool(txt) and txt not in line)
+        self._alle_text()
 
     def chosen(self):
         return [self.table.item(r, 0).data(Qt.UserRole) for r in range(self.table.rowCount())
@@ -731,7 +759,7 @@ class JobDialog(QDialog):
         j = dict(j) if j else dict(preset or {})
         self.setWindowTitle(f"Auftrag – {j.get('titel') or 'neu'}")
         self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
-        self.resize(1120, 780)
+        self.resize(1200, 900)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 16, 22, 14)
         kunde = db.contact_label(db.one("SELECT * FROM contacts WHERE id=?", (j.get("contact_id"),))) \
@@ -881,6 +909,7 @@ class JobDialog(QDialog):
             names.append(j["status"])
         self.status.addItems(names)
         self.status.setCurrentText(j.get("status") or names[0])
+        self._status_alt = j.get("status") if jid else None
         right.addRow("Status", self.status)
         lr = QHBoxLayout()
         self.has_lief = QCheckBox("festgelegt")
@@ -951,7 +980,13 @@ class JobDialog(QDialog):
         g.setRowStretch(2, 1)
         g.setColumnStretch(0, 1)
         g.setColumnStretch(1, 1)
-        self.tabs.addTab(pg, "Allgemein")
+        g.setContentsMargins(4, 14, 10, 4)
+        self.notiz.setMinimumHeight(130)
+        rolle = QScrollArea()                    # auf kleinen Bildschirmen scrollen statt quetschen
+        rolle.setWidgetResizable(True)
+        rolle.setFrameShape(QFrame.NoFrame)
+        rolle.setWidget(pg)
+        self.tabs.addTab(rolle, "Allgemein")
         self.build_ablauf_tab()
         self.build_location_tab()
 
@@ -1094,7 +1129,15 @@ class JobDialog(QDialog):
 
     def save_close(self):
         if self.save():
+            self._fertig_hinweis()
             self.accept()
+
+    def _fertig_hinweis(self):
+        from .kalkulation import abschluss_hinweis, wurde_fertig
+        alt, neu = self._status_alt, self.status.currentText()
+        self._status_alt = neu
+        if wurde_fertig(self.db, alt, neu):
+            abschluss_hinweis(self.main, self.jid, self)
 
     def export_mappe(self):
         """Auftragsmappe: alle Infos zum Auftrag als ein PDF (Auswahl per Häkchen, wird gemerkt)."""
@@ -1321,6 +1364,7 @@ class JobDialog(QDialog):
         else:
             self.db.run("UPDATE jobs SET status=? WHERE id=?", (new, rid))
             self.status.setCurrentText(new)
+            self._fertig_hinweis()
         self.refresh_links()
 
     def dismiss_suggestion(self, text):
@@ -2023,7 +2067,7 @@ class JobDialog(QDialog):
         if not rows:
             QMessageBox.information(self, "Equipment", "Kein (weiteres) Equipment vorhanden.")
             return
-        dlg = LinkPicker("Equipment zur Packliste", ["Gerät", "Gruppe"], rows, self)
+        dlg = LinkPicker("Equipment zur Packliste", ["Gerät", "Gruppe"], rows, self, "Übernehmen")
         if dlg.exec():
             names = dict((rid, v[0]) for rid, v in rows)
             for rid in dlg.chosen():

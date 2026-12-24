@@ -105,6 +105,33 @@ EINTRAEGE = [
          beispiel="", quittly="Quittly erstellt PDF-Rechnungen, keine strukturierten E-Rechnungen.",
          gesetz="§ 11 Abs. 2 UStG 1994",
          links=[("WKO: Neuerungen 2027", "https://www.wko.at/epu/neuerungen")]),
+    dict(id="reversecharge", bereich="Umsatzsteuer & Rechnung", titel="Reverse Charge: Abos und Dienste aus dem Ausland", bis=2026,
+         suche="Adobe Google Canva Meta Werbung Software Irland Umkehr der Steuerschuld Steuerschuldnerschaft Leistungsempfänger UVA ausländische Rechnung",
+         text="<p>Kaufst du als Unternehmer eine Dienstleistung bei einer Firma im EU-Ausland (Software-Abo, Online-Werbung), steht auf der "
+              "Rechnung oft <b>keine Umsatzsteuer</b>, dafür ein Hinweis wie „Reverse Charge“. Dann schuldest <b>du</b> die österreichische "
+              "Umsatzsteuer, <b>auch als Kleinunternehmer</b>. Du rechnest sie selbst dazu (meist 20 %), meldest sie mit einer "
+              "Umsatzsteuervoranmeldung und zahlst sie ans Finanzamt. Als Vorsteuer zurückholen kannst du sie nicht.</p><p>Steht auf der Rechnung "
+              "normale Umsatzsteuer, hat dich der Anbieter wie eine Privatperson behandelt. Trägst du bei ihm deine UID ein, wechselt er auf "
+              "Reverse Charge.</p>",
+         beispiel="Werbung um 100 € netto aus Irland mit Hinweis „Reverse Charge“ → 20 € Umsatzsteuer meldest und zahlst du selbst. Kosten: 120 €.",
+         quittly="Quittly berechnet und meldet diese Steuer nicht. Beim Import weist es dich auf solche Belege hin. Was du ans Finanzamt zahlst, trägst "
+                 "du als eigene Ausgabe ein. Frag bei der ersten solchen Rechnung kurz beim Finanzamt oder einer Steuerberatung nach.",
+         gesetz="§ 3a Abs. 6, § 19 Abs. 1 UStG 1994",
+         links=[("WKO: Kleinunternehmer und UID", _WKO + "gruenderinnen-uid-nummern")]),
+    dict(id="kundeeu", bereich="Umsatzsteuer & Rechnung", titel="Firmenkunde in Deutschland oder der EU", bis=2026,
+         suche="Rechnung Ausland deutsche Firma UID Zusammenfassende Meldung ZM netto Reverse Charge Hochzeit Deutschland Kunde",
+         text="<p>Arbeitest du für eine <b>Firma</b> in einem anderen EU-Land, gilt die Leistung meist dort als erbracht. Dann gilt auch deine "
+              "Kleinunternehmer-Befreiung dafür nicht, sondern:</p><ul><li>du brauchst eine <b>UID-Nummer</b> (Antrag beim Finanzamt)</li><li>die "
+              "Rechnung ist netto und enthält <b>beide UID-Nummern</b> und den Hinweis „Steuerschuldnerschaft des Leistungsempfängers (Reverse "
+              "Charge)“</li><li>du meldest den Umsatz in der <b>Zusammenfassenden Meldung</b>, spätestens am letzten Tag des Folgemonats nach dem "
+              "Meldezeitraum</li></ul><p>Prüfe die UID des Kunden vorher (FinanzOnline oder EU-Abfrage VIES). Für <b>Privatkunden</b> und einige "
+              "Leistungen, etwa rund um Grundstücke oder Eintritte zu Veranstaltungen, gelten andere Regeln.</p>",
+         beispiel="Produktfotos für eine GmbH in Passau, 800 € → Rechnung über 800 € ohne Umsatzsteuer, mit beiden UID-Nummern.",
+         quittly="Leg dafür unter Rechnungen → Vorlagen eine Kopie deiner Vorlage an und ändere den Steuerhinweis. Die UID des Kunden schreibst du unter "
+                 "seine Adresse. Die Zusammenfassende Meldung erstellt Quittly nicht.",
+         gesetz="§ 3a Abs. 6, § 11 Abs. 1a, Art. 21 Abs. 3 UStG 1994",
+         links=[("WKO: Kleinunternehmer und UID", _WKO + "gruenderinnen-uid-nummern"),
+                ("EU: UID prüfen (VIES)", "https://ec.europa.eu/taxation_customs/vies/")]),
     # ------------------------------------------------------------ Ausgaben
     dict(id="gwg", bereich="Ausgaben", titel="GWG – geringwertige Wirtschaftsgüter", bis=2026,
          suche="1.000 Euro sofort absetzen Sofortabschreibung Equipment Kamera Objektiv kleines Gerät",
@@ -128,6 +155,16 @@ EINTRAEGE = [
                  "degressive AfA rechnet Quittly nicht.",
          gesetz="§§ 7, 8 EStG 1988",
          links=[("WKO: Broschüre E/A-Rechnung", "https://www.wko.at/ooe/steuern/einnahmen-ausgabenrechnung-broschuere.pdf")]),
+    dict(id="einlage", bereich="Ausgaben", titel="Private Kamera ins Unternehmen nehmen", bis=None,
+         suche="Einlage Privatvermögen Betriebsvermögen Teilwert schon gehabt vor Gründung gebrauchte Ausrüstung einbringen",
+         text="<p>Nutzt du ein Gerät, das du schon privat hattest, für dein Unternehmen, kannst du es <b>einlegen</b>. Es zählt der <b>Wert an diesem "
+              "Tag</b> (Teilwert), nicht der damalige Kaufpreis. Von diesem Wert rechnest du die Abschreibung über die restliche Nutzungsdauer.</p>"
+              "<p>Heb die alte Rechnung auf und notier, wie du auf den Wert kommst, zum Beispiel mit Preisen vergleichbarer Gebrauchtgeräte. Wie du "
+              "mit Geräten unter 1.000 € umgehst, klärst du am besten mit dem Finanzamt oder einer Steuerberatung.</p>",
+         beispiel="Kamera 2023 privat um 2.400 € gekauft, bei der Einlage noch 1.500 € wert → du schreibst 1.500 € ab, nicht 2.400 €.",
+         quittly="Unter Equipment ein neues Gerät anlegen: Preis = Wert am Tag der Einlage, Kaufdatum = Tag der Einlage. Eine Buchung brauchst du "
+                 "dafür nicht, es ist ja kein Geld geflossen.",
+         gesetz="§ 6 Z 5 EStG 1988", links=[]),
     dict(id="verkauf", bereich="Ausgaben", titel="Equipment verkaufen oder ausscheiden", bis=None,
          suche="Anlagenverkauf Restbuchwert kaputt verloren Verkaufspreis 9060 gebraucht",
          text="<p>Verkaufst du ein abgesetztes Gerät, ist der <b>Verkaufspreis eine Einnahme</b>. Was steuerlich noch nicht "
@@ -152,8 +189,8 @@ EINTRAEGE = [
               "die Hälfte der Kilometer betrieblich, gelten statt des Kilometergelds die tatsächlichen Kosten.</p><p>Du brauchst "
               "ein <b>Fahrtenbuch</b> oder andere Unterlagen: Datum, Strecke, Kilometer und Zweck jeder Fahrt.</p>",
          beispiel="Hochzeit in 42 km Entfernung, hin und zurück 84 km → 42 € Ausgabe.",
-         quittly="Das Fahrtenbuch rechnet jede Fahrt mit dem Satz aus Einstellungen → Buchhaltung & Texte. Die Grenze von 30.000 km prüft "
-                 "Quittly nicht, und Kilometerstände erfasst es nicht.",
+         quittly="Das Fahrtenbuch rechnet jede Fahrt mit dem Satz aus Einstellungen → Buchhaltung & Texte. Ab dem "
+                 "30.001. Kilometer im Jahr zählt nichts mehr dazu. Kilometerstände erfasst Quittly nicht.",
          gesetz="§ 4 Abs. 4, § 26 Z 4 EStG 1988, Kilometergeldverordnung",
          links=[("BMF: Kilometergeld", "https://www.bmf.gv.at/steuern/fahrzeuge/kilometergeld.html"),
                 ("WKO: FAQ Kfz-Aufwand", _WKO + "abschreibung-von-kfz-aufwand-faq")]),
@@ -174,6 +211,19 @@ EINTRAEGE = [
          beispiel="Gewinn 3.000 € → 450 € frei → 2.550 € werden versteuert.",
          quittly="Der Gewinn in Quittly ist immer <b>vor</b> dem Gewinnfreibetrag.",
          gesetz="§ 10 EStG 1988", links=[("WKO: Gewinnfreibetrag", _WKO + "der-gewinnfreibetrag")]),
+    dict(id="ifb", bereich="Sonderregeln", titel="Investitionsfreibetrag (IFB)", bis=2027,
+         suche="20 Prozent zusätzlich absetzen neue Kamera kaufen 2026 Öko-IFB Investition Freibetrag",
+         text="<p>Für neue Geräte, die du über mehrere Jahre abschreibst, darfst du im Kaufjahr <b>zusätzlich</b> zur AfA einen Teil des Preises abziehen: "
+              "<b>20 %</b> für Käufe von November 2025 bis Ende 2026, ab 2027 wieder 10 %. Die Abschreibung wird dadurch nicht kleiner.</p>"
+              "<p><b>Nicht möglich</b> bei:</p><ul><li>gebrauchten Geräten</li><li>Geräten, die du als <a href='wiki:gwg'>GWG</a> sofort absetzt</li><li>"
+              "weniger als vier Jahren Nutzungsdauer</li><li>Pkw und Kombi (außer Elektroautos)</li><li>der <a href='wiki:pauschal'>Pauschalierung</a></li></ul>"
+              "<p>Du beantragst ihn in der Steuererklärung für das Kaufjahr und vermerkst ihn im Anlageverzeichnis. Verkaufst du das Gerät innerhalb "
+              "von vier Jahren, zählt der Freibetrag wieder als Gewinn.</p>",
+         beispiel="Neue Kamera um 3.000 € im Juni 2026 → 600 € Freibetrag zusätzlich zur Abschreibung.",
+         quittly="Quittly rechnet den Freibetrag nicht ein. Du trägst ihn selbst in die Steuererklärung ein.",
+         gesetz="§ 11, § 124b Z 480 EStG 1988",
+         links=[("USP: Investitionsfreibetrag", _USP + "steuerliche-gewinnermittlung/weitere-informationen-zur-steuerlichen-gewinnermittlung/"
+                 "betriebseinnahmen-und-ausgaben/investitionsfreibetrag.html"), ("WKO: Sätze ab 2027", _WKO + "investitionsfreibetrag-ab-2027")]),
     dict(id="pauschal", bereich="Sonderregeln", titel="Kleinunternehmerpauschalierung", bis=2027,
          suche="Pauschale 20 Prozent 45 Prozent Dienstleistung E1a-K Betriebsausgabenpauschale Basispauschalierung",
          text="<p>Statt der echten Ausgaben kannst du pauschal einen Teil der Einnahmen absetzen:</p><ul><li><b>20 %</b> bei "
@@ -281,7 +331,7 @@ EINTRAEGE = [
          suche="Einschränkungen fehlt Haftung Gewähr zertifiziert GPL Lizenz Hobbyprojekt",
          text="<p>Quittly ist ein Hobbyprojekt für <b>Kleinunternehmer in Österreich</b> mit Einnahmen-Ausgaben-Rechnung. Der Code "
               "ist großteils mit Hilfe von KI entstanden. Nicht dabei sind:</p><ul><li>Rechnungen mit Umsatzsteuer, Vorsteuer und "
-              "Umsatzsteuervoranmeldung</li><li>doppelte Buchhaltung und Bilanz</li><li>Registrierkasse</li><li>Lohnverrechnung</li>"
+              "Umsatzsteuervoranmeldung</li><li>Reverse Charge und Zusammenfassende Meldung</li><li>doppelte Buchhaltung und Bilanz</li><li>Registrierkasse</li><li>Lohnverrechnung</li>"
               "<li>Änderungsprotokoll für Buchungen</li><li>Berechnung deiner Einkommensteuer</li><li>Regeln anderer Länder</li></ul>"
               "<p><b>Keine Steuerberatung, ohne Gewähr.</b> Prüfe die Zahlen, bevor du sie abgibst. Das Programm ist nicht "
               "zertifiziert.</p><p>Lizenz: GNU General Public License 3.0. Du darfst Quittly frei nutzen, ändern und weitergeben. "

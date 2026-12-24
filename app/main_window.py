@@ -191,9 +191,9 @@ QHeaderView::section { background: white; color: #6b7280; padding: 8px; border: 
 QHeaderView::section:hover { color: #111827; }
 QTableCornerButton::section { background: white; border: none; }
 
-QGroupBox { font-weight: 600; border: 1px solid #eceef2; border-radius: 12px; margin-top: 14px; padding: 14px 12px 10px 12px;
+QGroupBox { font-weight: 600; border: 1px solid #eceef2; border-radius: 12px; margin-top: 32px; padding: 14px 14px 12px 14px;
     background: white; }
-QGroupBox::title { subcontrol-origin: margin; left: 14px; padding: 0 6px; color: #E74011; background: transparent; }
+QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 2px; top: 8px; padding: 0 2px; color: #E74011; background: transparent; }
 QMenu { background: white; border: 1px solid #e5e7eb; border-radius: 10px; padding: 5px; }
 QMenu::item { padding: 7px 22px 7px 12px; border-radius: 7px; color: #1f2937; }
 QMenu::item:selected { background: #fff1ea; color: #111827; }
@@ -354,7 +354,12 @@ class MainWindow(QMainWindow):
         self.hotkeys.apply()
         self.brand_sub = QLabel()
         self.brand_sub.setObjectName("brandSub")
-        sl.addWidget(self.brand_sub)
+        from .hilfe import InfoKnopf
+        bs = QHBoxLayout()
+        bs.setContentsMargins(0, 0, 6, 0)
+        bs.addWidget(self.brand_sub, 1)
+        bs.addWidget(InfoKnopf("privatmodus"))
+        sl.addLayout(bs)
         yl = QHBoxLayout()
         yl.setContentsMargins(6, 0, 6, 8)
         self.year_combo = QComboBox()
@@ -417,7 +422,7 @@ class MainWindow(QMainWindow):
         self._pages = pages
         self.apply_nav_colors()
         self.tabs.currentChanged.connect(lambda _: self.refresh())
-        self.tabs.wache = lambda: self.tabs.currentWidget() is not self.settings or self.settings.darf_weg()
+        self.tabs.wache = self._darf_weg
 
         central = QWidget()
         hl = QHBoxLayout(central)
@@ -450,7 +455,8 @@ class MainWindow(QMainWindow):
         from PySide6.QtGui import QPixmap
         name = self.db.setting("app_name", APP_TITLE) or APP_TITLE
         firma = self.db.setting("firmenname")
-        self.setWindowTitle(f"{name} – {firma}" if firma else name)
+        from .testkopie import AN
+        self.setWindowTitle(("TESTVERSION (Kopie deiner Daten) – " if AN else "") + (f"{name} – {firma}" if firma else name))
         self.brand.setText(T.wordmark() if name == "Quittly" else name)
         self.brand_sub.setText(firma or "Einnahmen · Ausgaben · Rechnungen")
         ic = self.db.resolve(self.db.setting("app_icon"))
@@ -672,8 +678,8 @@ class MainWindow(QMainWindow):
         D.GlobalSearchDialog(self).exec()
 
     def import_any(self, files=None):
-        dlg = D.ImportDialog(self, files)
-        dlg.exec()
+        from .importfenster import ImportDialog
+        ImportDialog(self, files).exec()
 
     def nav_color(self, key):
         """Farbe eines Bereichs: eigene Wahl aus der config, sonst Standard (Orange = Akzentfarbe)."""
@@ -742,10 +748,29 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def _darf_weg(self):
+        """Bereich verlassen: gibt es dort ungespeicherte Änderungen?"""
+        w = self.tabs.currentWidget()
+        if w is self.settings:
+            return self.settings.darf_weg()
+        if w is self.products:
+            return self.products.kalk.darf_weg()
+        if hasattr(w, "darf_weg"):
+            return w.darf_weg()
+        return True
+
     def closeEvent(self, ev):
-        if not getattr(self, "_final_done", False) and not self.settings.darf_weg():
-            ev.ignore()
-            return
+        if not getattr(self, "_final_done", False):
+            seiten = [self.tabs.stack.widget(i) for i in range(self.tabs.count())]
+            offen = [self.products.kalk, self.settings] + [s for s in seiten if hasattr(s, "darf_weg") and s is not self.settings]
+            if not all(s.darf_weg() for s in offen):
+                ev.ignore()
+                return
+        if not getattr(self, "_final_done", False):
+            from .timer import schliessen_nachfrage
+            if not schliessen_nachfrage(self.db, self):
+                ev.ignore()
+                return
         self.statusBar().showMessage("Sicherung wird erstellt …")
         QApplication.setOverrideCursor(Qt.WaitCursor)
         QApplication.processEvents()
@@ -867,22 +892,47 @@ QComboBox::down-arrow:on {{ top: 1px; }}
 
 
 def tidy_forms(w):
-    """Einheitliche Abstände: Beschriftungen stoßen nie an Eingabefelder (Formulare + Zeilen mit Label → Feld)."""
-    from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QDialogButtonBox, QFormLayout, QMessageBox, QHBoxLayout, QLabel, QLineEdit,
-                                   QPlainTextEdit)
+    """Einheitliche Abstände in allen Fenstern: Luft zwischen den Zeilen, zwischen Feldern und Knöpfen und zwischen Beschriftung und
+    Feld. Feste Werte, weil die Vorgabe von Qt unter Windows fast keinen Abstand lässt."""
+    from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QDialogButtonBox, QFormLayout, QGridLayout, QMessageBox, QHBoxLayout,
+                                   QLabel, QLineEdit, QPlainTextEdit, QPushButton)
     # Hinweisfenster nie anfassen: Das Durchgehen ihrer Knopfzeile macht die Python-Verweise auf eigene Knöpfe
     # ungültig – danach wurde z. B. „trotzdem löschen“ nicht mehr erkannt.
     if isinstance(w, QMessageBox):
         return
     inputs = (QLineEdit, QComboBox, QAbstractSpinBox, QPlainTextEdit)
     for fl in w.findChildren(QFormLayout):
+        if fl.property("_tidy"):
+            continue
+        fl.setProperty("_tidy", True)
         if fl.horizontalSpacing() < 16:
             fl.setHorizontalSpacing(16)
+        if fl.verticalSpacing() < 10:
+            fl.setVerticalSpacing(10)
+        for r in range(fl.rowCount()):                  # Beschriftung auf Höhe der Feldmitte
+            li, fi = fl.itemAt(r, QFormLayout.LabelRole), fl.itemAt(r, QFormLayout.FieldRole)
+            lab = li.widget() if li else None
+            if isinstance(lab, QLabel) and fi and not lab.wordWrap():
+                h = fi.sizeHint().height()
+                if lab.sizeHint().height() < h <= 44:
+                    lab.setMinimumHeight(h)
+                    lab.setAlignment((lab.alignment() & Qt.AlignHorizontal_Mask) | Qt.AlignVCenter)
+    for gl in w.findChildren(QGridLayout):
+        if gl.property("_tidy"):
+            continue
+        gl.setProperty("_tidy", True)
+        teile = [gl.itemAt(i) for i in range(gl.count())]
+        if any(isinstance(t.widget(), inputs) or isinstance(t.layout(), QFormLayout) for t in teile):
+            gl.setVerticalSpacing(max(gl.verticalSpacing(), 10))
+            gl.setHorizontalSpacing(max(gl.horizontalSpacing(), 28 if any(isinstance(t.layout(), QFormLayout) for t in teile) else 12))
     for hl in w.findChildren(QHBoxLayout):
         if hl.property("_tidy") or isinstance(hl.parentWidget(), QDialogButtonBox):
             continue
         hl.setProperty("_tidy", True)
         items = [hl.itemAt(i) for i in range(hl.count())]
+        ws = [t.widget() for t in items if t.widget() is not None]
+        if hl.spacing() < 8 and (any(isinstance(x, inputs) for x in ws) or sum(isinstance(x, QPushButton) for x in ws) > 1):
+            hl.setSpacing(8)
         for i in range(len(items) - 2, -1, -1):
             lab = items[i].widget()
             if not isinstance(lab, (QLabel, QCheckBox)) or not isinstance(items[i + 1].widget(), inputs):
@@ -899,6 +949,7 @@ class _ComboPolish(QObject):
             try:
                 tidy_forms(obj)
                 if isinstance(obj, QDialog):
+                    D.Rollflaeche.anpassen(obj)
                     from .hotkeys import install_dialog_save
                     install_dialog_save(obj)
             except Exception:
@@ -925,6 +976,8 @@ def run():
     QLocale.setDefault(QLocale(QLocale.German, QLocale.Austria))
     config = Config()
     T.set_accent(config.get("akzent"))
+    from . import hilfe
+    hilfe.AN = bool(config.get("hilfe_i", True))
     T.set_dark(wants_dark(app, config.get("darstellung") or "hell"))
     try:
         app.styleHints().setColorScheme(Qt.ColorScheme.Dark if T.dark() else Qt.ColorScheme.Light)  # Qt >= 6.8
@@ -939,6 +992,9 @@ def run():
     from . import tablekit
     tablekit.install(app)          # Rechtsklick auf Spaltenüberschriften: Standard-Sortierung usw.
     sys.excepthook = _excepthook
+    from . import testkopie
+    if testkopie.AN:
+        testkopie.vorbereiten(config)
     db = Database(config.get("data_dir"))
     backup = BackupManager(db, config.get("backup_dir"))
     win = MainWindow(config, db, backup)

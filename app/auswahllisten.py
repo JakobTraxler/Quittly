@@ -23,11 +23,12 @@ class ZahlungsartenDialog(D.Einbettbar, QDialog):
         t = QLabel("Zahlungsarten")
         t.setObjectName("dlgTitle")
         lay.addWidget(t)
-        h = QLabel("„Zählt zu“ legt fest, ob die Buchung in den Kontostand (Bank) oder in die Kassa (Bar) kommt. Bank und Bar "
-                   "gibt es immer. Umbenennen ändert auch bestehende Buchungen.")
+        from .hilfe import mit_i
+        h = QLabel("Bank und Bar gibt es immer. Umbenennen ändert auch bestehende Buchungen.")
         h.setObjectName("dlgSub")
         h.setWordWrap(True)
         lay.addWidget(h)
+        lay.addWidget(mit_i("Was heißt „Zählt zu“?", "zaehltzu"))
         self.t = QTableWidget(0, 2)
         self.t.setHorizontalHeaderLabels(["Zahlungsart", "Zählt zu"])
         self.t.verticalHeader().setVisible(False)

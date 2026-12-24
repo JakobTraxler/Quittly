@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QHeaderView, QStyledItemDelegate, Q
 
 from . import dialogs as D
 from .abgleich import ART_DOPPELT
+from .hilfe import InfoBox, InfoKnopf
 from .icons import icon, img, rich, search_icon
 from . import docops
 from . import theme as T
@@ -888,6 +889,11 @@ class OverviewTab(QWidget):
             if n_handy:
                 items.insert(0, (n_handy, "neue Handy-Belege – zuordnen" if n_handy > 1 else "neuer Handy-Beleg – zuordnen",
                                  "handy", "#0f766e"))
+            offen_gut = db.q("SELECT id FROM bookings WHERE art='E' AND gutschrift_zu IS NULL AND gutschrift_kat IS NULL AND "
+                             "kategorie_id IN (SELECT id FROM categories WHERE art='E' AND name LIKE 'Storno%')" + db._priv())
+            if offen_gut:
+                items.append((len(offen_gut), "Gutschrift(en) noch keiner Ausgabe zugeordnet – öffnen und „Gehört zu“ wählen",
+                              "buchungen", "#d97706"))
             gar = db.warranties_ending()
             if gar:
                 items.append((len(gar), (f"Garantie endet am {iso_to_de(gar[0]['garantie_bis'])}: {gar[0]['name'][:30]} – Mängel melden?"
@@ -900,8 +906,8 @@ class OverviewTab(QWidget):
             self.todo.set_items(items)
         self.limit.setVisible(self.opt("grenze") and bool(year))
         if year:
-            # Verkäufe von eigenem Equipment zählen nicht zur Umsatzgrenze (siehe Steuer-Wiki)
-            anlagen = sum(v for (art, name, _kz), v in s["per_cat"].items() if art == "E" and name.startswith("Anlagenverkauf"))
+            # Verkäufe von eigenem Equipment und echter Schadenersatz zählen nicht zur Umsatzgrenze (siehe Steuer-Wiki)
+            anlagen = sum(v for (art, name, _kz), v in s["per_cat"].items() if art == "E" and name.startswith(("Anlagenverkauf", "Versicherungsersatz")))
             self.limit.set_value(max(s["einnahmen"] - anlagen, 0))
         grenze = float(db.setting("svs_grenze", "6613.20") or 0)
         self.svs.setVisible(self.opt("svs") and bool(year) and grenze > 0)
@@ -1403,6 +1409,10 @@ class BuchungenTab(QWidget):
             sub = km.addMenu(title)
             for c in db.categories(art):
                 sub.addAction(c["name"], lambda k=c["id"]: [self.set_cat(i, k) for i in ids])
+        if db.one(f"SELECT 1 FROM bookings WHERE art='A' AND id IN ({','.join('?' * len(ids))})", ids):
+            an = not all(r["fixkosten"] for r in db.q(f"SELECT fixkosten FROM bookings WHERE art='A' AND id IN "
+                                                      f"({','.join('?' * len(ids))})", ids))
+            m.addAction("Als Fixkosten markieren" if an else "Fixkosten-Haken entfernen", lambda: self.set_fix(ids, an))
         pm = m.addMenu(icon("brille", "#6b7280", 16), "Privat")
         pm.addAction("Als privat markieren", lambda: self.set_private(ids, 1))
         pm.addAction("Als betrieblich markieren", lambda: self.set_private(ids, 0))
@@ -1421,6 +1431,13 @@ class BuchungenTab(QWidget):
             self.main.changed()
             self.main.statusBar().showMessage(("Zusammengeführt – der Bankumsatz bleibt" if p["art"] == ART_DOPPELT else
                                               f"Zahlung zugeordnet: {p['nummern']}"), 6000)
+
+    def set_fix(self, ids, an):
+        self.main.db.run(f"UPDATE bookings SET fixkosten=? WHERE art='A' AND id IN ({','.join('?' * len(ids))})",
+                         [int(an)] + list(ids))
+        self.main.statusBar().showMessage("Als Fixkosten markiert – zählt für den Vorschlag in der Kalkulation" if an else
+                                          "Kein Fixkosten-Haken mehr", 5000)
+        self.main.changed()
 
     def set_private(self, ids, v):
         for i in ids:
@@ -1605,6 +1622,8 @@ class EquipmentTab(QWidget):
         db = self.main.db
         if not e["booking_id"]:
             art, afa = "nur Inventar", 0
+        elif db.eq_preis(e) < 0.005 and (e["preis"] or 0) > 0:
+            art, afa = "zurückgegeben", 0
         elif db.is_gwg(e):
             art, afa = "GWG – sofort abgesetzt", db.afa_plan(e).get(y, 0)
         else:
@@ -1656,7 +1675,7 @@ class EquipmentTab(QWidget):
             art, afa, rw = self._values(e, y)
             weg = bool(e["ausgeschieden_am"])
             it = QTreeWidgetItem([e["name"] + ("  (verkauft)" if weg else ""), iso_to_de(e["kaufdatum"]),
-                                  eur(e["preis"]), art, eur(afa) if afa else "", eur(rw), e["seriennummer"] or "",
+                                  eur(db.eq_preis(e)) if e["booking_id"] else eur(e["preis"]), art, eur(afa) if afa else "", eur(rw), e["seriennummer"] or "",
                                   str(e["n_belege"]) if e["n_belege"] else "",
                                   iso_to_de(e["garantie_bis"]) if e["garantie_bis"] else "", e["notiz"] or ""])
             if e["garantie_bis"]:
@@ -1678,12 +1697,12 @@ class EquipmentTab(QWidget):
                 it.setSelected(True)
             if not weg:
                 n += 1
-                wert += e["preis"] or 0
+                wert += (db.eq_preis(e) if e["booking_id"] else e["preis"]) or 0
                 rest += rw
                 p = parent
                 while p is not None:
                     p._sum[0] += 1
-                    p._sum[1] += e["preis"] or 0
+                    p._sum[1] += (db.eq_preis(e) if e["booking_id"] else e["preis"]) or 0
                     p._sum[2] += rw
                     p = p.parent()
         if "" in nodes and nodes[""].childCount() == 0:
@@ -1974,7 +1993,8 @@ class DocumentsTab(QWidget):
             l.setStyleSheet(f"background:{T.d(STATUS_FARBEN[st])}; border-radius:9px; padding:2px 10px; font-size:12px")
             leg.addWidget(l)
         leg.addStretch()
-        leg.addWidget(hint("Pfeil-Symbol = importiert · Rechtsklick = alle Aktionen"))
+        leg.addWidget(hint("Pfeil-Symbol = importiert · Rechtsklick = alle Aktionen, auch Stornieren und Korrigieren"))
+        leg.addWidget(InfoKnopf("storno"))
         lay.addLayout(leg)
         self.sum = QLabel()
         self.sum.setAlignment(Qt.AlignRight)
@@ -1985,14 +2005,42 @@ class DocumentsTab(QWidget):
         QVBoxLayout(self.tpl_page).setContentsMargins(0, 8, 0, 0)
         self.inner.addTab(self.tpl_page, "Vorlagen")
         self._tpl = None
+        from .vorlageneditor import EditorSeite
+        self.ed_page = EditorSeite(main)
+        self.inner.addTab(self.ed_page, "Vorlagen-Editor")
+        self._letzter = 0
         self.inner.currentChanged.connect(self._tab_changed)
 
     def _tab_changed(self, i):
-        if self.inner.widget(i) is self.tpl_page and self._tpl is None:
-            self._tpl = D.TemplateEditor(self.main.db, "Rechnung", self.tpl_page, embedded=True)
-            self.tpl_page.layout().addWidget(self._tpl)
-        elif self.inner.widget(i) is not self.tpl_page:
+        w, alt = self.inner.widget(i), self.inner.widget(self._letzter)
+        if alt is self.ed_page and w is not self.ed_page and not self.ed_page.darf_weg():
+            self.inner.blockSignals(True)
+            self.inner.setCurrentIndex(self._letzter)
+            self.inner.blockSignals(False)
+            return
+        self._letzter = i
+        if w is self.tpl_page:
+            if self._tpl is None:
+                self._tpl = D.TemplateEditor(self.main.db, "Rechnung", self.tpl_page, embedded=True)
+                self._tpl.zum_editor = self._layout_oeffnen
+                self.tpl_page.layout().addWidget(self._tpl)
+            if self.ed_page.gespeichert:                     # im Editor geändert → hier den neuen Stand zeigen
+                typ, tid = self.ed_page.gespeichert
+                self.ed_page.gespeichert = None
+                self._tpl.typ_cb.setCurrentText(typ)
+                self._tpl._zeige(tid)
+        elif w is self.ed_page:
+            self.ed_page.zeigen()
+        else:
             self.refresh()
+
+    def _layout_oeffnen(self, typ, tid, werte):
+        """„Layout bearbeiten …“ in den Vorlagen: dieselbe Vorlage im Editor-Reiter öffnen."""
+        self.ed_page.laden(typ, tid, werte)
+        self.inner.setCurrentWidget(self.ed_page)
+
+    def darf_weg(self):
+        return self.ed_page.darf_weg()
 
     def context(self, m, ids):
         db = self.main.db
@@ -2001,7 +2049,7 @@ class DocumentsTab(QWidget):
             d = docs[0]
             st = db.effective_status(d)
             m.addAction("Öffnen", self.edit)
-            m.addAction("PDF anzeigen", lambda: self.show_pdf(d["id"]))
+            m.addAction("PDF öffnen", lambda: self.show_pdf(d["id"]))
             m.addAction("PDF exportieren …", lambda: self.export_pdf(d["id"]))
             m.addAction(icon("mail", "#6b7280", 16), "Per E-Mail senden …", lambda: self.mail(d["id"]))
             m.addSeparator()
@@ -2010,7 +2058,13 @@ class DocumentsTab(QWidget):
             else:
                 if st in ("Offen", "Überfällig"):
                     m.addAction("Als bezahlt markieren …", lambda: self.status_changed(d["id"], "Bezahlt"))
+                    rest = db.doc_open_amount(d["id"])
+                    if rest > 0.004 and db.doc_paid(d["id"]) > 0.004:
+                        m.addAction(f"Rest erlassen ({eur(rest)}) …", lambda: self.erlassen(d["id"]))
                     m.addAction("Zahlungserinnerung / Mahnung …", lambda: self.reminder(d["id"]))
+                if db.doc_erlassen(d["id"]) > 0.004:
+                    m.addAction(f"Erlass zurücknehmen ({eur(db.doc_erlassen(d['id']))})", lambda: (db.rest_erlassen(d["id"], False),
+                                                                                                  self.main.changed()))
                 if d["nummer"] and st != "Storniert":
                     m.addAction("Korrigieren (Storno + neue Rechnung)", self.correct)
             m.addAction("Duplizieren", self.duplicate)
@@ -2043,6 +2097,8 @@ class DocumentsTab(QWidget):
         jobs = {r["id"]: r["titel"] for r in db.q("SELECT id, titel FROM jobs")}
         paid = {r["document_id"]: r["s"] for r in db.q("SELECT document_id, SUM(betrag) s FROM payments "
                                                          "GROUP BY document_id")}
+        for r in db.q("SELECT id, erlassen FROM documents WHERE COALESCE(erlassen,0)>0"):
+            paid[r["id"]] = paid.get(r["id"], 0.0) + r["erlassen"]
         t = self.table
         q = self.search.text().strip().lower()
         docs = []
@@ -2136,7 +2192,7 @@ class DocumentsTab(QWidget):
                 hl.setContentsMargins(4, 3, 4, 3)
                 hl.setSpacing(2)
                 n_rem = db.one("SELECT COUNT(*) n FROM reminders WHERE document_id=?", (d["id"],))["n"]
-                actions = [("anzeigen", "PDF anzeigen", self.show_pdf, True),
+                actions = [("anzeigen", "PDF öffnen", self.show_pdf, True),
                            ("export", "PDF exportieren (speichern unter …)", self.export_pdf, True),
                            ("mail", "Als E-Mail an den Kunden senden", self.mail, True)]
                 n_dirs = len(db.document_folders(d["id"]))
@@ -2239,6 +2295,17 @@ class DocumentsTab(QWidget):
                 self.refresh()
                 return
             d = docops.finalize(db, did)
+        if status != "Bezahlt":
+            weg = [p for p in db.doc_payments(did) if not db.one("SELECT bank_ref FROM bookings WHERE id=?",
+                                                                 (p["booking_id"],))["bank_ref"]
+                   and len(db.allocations(p["booking_id"])) == 1]
+            if weg and QMessageBox.question(
+                    self, "Einnahme löschen?", f"Zu {d['nummer']} ist eine Einnahme über {eur(sum(p['betrag'] for p in weg))} "
+                    f"gebucht (bar oder selbst eingetragen). Mit dem Status „{status}“ wird sie gelöscht, und dein Gewinn sinkt.\n\n"
+                    "Hast du das Geld behalten, brich hier ab. Zum Ändern einer Rechnung nimm „Korrigieren“, dann bleibt die "
+                    "Einnahme.\n\nEinnahme löschen und Status ändern?") != QMessageBox.Yes:
+                self.refresh()
+                return
         if status == "Bezahlt":
             if not D.PaymentDialog(db, d, self).exec():
                 self.main.changed()
@@ -2294,6 +2361,15 @@ class DocumentsTab(QWidget):
             return
         D.send_document_mail(self.main.db, d, self)
 
+    def erlassen(self, did):
+        db, d = self.main.db, self.doc(did)
+        rest = db.doc_open_amount(did)
+        if QMessageBox.question(self, "Rest erlassen?", f"Bei {d['nummer']} fehlen noch {eur(rest)}, zum Beispiel wegen Skonto.\n\n"
+                                "Wenn du den Rest erlässt, gilt die Rechnung als bezahlt. Als Einnahme zählt weiterhin nur, was wirklich "
+                                "gekommen ist. Die Rechnung selbst bleibt unverändert.") == QMessageBox.Yes:
+            db.rest_erlassen(did)
+            self.main.changed()
+
     def reminder(self, did):
         d = self.doc(did)
         if D.ReminderDialog(self.main.db, d, self).exec():
@@ -2310,18 +2386,21 @@ class DocumentsTab(QWidget):
         if not d["nummer"]:
             self.edit()
             return
+        bezahlt = db.doc_paid(d["id"])
+        zahlung = (f"\n\nBereits bezahlt: {eur(bezahlt)}. Die Zahlung bleibt gebucht und gehört dann zur neuen Rechnung."
+                   if bezahlt else "")
         if QMessageBox.question(self, "Korrigieren?",
                                 f"{d['nummer']} wird auf „Storniert“ gesetzt (bleibt in der Liste) und eine "
                                 "bearbeitbare Kopie als neuer Entwurf angelegt. Die korrigierte Fassung bekommt beim "
                                 "Festschreiben eine neue Nummer.\n\nTipp: Schick dem Kunden kurz einen Hinweis, dass "
-                                f"{d['nummer']} durch die neue Rechnung ersetzt wird.") != QMessageBox.Yes:
+                                f"{d['nummer']} durch die neue Rechnung ersetzt wird." + zahlung) != QMessageBox.Yes:
             return
         nd = {k: d[k] for k in ("typ", "datum", "faellig", "contact_id", "empfaenger", "betreff", "einleitung",
                                 "schluss", "lieferdatum", "anrede", "kundennummer", "vorlage_id", "zahlungstext")}
         new_id = db.save_document(nd, [dict(it) for it in db.document_items(d["id"])])
         db.run("UPDATE documents SET korrektur_von=? WHERE id=?", (d["id"], new_id))
         db.run("UPDATE trips SET rechnung_id=? WHERE rechnung_id=?", (new_id, d["id"]))
-        db.release_doc_payments(d["id"])
+        db.move_doc_payments(d["id"], new_id)
         db.run("UPDATE documents SET status='Storniert', bezahlt_am=NULL WHERE id=?", (d["id"],))
         self.main.changed()
         self.dialog(d["typ"], new_id).exec()
@@ -2449,7 +2528,7 @@ class ProductsTab(QWidget):
         super().__init__()
         self.main = main
         outer = QVBoxLayout(self)
-        outer.addWidget(header("Kalkulation & Produkte", "Grunddaten einmal eintragen, daraus Kalkulationen bauen – "
+        outer.addWidget(header("Kalkulation & Produkte", "Drei Fragen in den Grunddaten beantworten, daraus Kalkulationen bauen – "
                                                          "und daraus Produkte, Angebote oder Rechnungen."))
         self.inner = QTabWidget()
         outer.addWidget(self.inner, 1)
@@ -2484,12 +2563,14 @@ class ProductsTab(QWidget):
             self.kalk.refresh()
 
     def refresh(self):
+        from .kalkulation import grund_text
         if hasattr(self, "kalk"):
             self.kalk.refresh()
         with Filling(self.table) as t:
             for p in self.main.db.products():
                 add_row(t, [cell(p["name"], data=p["id"], bold=True), cell(p["details"]), cell(p["einheit"]),
-                            cell(eur(p["preis"]) + ("" if p["einheit"] == "Pauschal" else f" / {p['einheit']}"),
+                            cell(grund_text(p["grund"], p["inkl"], p["preis"], p["einheit"]) if p["grund"] else
+                                 eur(p["preis"]) + ("" if p["einheit"] == "Pauschal" else f" / {p['einheit']}"),
                                  True, sort=p["preis"])])
 
     def new(self):
@@ -2661,6 +2742,7 @@ class TripsTab(QWidget):
                 and (not q or q in f"{tr['zweck']} {tr['start']} {tr['ziel']} {tr['notiz'] or ''}".lower())]
         nummern = {d["id"]: d["nummer"] or "Entwurf" for d in db.q("SELECT id, nummer FROM documents")}
         self.table._grouped = self.lf.grouped()
+        geld = db.km_geld(db.trips(self.main.year()))
         last = [None]
         from .listfilter import add_group_row, month_label
         with Filling(self.table) as t:
@@ -2671,9 +2753,9 @@ class TripsTab(QWidget):
                     gkm = sum(db.trip_km(x) for x in grp)
                     add_group_row(t, f"{month_label(tr['datum'])}  ·  {len(grp)} "
                                      f"{'Fahrt' if len(grp) == 1 else 'Fahrten'}  ·  "
-                                     f"{gkm:.0f} km  ·  {eur(sum(db.trip_amount(x) for x in grp))}", add_row)
+                                     f"{gkm:.0f} km  ·  {eur(sum(geld[x["id"]] for x in grp))}", add_row)
                 km = db.trip_km(tr)
-                amount = db.trip_amount(tr)
+                amount = geld[tr["id"]]
                 km_sum += km
                 eur_sum += amount
                 add_row(t, [cell(iso_to_de(tr["datum"]), data=tr["id"], sort=tr["datum"]),
@@ -2987,6 +3069,11 @@ class SettingsTab(QWidget):
         fi.addRow("", hint("Quadratisches PNG, mind. 256 × 256 px. Gilt für Fenster und Taskleiste. Das Standard-Icon "
                            "nimmt automatisch die Farbe des Farbschemas an."))
         pl.addWidget(gi)
+        gx = QGroupBox("Erklärungen")
+        fx = QFormLayout(gx)
+        self.hilfe_i = QCheckBox("Kleines i mit Erklärungen neben Feldern und Überschriften anzeigen")
+        fx.addRow("", self.hilfe_i)
+        pl.addWidget(gx)
         pl.addStretch()
         self.t_look.addTab(pg, "Darstellung")
         from .auswahllisten import AuswahllistenSeite
@@ -2997,7 +3084,7 @@ class SettingsTab(QWidget):
         (p_re, l_re), (p_an, l_an), (p_ma, l_ma), (p_au, l_au) = _page(), _page(), _page(), _page()
         self.nr_lbl = {}
         for typ, ziel in (("Rechnung", l_re), ("Angebot", l_an)):
-            g2 = QGroupBox("Rechnungsnummern" if typ == "Rechnung" else "Angebotsnummern")
+            g2 = InfoBox("Rechnungsnummern" if typ == "Rechnung" else "Angebotsnummern", "nummernformat")
             g2v = QVBoxLayout(g2)
             f2 = QFormLayout()
             g2v.addWidget(hint("Texte, Logo, Farbe und " + ("Zahlungsziel" if typ == "Rechnung" else "Gültigkeit") +
@@ -3013,7 +3100,6 @@ class SettingsTab(QWidget):
             nr.addStretch()
             f2.addRow("Nächste Nummer", nr)
             g2v.addLayout(f2)
-            g2v.addWidget(hint("Die Nummer wird erst beim Fertigstellen fix vergeben. Bestehende Nummern ändern sich nie."))
             ziel.addWidget(g2)
         g2b = QGroupBox("Mahnungen")
         f2b = QFormLayout(g2b)
@@ -3120,6 +3206,11 @@ class SettingsTab(QWidget):
         fqr.addWidget(button("Vorschlag laden", self.fragen_preset))
         fq.addRow("", fqr)
         l_au.addWidget(gq)
+        gk = InfoBox("Nachkalkulation", "nachkalkulation")
+        fk = QFormLayout(gk)
+        self.nachkalk = QCheckBox("Beim Abschließen eines Auftrags den tatsächlichen Stundenlohn anzeigen")
+        fk.addRow("", self.nachkalk)
+        l_au.addWidget(gk)
         # Rechnungen aus Aufträgen vorbefüllen
         gp = QGroupBox("Rechnungen aus Aufträgen")
         fp = QFormLayout(gp)
@@ -3145,7 +3236,7 @@ class SettingsTab(QWidget):
 
         # --- Kategorien & Regeln
         pg, pl = _page()
-        g4 = QGroupBox("Kategorien && Kennzahlen (E1a)")
+        g4 = InfoBox("Kategorien && Kennzahlen (E1a)", "kennzahlen")
         l4 = QVBoxLayout(g4)
         self.cats = make_table(["Art", "Name", "Kennzahl"], multi=False)
         self.cats.setSortingEnabled(False)
@@ -3160,14 +3251,9 @@ class SettingsTab(QWidget):
         cr.addWidget(button("Kategorie löschen", self.del_cat, "danger"))
         cr.addStretch()
         l4.addLayout(cr)
-        l4.addWidget(hint("Doppelklick auf Name/Kennzahl zum Ändern. „Equipment …“ → Reiter Equipment; "
-                          "„Privat …“ zählt nicht zum Gewinn."))
         pl.addWidget(g4)
-        g5 = QGroupBox("Automatische Kategorie-Regeln")
+        g5 = InfoBox("Automatische Kategorie-Regeln", "regeln")
         l5 = QVBoxLayout(g5)
-        l5.addWidget(hint("Enthält der Text eines Umsatzes den Suchtext, bekommt er automatisch die Kategorie – beim "
-                          "Import und mit „Jetzt anwenden“. Schnell anlegen: Buchungen → Buchung anklicken → "
-                          "Buchungen → Rechtsklick → „Regel aus dieser Buchung“."))
         self.rules = make_table(["Suchtext (Doppelklick ändert)", "Kategorie", "Art"], stretch_col=1, multi=True)
         self.rules.setSortingEnabled(False)
         self.rules.setEditTriggers(QAbstractItemView.DoubleClicked)
@@ -3185,7 +3271,7 @@ class SettingsTab(QWidget):
         pl.addWidget(g5)
 
         # --- Bank & Fahrten (gleiche Seite „Buchhaltung“)
-        g3 = QGroupBox("Bankkonto")
+        g3 = InfoBox("Bankkonto", "startkapital")
         f3 = QFormLayout(g3)
         self.anfang = QDoubleSpinBox()
         self.anfang.setRange(-1e7, 1e7)
@@ -3196,13 +3282,9 @@ class SettingsTab(QWidget):
         ar.addWidget(button("Mit echtem Kontostand abgleichen …", self.abgleichen))
         ar.addStretch()
         f3.addRow("Startkapital", ar)
-        f3.addRow("", hint("Geld, das schon vor der ersten Buchung am Konto war. Es zählt nie als Einnahme. Am einfachsten "
-                           "gibst du den echten Kontostand ein, Quittly rechnet das Startkapital dann selbst aus."))
         pl.addWidget(g3)
-        gh = QGroupBox("Handy-Belege")
+        gh = InfoBox("Handy-Belege", "handybelege")
         fh = QFormLayout(gh)
-        fh.addRow(hint("Belege am Handy mit der App deiner Cloud (OneDrive, iCloud, Google Drive, Dropbox …) in diesen Ordner "
-                       "scannen oder fotografieren. Quittly meldet sich, sobald etwas Neues da ist. PDFs und Bilder."))
         self.handy_lbl = QLabel()
         self.handy_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.handy_lbl.setWordWrap(True)
@@ -3220,6 +3302,14 @@ class SettingsTab(QWidget):
         self.handy_stat = hint("")
         fh.addRow("", self.handy_stat)
         pl.addWidget(gh)
+        gk = InfoBox("KI-Erkennung", "ki")
+        fk = QHBoxLayout(gk)
+        self.ki_lbl = QLabel()
+        self.ki_lbl.setWordWrap(True)
+        fk.addWidget(self.ki_lbl, 1)
+        self.ki_btn = button("Einrichten …", self.ki_fenster)
+        fk.addWidget(self.ki_btn)
+        pl.addWidget(gk)
         gs = QGroupBox("Grenze der Sozialversicherung (SVS)")
         fs = QFormLayout(gs)
         self.svs = QDoubleSpinBox()
@@ -3450,7 +3540,8 @@ class SettingsTab(QWidget):
                   "mail_weg": wahl(self.mail_weg), "anr_person": zeile(self.anr_person), "anr_firma": zeile(self.anr_firma),
                   "mail": (lambda: (self._mail_store(), dict(self._mail_buf))[1], setze_mail),
                   "agb_on": haken(self.agb_on), "agb_titel": zeile(self.agb_titel), "agb_text": text(self.agb_text),
-                  "fragen": text(self.fragen), "prefill": haken(self.prefill), "miet_auf": zahl(self.miet_auf),
+                  "fragen": text(self.fragen), "prefill": haken(self.prefill), "nachkalk": haken(self.nachkalk),
+                  "hilfe_i": haken(self.hilfe_i), "miet_auf": zahl(self.miet_auf),
                   "anfang": zahl(self.anfang), "handy_danach": wahl(self.handy_danach), "svs": zahl(self.svs),
                   "km_satz": zahl(self.km_satz), "fahrt_start": zeile(self.fahrt_start),
                   "hk": (lambda: {k: e.keySequence().toString(QKeySequence.PortableText) for k, e in self.hk_edits.items()},
@@ -3530,6 +3621,12 @@ class SettingsTab(QWidget):
                 db.set_setting(name, w[k])
         if "svs" in ch:
             db.set_setting("svs_grenze", f"{w['svs']:.2f}")
+        if "nachkalk" in ch:
+            db.set_setting("nachkalk_hinweis", "1" if w["nachkalk"] else "0")
+        if "hilfe_i" in ch:
+            from . import hilfe
+            cfg.set("hilfe_i", w["hilfe_i"])
+            hilfe.anzeigen(w["hilfe_i"])
         if "handy_danach" in ch:
             cfg.set("handy_danach", w["handy_danach"])
         if "mode" in ch:
@@ -3762,6 +3859,8 @@ class SettingsTab(QWidget):
         self.agb_on.setChecked(db.setting("agb_angebot", "1") == "1")
         self.fragen.setPlainText(db.setting("fragebogen_fragen") or "")
         self.prefill.setChecked(db.setting("rechnung_vorbefuellen", "1") == "1")
+        self.nachkalk.setChecked(db.setting("nachkalk_hinweis", "1") == "1")
+        self.hilfe_i.setChecked(bool(self.main.config.get("hilfe_i", True)))
         self.miet_auf.setValue(float(db.setting("miet_aufschlag", "0") or 0))
         self.miet_auf.setEnabled(self.prefill.isChecked())
         self.own_title.setText(db.firm_name(o) or o["name"] or "Noch keine Firmendaten")
@@ -3814,6 +3913,7 @@ class SettingsTab(QWidget):
         self.handy_stat.setText("" if not hp else "Ordner gerade nicht erreichbar – läuft das Cloud-Programm?" if not hp.is_dir()
                                 else f"Ordner gefunden, {n_h} neue{'r' if n_h == 1 else ''} Beleg{'' if n_h == 1 else 'e'}. "
                                 "Bearbeitete Belege liegen als Kopie in Quittly und in deinen Sicherungen.")
+        self.ki_stand()
         self.km_satz.setValue(float(db.setting("km_satz", "0.50") or 0.5))
         self.svs.setValue(float(db.setting("svs_grenze", "6613.20") or 0))
         self.fahrt_start.setText(db.setting("fahrt_start"))
@@ -4125,6 +4225,18 @@ class SettingsTab(QWidget):
         k = self.mail_kind.currentData()
         self.mail_betreff.setText(DEFAULT_SETTINGS[f"mail_betreff_{k}"])
         self.mail_text.setPlainText(DEFAULT_SETTINGS[f"mail_text_{k}"])
+
+    def ki_stand(self):
+        from . import ki
+        da = ki.eingerichtet()
+        self.ki_lbl.setText(("Eingeschaltet" if ki.aktiv() else "Ausgeschaltet") + f" – {ki.NAMEN.get(ki.modell(), ki.modell())}" if da else
+                            "Nicht eingerichtet. Belege werden ohne KI gelesen.")
+        self.ki_btn.setText("Öffnen …" if da else "Einrichten …")
+
+    def ki_fenster(self):
+        from .ki import KiDialog
+        KiDialog(self.main.db, self).exec()
+        self.ki_stand()
 
     def choose_handy(self):
         from . import handybelege as HB

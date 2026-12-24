@@ -3,6 +3,51 @@ Neue Version: oben einen Eintrag ergänzen und core.VERSION anpassen."""
 import html
 
 VERSIONEN = [
+    ("1.0.0", "Dezember 2026", "Ein Importfenster, KI-Erkennung, Vorlagen-Editor, neue Kalkulation, mehr Abstand in allen Fenstern", {
+        "Importieren": [
+            'Ein Fenster für alles: Kontoauszug, Rechnungen, Belege, Fotos, Handy-Belege, Excel und sevdesk, auch gemischt. Quittly liest die Dateien, vergleicht sie mit deinen Daten und schlägt etwas vor. Gespeichert wird erst nach deiner Bestätigung',
+            'Belege werden auch von Fotos und Scans gelesen (Händler, Datum, Betrag, Nummer)',
+            'Schon selbst eingetragene Buchungen werden beim Kontoauszug verknüpft statt doppelt gebucht',
+            '„Letzten Import rückgängig“ setzt die Daten auf den Stand vor dem Import zurück',
+            'KI-Erkennung zum freiwilligen Einrichten mit einem Knopf. Läuft nur auf deinem Computer und macht nur Vorschläge',
+            'Während die KI liest, siehst du, welcher Beleg gerade dran ist und wie weit sie ist. „Ohne KI weiter“ bricht ab',
+            'Die KI liest auch Belege, die du direkt an eine Buchung hängst, und schlägt Betrag, Datum, Text und Kategorie zum Anklicken vor',
+        ],
+        "Rechnungen": [
+            'Vorlagen-Editor als eigener Reiter (Übersicht, Vorlagen, Vorlagen-Editor): Elemente verschieben, Texte, Linien, Farbflächen und Bilder einfügen, Schriften und Farben wählen',
+            'Vorlage aus einer vorhandenen Rechnung erstellen (PDF oder Bild)',
+            'Rabatt als eigene Zeile auf der Rechnung',
+            'Grundpreis, z. B. 100 € für die erste Stunde, jede weitere 60 €',
+            '„Rest erlassen“ per Rechtsklick, wenn ein Kunde ein paar Euro zu wenig zahlt. Die Rechnung gilt dann als bezahlt, als Einnahme zählt nur, was wirklich gekommen ist',
+            '„PDF öffnen“ bei allen Dokumenten',
+        ],
+        "Kalkulation & Timer": [
+            'Grunddaten mit drei Fragen und Vorschlägen aus deinen Buchungen, Häkchen „Fixkosten“ bei Ausgaben',
+            'Nachkalkulation frei bearbeitbar, startet mit der alten Kalkulation, mit Knopf „Vom Auftrags-Timer übernehmen“. Wird im Auftrag gespeichert',
+            'Timer vergessen? Quittly fragt beim Beenden und nach mehr als 10 Stunden nach',
+            'Mehrere Fahrten auf einmal eintragen, „Alles auswählen“ beim Equipment',
+        ],
+        "Darstellung": [
+            'Mehr Abstand in allen Fenstern und Menüs, Überschriften kleben nicht mehr am Kasten darunter',
+            'Große Fenster scrollen auf kleinen Bildschirmen, die Knöpfe unten bleiben immer sichtbar',
+        ],
+        "Hilfe": [
+            'Kleines i mit kurzer Erklärung an vielen Stellen (abschaltbar)',
+            'Steuer-Wiki: Reverse Charge, Firmenkunden in der EU, Investitionsfreibetrag, private Geräte einlegen',
+        ],
+        "Fehler behoben": [
+            'Rechnungssumme: gerundet wird jetzt jede Zeile einzeln, damit die Zeilen die Summe ergeben. Fertige Rechnungen behalten ihren Betrag',
+            'Korrigierte Rechnungen: die Zahlung zieht immer mit, auch Bargeld',
+            'Rückgaben und Preisnachlässe bei Geräten und Ausgaben werden richtig zugeordnet',
+            'Verkauftes oder kaputtes Equipment: Restwert und Abschreibung im richtigen Jahr',
+            'Zwei gleiche Umsätze am selben Tag werden beide importiert',
+            'Zahlungsabgleich: nur noch eindeutige Treffer gelten als sicher',
+            'Monatliche Buchungen am 31. bleiben am Monatsende',
+            'Kilometergeld endet bei 30.000 km im Jahr; PayPal-Gebühren werden vorgeschlagen; Versicherungsersatz zählt nicht zur Kleinunternehmer-Grenze',
+            'Rechnungspositionen verschieben: Die Zeile ging dabei verloren',
+            'PDF-Import: Kundennummer oder Überschrift wurde manchmal als Rechnungsnummer genommen',
+        ],
+    }),
     ("0.17.1", "Dezember 2026", "Einstellungen aufgeräumt, eigene Auswahllisten, Mail-Anhang", {
         "Einstellungen": [
             'Neu geordnet: Firma, Darstellung & Anpassen, Buchhaltung & Texte (mit Buchhaltung, Rechnungen, Angebote, Mail, Aufträge), Sicherung, Passwörter, Versionen',

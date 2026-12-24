@@ -35,6 +35,10 @@ def finalize(db, did):
     new_status = "Offen" if d["typ"] == "Rechnung" else "Gesendet"
     db.run("UPDATE documents SET pdf_pfad=?, status=CASE WHEN status='Entwurf' THEN ? ELSE status END WHERE id=?",
            (path.relative_to(db.data_dir).as_posix(), new_status, did))
+    if db.doc_paid(did):                        # korrigierte Rechnung, die schon (teilweise) bezahlt ist
+        db.refresh_payment_status(did)
+    elif d["bezahlt_ohne_buchung"]:
+        db.run("UPDATE documents SET status='Bezahlt', bezahlt_am=? WHERE id=?", (heute_iso(), did))
     return db.one("SELECT * FROM documents WHERE id=?", (did,))
 
 

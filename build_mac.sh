@@ -21,7 +21,7 @@ echo "Python $PYV · $(uname -m)"
 python3 -m venv .venv-mac
 source .venv-mac/bin/activate
 pip install -q --upgrade pip
-pip install -q "PySide6>=6.6" "openpyxl>=3.1" "pypdf>=4.0" "segno>=1.5" pyinstaller
+pip install -q "PySide6>=6.6" "openpyxl>=3.1" "pypdf>=4.0" "segno>=1.5" "cryptography>=42" "pdfminer.six>=20240706" pyinstaller
 # für den Passwort-Tresor im Mail-Fenster; fehlt ein fertiges Paket für diesen Mac, geht es ohne weiter
 pip install -q --only-binary=:all: "cryptography>=42" || echo "Hinweis: cryptography nicht verfügbar"
 
@@ -41,7 +41,7 @@ iconutil -c icns build/icon.iconset -o build/Quittly.icns
 # Bauen – NUR Schriften und Standard-Icon kommen mit, keine privaten Daten (app/assets/private bleibt draußen)
 rm -rf dist build/Quittly
 VERSION=$(python3 -c 'import re; print(re.search(r"VERSION = \"(.+?)\"", open("app/core.py", encoding="utf-8").read()).group(1))')
-pyinstaller --noconfirm --windowed --name Quittly \
+pyinstaller --noconfirm --windowed --name Quittly --collect-data pdfminer \
   --icon build/Quittly.icns \
   --osx-bundle-identifier at.quittly.app \
   --add-data "app/assets/fonts:app/assets/fonts" \

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 
-IMPORT_ENDUNGEN = (".csv", ".xlsx", ".xls", ".sta", ".mt940", ".940", ".xml", ".camt")
+IMPORT_ENDUNGEN = (".csv", ".json", ".xlsx", ".zip", ".pdf", ".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff")
 
 
 def payload(ev):

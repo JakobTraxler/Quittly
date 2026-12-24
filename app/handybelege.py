@@ -6,19 +6,14 @@ import re
 import shutil
 import stat
 import sys
-import tempfile
 import time
 from datetime import date, datetime
 from pathlib import Path
 
-from PySide6.QtCore import QFile, QFileSystemWatcher, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSplitter,
-                               QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QFile, QFileSystemWatcher, QObject, QTimer, Signal
+from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
 
-from . import theme as T
-from .core import eur, iso_to_de
-from .icons import icon, search_icon
+from .icons import icon
 
 ENDUNGEN = {".pdf", ".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff"}
 HEIC = {".heic", ".heif"}
@@ -298,270 +293,8 @@ class Waechter(QObject):
                                                   "Übersicht → „Was ist noch zu tun?“", 12000)
 
 
-# ---------------------------------------------------------------- Fenster
-class HandyDialog(QDialog):
-    def __init__(self, main, parent=None):
-        super().__init__(parent or main)
-        from .dialogs import DialogHeader
-        from .preview import FilePreview
-        self.main, self.db = main, main.db
-        self.changed_any = False
-        self.tmp = Path(tempfile.mkdtemp(prefix="quittly_belege_"))
-        self._fertig = {}                    # Original → Datei zum Übernehmen (HEIC → JPG)
-        self.setWindowTitle("Handy-Belege")
-        self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
-        self.resize(1240, 760)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 16, 22, 14)
-        self.head = DialogHeader("clip", "#0f766e", "Handy-Belege", "")
-        lay.addWidget(self.head)
-        sp = QSplitter(Qt.Horizontal)
-        # links: Dateien
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
-        self.list = QListWidget()
-        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.list.setIconSize(QSize(18, 18))
-        self.list.itemSelectionChanged.connect(self.selected)
-        ll.addWidget(self.list, 1)
-        h = QLabel("Mehrere Seiten? Mit Strg (Mac: ⌘) auswählen und gemeinsam zuordnen.")
-        h.setObjectName("hint")
-        h.setWordWrap(True)
-        ll.addWidget(h)
-        sp.addWidget(left)
-        # Mitte: Vorschau
-        self.view = FilePreview("handybelege", self, "Beleg links anklicken")
-        sp.addWidget(self.view)
-        # rechts: zuordnen
-        right = QWidget()
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(6, 0, 0, 0)
-        rl.setSpacing(8)
-        nr = QHBoxLayout()
-        self.b_neu = QPushButton("+ Neue Ausgabe")
-        self.b_neu.setObjectName("primary")
-        self.b_neu.clicked.connect(lambda: self.new_booking("A"))
-        self.b_ein = QPushButton("+ Neue Einnahme")
-        self.b_ein.clicked.connect(lambda: self.new_booking("E"))
-        nr.addWidget(self.b_neu)
-        nr.addWidget(self.b_ein)
-        nr.addStretch()
-        rl.addLayout(nr)
-        rl.addWidget(QLabel("<b>Oder an eine Buchung hängen</b>"))
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Alle Buchungen durchsuchen …")
-        search_icon(self.search)
-        self.search.setClearButtonEnabled(True)
-        self.search.textChanged.connect(self.fill_bookings)
-        rl.addWidget(self.search)
-        self.cap = QLabel()
-        self.cap.setObjectName("hint")
-        self.cap.setWordWrap(True)
-        rl.addWidget(self.cap)
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Datum", "Beschreibung", "Betrag"])
-        self.table.verticalHeader().hide()
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setShowGrid(False)
-        hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        self.table.setColumnWidth(0, 92)
-        self.table.setColumnWidth(2, 100)
-        self.table.itemSelectionChanged.connect(self.buttons)
-        self.table.doubleClicked.connect(lambda *_: self.attach())
-        rl.addWidget(self.table, 1)
-        self.b_an = QPushButton("An diese Buchung hängen")
-        self.b_an.setIcon(icon("clip", T.accent(), 16))
-        self.b_an.clicked.connect(self.attach)
-        rl.addWidget(self.b_an)
-        sp.addWidget(right)
-        sp.setSizes([230, 560, 430])
-        lay.addWidget(sp, 1)
-        foot = QFrame()
-        foot.setObjectName("dlgFoot")
-        fl = QHBoxLayout(foot)
-        fl.setContentsMargins(0, 12, 0, 0)
-        self.b_kein = QPushButton("Kein Beleg (wegräumen)")
-        self.b_kein.clicked.connect(self.not_a_receipt)
-        self.b_ord = QToolButton()
-        self.b_ord.setText("Ordner öffnen")
-        self.b_ord.clicked.connect(self.open_folder)
-        cl = QPushButton("Schließen")
-        cl.clicked.connect(self.accept)
-        fl.addWidget(self.b_kein)
-        fl.addWidget(self.b_ord)
-        fl.addStretch()
-        fl.addWidget(cl)
-        lay.addWidget(foot)
-        self.fill()
-
-    # -- Listen
-    def fill(self, zeile=0):
-        self.list.blockSignals(True)
-        self.list.clear()
-        for f in neue_belege(self.main.config):
-            it = QListWidgetItem(icon("rechnung" if f.suffix.lower() == ".pdf" else "bild", "#0f766e", 18),
-                                 f"{f.name}\n{aufnahmedatum(f):%d.%m.%Y}")
-            it.setData(Qt.UserRole, str(f))
-            it.setToolTip(str(f))
-            self.list.addItem(it)
-        self.list.blockSignals(False)
-        n = self.list.count()
-        self.head.sub.setText(f"{n} Beleg{'' if n == 1 else 'e'} warte{'t' if n == 1 else 'n'} auf Zuordnung" if n else
-                              "Alles zugeordnet – neue Fotos und Scans erscheinen hier von selbst")
-        if n:
-            self.list.setCurrentRow(min(zeile, n - 1))
-        else:
-            self.view.clear("Keine neuen Belege.\n\nScanne am Handy in den eingestellten Ordner,\n"
-                            "dann tauchen sie hier auf.")
-        self.selected()
-
-    def files(self):
-        its = sorted(self.list.selectedItems(), key=self.list.row)
-        return [Path(i.data(Qt.UserRole)) for i in its]
-
-    def selected(self):
-        fs = self.files()
-        if fs:
-            f = self.prepared(fs[0], still=True)
-            self.view.show_file(f or fs[0])
-        self.fill_bookings()
-
-    def fill_bookings(self, *_):
-        fs, q = self.files(), self.search.text().strip().lower()
-        tag = aufnahmedatum(fs[0]) if fs else date.today()
-        rows = []
-        for b in self.db.bookings():
-            name = (b["kat_name"] or "")
-            if q:
-                if q not in f"{b['beschreibung'] or ''} {b['notiz'] or ''} {iso_to_de(b['datum'])} {eur(b['betrag'])}".lower():
-                    continue
-            elif b["art"] != "A" or b["n_belege"] or name.startswith(("Privat", "Storno")):
-                continue
-            try:
-                abst = abs((date.fromisoformat(b["datum"][:10]) - tag).days)
-            except (ValueError, TypeError):
-                abst = 9999
-            rows.append((abst, b))
-        rows.sort(key=lambda x: x[0])
-        self.cap.setText("Suchergebnis" if q else f"Ausgaben ohne Beleg, am nächsten zum {tag:%d.%m.%Y} zuerst:")
-        t = self.table
-        t.setRowCount(0)
-        for _a, b in rows[:80]:
-            r = t.rowCount()
-            t.insertRow(r)
-            a = QTableWidgetItem(iso_to_de(b["datum"]))
-            a.setData(Qt.UserRole, b["id"])
-            c = QTableWidgetItem(("+" if b["art"] == "E" else "−") + eur(b["betrag"]))
-            c.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            m = QTableWidgetItem((b["beschreibung"] or "") + (f"  ({b['n_belege']} Beleg{'e' if b['n_belege'] > 1 else ''})"
-                                                              if b["n_belege"] else ""))
-            for i, it in enumerate((a, m, c)):
-                t.setItem(r, i, it)
-        self.buttons()
-
-    def buttons(self):
-        on = bool(self.files())
-        for b in (self.b_neu, self.b_ein, self.b_kein):
-            b.setEnabled(on)
-        self.b_an.setEnabled(on and self.table.currentRow() >= 0 and bool(self.table.selectedItems()))
-
-    # -- Übernehmen
-    def prepared(self, f, still=False):
-        """Datei zum Übernehmen: iPhone-Fotos als JPG, sonst das Original. None = noch nicht fertig geladen."""
-        if not _lesbar(f):
-            if not still:
-                QMessageBox.information(self, "Noch nicht fertig", f"„{f.name}“ wird gerade noch aus der Cloud geladen (oder "
-                                        "ist beschädigt). Bitte in einer Minute noch einmal versuchen.")
-            return None
-        if f.suffix.lower() not in HEIC:
-            return f
-        if f not in self._fertig:
-            ziel = self.tmp / f"{f.stem}.jpg"
-            self._fertig[f] = ziel if heic_zu_jpg(f, ziel) else f
-        return self._fertig[f]
-
-    def _pairs(self):
-        out = []
-        for f in self.files():
-            p = self.prepared(f)
-            if p is None:
-                return []
-            out.append((f, p))
-        return out
-
-    def _finish(self, bid, pairs):
-        """Nur wegräumen, was nachweislich unverändert in Quittly angekommen ist."""
-        da = []
-        for a in self.db.attachments(bid):
-            p = self.db.data_dir / a["pfad"]
-            if p.exists():
-                da.append(_pruefsumme(p))
-        self.view.release()
-        zeile = min((self.list.row(i) for i in self.list.selectedItems()), default=0)
-        offen = [f.name for f, p in pairs if _pruefsumme(p) in da and not aufraeumen(self.main.config, f)]
-        if offen:
-            QMessageBox.warning(self, "Nicht weggeräumt", "Der Beleg ist übernommen, aber das Original ließ sich nicht "
-                                f"verschieben: {', '.join(offen)}\n\nIst die Datei noch in einem anderen Programm offen?")
-        self.changed_any = True
-        self.fill(zeile)
-
-    def new_booking(self, art):
-        from .dialogs import BookingDialog
-        pairs = self._pairs()
-        if not pairs:
-            return
-        dlg = BookingDialog(self.db, art, parent=self, defaults=dict(datum=aufnahmedatum(pairs[0][0]).isoformat(),
-                                                                     zahlungsart="Bar"))
-        dlg.add_new_files([str(p) for _f, p in pairs])
-        if dlg.exec() and dlg.bid:
-            self._finish(dlg.bid, pairs)
-
-    def attach(self):
-        r = self.table.currentRow()
-        if r < 0 or not self.files():
-            return
-        pairs = self._pairs()
-        if not pairs:
-            return
-        bid = self.table.item(r, 0).data(Qt.UserRole)
-        try:
-            for _f, p in pairs:
-                self.db.add_attachment_file(bid, p)
-        except OSError as e:
-            QMessageBox.warning(self, "Beleg nicht übernommen", f"{e}\n\nDas Original bleibt im Ordner.")
-        self._finish(bid, pairs)
-
-    def not_a_receipt(self):
-        fs = self.files()
-        wohin = "in den Papierkorb" if self.main.config.get("handy_danach") == "papierkorb" else f"nach „{ERLEDIGT}“"
-        if not fs or QMessageBox.question(self, "Kein Beleg?", f"{len(fs)} Datei{'en' if len(fs) > 1 else ''} ohne Buchung "
-                                          f"{wohin} verschieben?") != QMessageBox.Yes:
-            return
-        self.view.release()
-        zeile = min((self.list.row(i) for i in self.list.selectedItems()), default=0)
-        for f in fs:
-            aufraeumen(self.main.config, f)
-        self.changed_any = True
-        self.fill(zeile)
-
-    def open_folder(self):
-        from .dialogs import open_file
-        p = ordner(self.main.config)
-        if p and p.is_dir():
-            open_file(p)
-
-    def done(self, r):
-        self.view.release()
-        shutil.rmtree(self.tmp, ignore_errors=True)
-        super().done(r)
-
-
-def oeffnen(main, parent=None):
-    """Handy-Belege öffnen – beim ersten Mal zuerst den Ordner einstellen."""
+def bereit(main, parent=None):
+    """Ist ein Ordner eingestellt und erreichbar? Beim ersten Mal wird er hier eingerichtet."""
     p = ordner(main.config)
     parent = parent or main
     if p and not p.is_dir():
@@ -587,11 +320,15 @@ def oeffnen(main, parent=None):
             fertig.append(1)
         if not fertig:
             return False
-    dlg = HandyDialog(main, parent)
-    dlg.exec()
-    if hasattr(main, "handy"):
-        main.handy.pruefen()
-    main.changed()
+    return True
+
+
+def oeffnen(main, parent=None):
+    """Handy-Belege im Importfenster öffnen."""
+    if not bereit(main, parent):
+        return False
+    from .importfenster import ImportDialog
+    ImportDialog(main, handy=True).exec()
     return True
 
 

@@ -29,8 +29,10 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 **Buchhaltung**
 - Einnahmen & Ausgaben mit Kategorien nach dem österreichischen E1a-Formular, Belege (PDF/Foto) direkt anhängen –
   auch einfach per Drag & Drop auf die Buchung
-- Kontoauszug importieren (CSV/Excel), automatische Kategorie-Regeln, Zahlungen mit Rechnungen abgleichen –
-  auch Sammel- und Teilzahlungen
+- Ein Importfenster für alles: Kontoauszug (CSV/Excel), Rechnungen, Belege, Fotos und Scans, auch gemischt. Quittly liest
+  die Dateien und macht Vorschläge, gespeichert wird erst nach deiner Bestätigung
+- Optional: KI-Erkennung für Belege, läuft nur auf dem eigenen Computer (einmaliger Download, ein Knopf)
+- Automatische Kategorie-Regeln, Zahlungen mit Rechnungen abgleichen – auch Sammel- und Teilzahlungen
 - Abschreibung (AfA), geringwertige Wirtschaftsgüter, Privatanteile, wiederkehrende Buchungen
 - Handy-Belege: am Handy in einen Cloud-Ordner scannen (PDF, JPG, PNG, HEIC), am PC zuordnen
 - Equipment mit Garantie und Erinnerung vor Ablauf, Kontostand mit dem echten Konto abgleichen
@@ -39,7 +41,9 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Export: Einnahmen-Ausgaben-Rechnung, E1a-Kennzahlen, ZIP für die Steuerberatung
 
 **Rechnungen & Angebote**
-- Eigene Vorlagen mit Logo und Farben, Nummernformat zum Zusammenklicken, Kleinunternehmer-Hinweis
+- Vorlagen-Editor: Elemente frei verschieben, Texte, Linien, Bilder, Schriften und Farben; Vorlage aus einer
+  vorhandenen Rechnung erstellen
+- Nummernformat zum Zusammenklicken, Kleinunternehmer-Hinweis
 - Fertige Rechnungen sind gesperrt: Änderungen nur über Storno oder Korrektur
 - Fälligkeitsdatum oder „sofort fällig“, Zahlungstext pro Rechnung änderbar
 - QR-Code zum Bezahlen (EPC/SEPA), Mahnungen, Storno/Korrektur, E-Mail-Versand
@@ -53,7 +57,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Rechnungen aus dem Auftrag werden mit Fahrten, Mietmaterial und Verlängerung vorbefüllt
 
 **Kalkulation & Zeiterfassung**
-- Grunddaten: Stundensätze pro Tätigkeit, Equipment-Abnutzung pro Einsatz, Fixkosten – und dein Mindest-Stundensatz
+- Drei Fragen in den Grunddaten, daraus dein Mindest-Stundensatz; Nachkalkulation mit den echten Zeiten des Auftrags
 - Kalkulationen aus Leistungen, Equipment, Material und Fahrt; daraus mit einem Klick ein Produkt, Angebot oder
   eine Rechnung (pauschal, vereinfacht oder detailliert – interne Kosten sieht der Kunde nie)
 - Timer pro Auftrag (Start/Pause/Stopp, läuft auch bei geschlossenem Fenster), Wert der Arbeit nach Tätigkeit,
@@ -89,7 +93,9 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 | ![Kalkulation](docs/screenshots/kalkulation.png) | ![Zeiterfassung](docs/screenshots/zeiterfassung.png) |
 | **Kalkulation** – Leistungen, Equipment, Stundenlohn | **Zeiterfassung** – Timer pro Auftrag |
 | ![Filter](docs/screenshots/filter-monate.png) | ![Stundensatz](docs/screenshots/stundensatz.png) |
-| **Filter & Monatsgruppen** mit Zwischensummen | **Produkte & Preise** – Vorlagen und Stundensatz-Rechner |
+| **Filter & Monatsgruppen** mit Zwischensummen | **Grunddaten** – was du pro Stunde verlangen musst |
+| ![Importieren](docs/screenshots/importieren.png) | ![Vorlagen-Editor](docs/screenshots/vorlagen-editor.png) |
+| **Importieren** – alles in ein Fenster, Vorschläge bestätigen | **Vorlagen-Editor** – eigenes Rechnungslayout |
 | ![Handy-Belege](docs/screenshots/handybelege.png) | ![Steuer-Wiki](docs/screenshots/steuerwiki.png) |
 | **Handy-Belege** – scannen, zuordnen, fertig | **Steuer-Wiki** – Regeln mit Suche |
 | ![Fahrtenbuch](docs/screenshots/fahrtenbuch.png) | ![Suche](docs/screenshots/suche.png) |
@@ -113,8 +119,8 @@ Schon bei sevdesk? Quittly kann den sevdesk-Export (Buchungsstapel + Belege) üb
 
 Alle Daten (Buchungen, Rechnungen, Belege, Sicherungen) liegen **nur lokal** in deinem Datenordner.
 Quittly hat kein Konto und keinen Server. Ins Internet geht es nur für die Karte im Fahrtenbuch
-(eingegebene Adressen gehen dabei an Kartendienste wie OpenStreetMap), für die Update-Suche (GitHub) und wenn du
-das eingebaute Mail-Fenster benutzt.
+(eingegebene Adressen gehen dabei an Kartendienste wie OpenStreetMap), für die Update-Suche (GitHub), für den einmaligen Download der KI,
+falls du sie einrichtest, und wenn du das eingebaute Mail-Fenster benutzt.
 
 ## Bitte vorher lesen
 

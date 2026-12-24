@@ -6,7 +6,7 @@ import shutil
 from datetime import date, datetime
 from pathlib import Path
 
-from .core import heute_iso
+from .core import heute_iso, summe
 
 NUM = r"-?[\d.]+,\d{2}"
 
@@ -57,12 +57,32 @@ def _parse_items(lines):
     return items
 
 
-def parse_invoice_pdf(path):
-    """Liest eine Rechnung/ein Angebot (sevdesk- oder eigenes Layout) aus. Gibt ein dict zurück."""
-    from pypdf import PdfReader
-    reader = PdfReader(str(path))
+def _nr_gueltig(s, kundennummer=""):
+    """Eine Rechnungsnummer enthält eine Ziffer und ist weder Datum noch Kundennummer noch eine Überschrift."""
+    return bool(s) and bool(re.search(r"\d", s)) and not re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{2,4}|" + NUM, s) and s != (kundennummer or None)
+
+
+def parse_invoice_pdf(path, db=None, erk=None, gelesen=None):
+    """Liest eine Rechnung/ein Angebot aus – das eigene und das sevdesk-Layout genau, alle anderen (auch Fotos) über die allgemeine
+    Belegerkennung. erk/gelesen: schon vorhandenes Ergebnis aus dem Importfenster. Gibt ein dict zurück."""
+    from . import erkennung
+    if gelesen is None:
+        gelesen = erkennung.lesen(path)
+    if erk is None:
+        erk = erkennung.deuten(gelesen, db)
     norm = lambda t: re.sub(r"[ \t]+", " ", t or "")
-    text = "\n".join(norm(p.extract_text()) for p in reader.pages)
+    reader = None
+    if str(path).lower().endswith(".pdf"):
+        from pypdf import PdfReader
+        try:
+            reader = PdfReader(str(path))
+            text = "\n".join(norm(p.extract_text()) for p in reader.pages)
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(gelesen.fehler or "Das PDF ist beschädigt.") from e
+        if not text.strip():
+            text, reader = gelesen.text, None
+    else:
+        text = gelesen.text
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     res = dict(datei=str(path), typ="Rechnung", nummer="", datum="", lieferdatum="", faellig="",
                kundennummer="", empfaenger="", items=[], total=None, warnungen=[])
@@ -99,6 +119,14 @@ def parse_invoice_pdf(path):
         if v and not res[key]:
             res[key] = _de_date(v)
     res["kundennummer"] = find(r"Kundennummer\s*(\S+)")
+    if not _nr_gueltig(res["kundennummer"]):
+        res["kundennummer"] = erk["kundennummer"]
+    if not _nr_gueltig(res["nummer"], res["kundennummer"]):
+        res["nummer"] = erk["nummer"]
+    elif erk["nummer"] and erk["nummer"] != res["nummer"] and erk.get("ki"):
+        res["warnungen"].append(f"Nummer bitte prüfen (die KI liest {erk['nummer']}).")
+    for k in ("datum", "lieferdatum", "faellig"):
+        res[k] = res[k] or erk[k]
     t = find(r"Gesamtbetrag brutto\s*(" + NUM + r")")
     if not t:      # andere Layouts: letzter „Gesamt/Summe/Total …“-Betrag
         hits = re.findall(r"(?i)(?:Gesamtbetrag|Rechnungsbetrag|Endbetrag|Gesamtsumme|zu zahlen|Summe|Gesamt|Total)"
@@ -106,6 +134,8 @@ def parse_invoice_pdf(path):
         t = hits[-1] if hits else ""
     if t:
         res["total"] = _amount(t)
+    if erk["betrag"] is not None and (res["total"] is None or not find(r"Gesamtbetrag brutto\s*(" + NUM + r")")):
+        res["total"] = erk["betrag"]
     if not res["datum"]:
         v = find(r"(?i)datum\s*[:]?\s*(\d{1,2}\.\d{1,2}\.\d{4})") or find(r"(\d{1,2}\.\d{1,2}\.\d{4})")
         if v:
@@ -133,14 +163,19 @@ def parse_invoice_pdf(path):
         if rn and sl:
             res["empfaenger"] = "\n".join(lines[sl[-1] + 2:rn][:7])
 
+    if not res["empfaenger"]:
+        res["empfaenger"] = _empfaenger(gelesen, db) or erk["empfaenger"]
     res["items"] = _parse_items(lines)
-    s = sum(it["menge"] * it["preis"] for it in res["items"])
-    if not res["items"] or (res["total"] is not None and abs(s - res["total"]) > 0.01):
+    s = summe(res["items"])
+    if reader and (not res["items"] or (res["total"] is not None and abs(s - res["total"]) > 0.01)):
         layout = "\n".join(norm(p.extract_text(extraction_mode="layout")) for p in reader.pages)
         alt = _parse_items([l.strip() for l in layout.splitlines() if l.strip()])
-        if alt and (res["total"] is None or abs(sum(i["menge"] * i["preis"] for i in alt) - res["total"]) < 0.01):
+        if alt and (res["total"] is None or abs(summe(alt) - res["total"]) < 0.01):
             res["items"] = alt
-    s = sum(it["menge"] * it["preis"] for it in res["items"])
+    if erk["positionen"] and (not res["items"] or (res["total"] is not None and abs(summe(res["items"]) - res["total"]) > 0.01)) \
+            and res["total"] is not None and abs(summe(erk["positionen"]) - res["total"]) < 0.01:
+        res["items"] = erk["positionen"]                    # von der KI gelesen und die Summe stimmt
+    s = summe(res["items"])
     if not res["items"] or (res["total"] is not None and abs(s - res["total"]) > 0.01):
         if res["items"]:
             res["warnungen"].append("Positionen ergeben nicht die Gesamtsumme – als eine Position übernommen.")
@@ -156,6 +191,35 @@ def parse_invoice_pdf(path):
     if not res["faellig"]:
         res["faellig"] = res["datum"]
     return res
+
+
+def _empfaenger(g, db):
+    """Adressblock in fremden Layouts: PLZ-Zeile links im oberen Drittel suchen und die Zeilen darüber dazunehmen."""
+    if not g.woerter:
+        return ""
+    eigen, ich = "", []
+    if db:
+        o = db.own_contact()
+        ich = [re.sub(r"\W", "", x or "").lower() for x in (o["firma"], o["name"], o["strasse"], db.setting("firmenname"))]
+        ich = [x for x in ich if len(x) >= 5]
+        eigen = re.sub(r"\W", "", f"{o['plz'] or ''}{o['ort'] or ''}").lower()
+    ws = [w for w in g.woerter if w.s == 0]
+    hoch, breit = max(w.y1 for w in ws), max(w.x1 for w in ws)
+    from .erkennung import _zeilen
+    links = _zeilen([w for w in ws if w.x0 < breit * 0.5 and w.y0 < hoch * 0.5])
+    txt = [" ".join(w.t for w in z) for z in links]
+    for i, t in enumerate(txt):
+        if re.match(r"^(A-|D-|CH-)?\d{4,5}\s+[A-ZÄÖÜ]", t) and re.sub(r"\W", "", t).lower() != eigen and i:
+            block = [t]
+            for j in range(i - 1, max(i - 6, -1), -1):
+                h = links[j + 1][0].y1 - links[j + 1][0].y0
+                if links[j + 1][0].y0 - links[j][0].y1 > 1.3 * h or re.search(r"\s[/·•|]\s|@|www", txt[j]) \
+                        or any(x in re.sub(r"\W", "", txt[j]).lower() for x in ich):
+                    break
+                block.insert(0, txt[j])
+            if len(block) >= 2:
+                return "\n".join(block)
+    return ""
 
 
 def contact_from_address(empfaenger, kundennummer=""):
@@ -220,6 +284,28 @@ def import_invoice(db, r, status="Offen", bezahlt_am=None, contact=None):
     return _import_invoice_doc(db, r, status, bezahlt_am, cid)
 
 
+def bild_als_pdf(bild, ziel):
+    """Foto einer Rechnung als A4-PDF ablegen."""
+    import tempfile
+    from PySide6.QtCore import QMarginsF, QRect
+    from PySide6.QtGui import QImage, QPageLayout, QPageSize, QPainter, QPdfWriter
+    from .erkennung import bild_vorbereiten
+    with tempfile.TemporaryDirectory() as t:
+        b = bild_vorbereiten(bild, t, 2600)
+        img = QImage(str(b)) if b else QImage()
+    if img.isNull():
+        raise ValueError("Das Bild lässt sich nicht öffnen")
+    w = QPdfWriter(str(ziel))
+    w.setPageSize(QPageSize(QPageSize.A4))
+    w.setPageOrientation(QPageLayout.Landscape if img.width() > img.height() else QPageLayout.Portrait)
+    w.setPageMargins(QMarginsF(0, 0, 0, 0))
+    p = QPainter(w)
+    f = min(w.width() / img.width(), w.height() / img.height())
+    b, h = int(img.width() * f), int(img.height() * f)
+    p.drawImage(QRect((w.width() - b) // 2, (w.height() - h) // 2, b, h), img)
+    p.end()
+
+
 def _resolve_contact(db, contact):
     kind = contact[0]
     if kind == "link":
@@ -242,7 +328,9 @@ def _import_invoice_doc(db, r, status, bezahlt_am, cid):
     d = db.one("SELECT * FROM documents WHERE id=?", (did,))
     target = docops.pdf_target(db, d)
     target.parent.mkdir(parents=True, exist_ok=True)
-    if Path(r["datei"]).resolve() != target.resolve():
+    if Path(r["datei"]).suffix.lower() != ".pdf":
+        bild_als_pdf(r["datei"], target)
+    elif Path(r["datei"]).resolve() != target.resolve():
         shutil.copy2(r["datei"], target)
     db.run("UPDATE documents SET pdf_pfad=?, status=? WHERE id=?",
            (target.relative_to(db.data_dir).as_posix(), "Offen" if status == "Bezahlt" else status, did))
@@ -306,7 +394,7 @@ def create_excel_template(db, path, rows=500):
         "   Unbekannte Kontakte werden beim Import automatisch angelegt.",
         "4. Privatanteil nur bei Ausgaben, die du auch privat nutzt (z. B. 60 für 60 %).",
         "5. Beleg: vollständiger Pfad zur Datei, z. B. C:\\Users\\Name\\Downloads\\Rechnung.pdf",
-        "6. Speichern, dann im Programm: Einnahmen oder Ausgaben → „Aus Excel importieren …“.",
+        "6. Speichern und in Quittly links unten bei „Importieren“ hineinziehen.",
         "",
         "Bereits importierte Zeilen werden beim erneuten Import automatisch übersprungen.",
     ]:
@@ -323,6 +411,7 @@ def read_excel(db, path):
     ws = wb["Buchungen"] if "Buchungen" in wb.sheetnames else wb.active
     head = [str(c.value or "").strip() for c in ws[1]]
     idx = {h: head.index(h) for h in HEADERS if h in head}
+    gesehen = {}
     out = []
     for n, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
         get = lambda h: row[idx[h]] if h in idx and idx[h] < len(row) else None
@@ -376,7 +465,7 @@ def read_excel(db, path):
             beleg = ""
         beschr = str(get("Beschreibung") or "").strip()
         notiz = str(get("Notiz") or "").strip()
-        ref = "xl:" + hashlib.sha1(f"{art}|{datum}|{betrag}|{beschr}".encode()).hexdigest()
+        ref = eindeutig("xl:" + hashlib.sha1(f"{art}|{datum}|{betrag}|{beschr}".encode()).hexdigest(), gesehen)
         if not fehler and db.one("SELECT 1 FROM bookings WHERE bank_ref=?", (ref,)):
             hinweis.append("schon importiert – wird übersprungen")
         out.append(dict(zeile=n, fehler=fehler, hinweis=hinweis, ref=ref, kontakt=kontakt, beleg=beleg,
@@ -406,6 +495,13 @@ def import_excel_rows(db, rows):
     return n
 
 
+def eindeutig(ref, gesehen):
+    """Zwei gleiche Umsätze am selben Tag (z. B. zweimal Parken) in einer Datei sind zwei Umsätze: der zweite bekommt „#2“.
+    Beim nächsten Import derselben Datei entstehen dieselben Kennungen, also nichts doppelt."""
+    gesehen[ref] = n = gesehen.get(ref, 0) + 1
+    return ref if n == 1 else f"{ref}#{n}"
+
+
 # ====================================================================== Bank-JSON (George u. a.)
 def _pick(obj, *keys):
     for k in keys:
@@ -431,7 +527,7 @@ def parse_bank_json(path):
                 break
     if not isinstance(data, list):
         raise ValueError("In der JSON-Datei wurde keine Liste von Umsätzen gefunden.")
-    out = []
+    out, gesehen = [], {}
     for t in data:
         if not isinstance(t, dict):
             continue
@@ -461,7 +557,8 @@ def parse_bank_json(path):
                   "purpose"),
             _pick(t, "note", "additionalTexts.text1", "bookingTypeTranslation")) if x)
         tid = _pick(t, "transactionId", "id", "referenceNumber", "bookingId")
-        ref = "js:" + (str(tid) if tid else hashlib.sha1(f"{datum}|{betrag:.2f}|{text}|{zusatz}".encode()).hexdigest())
+        ref = "js:" + str(tid) if tid else eindeutig(
+            "js:" + hashlib.sha1(f"{datum}|{betrag:.2f}|{text}|{zusatz}".encode()).hexdigest(), gesehen)
         out.append(dict(datum=datum, betrag=betrag, text=text or zusatz, zusatz=zusatz if text else "", ref=ref))
     return out
 
@@ -516,78 +613,3 @@ def bank_followups(db, booking_ids):
     rules = [dict(muster=k, anzahl=len(v)) for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))
              if len(v) >= 2]
     return contacts, rules[:15]
-
-
-# ---------------------------------------------------------------- Belegerkennung (PDF)
-def read_receipt(path):
-    """Betrag, Datum und Händler aus einem PDF-Beleg lesen (Vorschlag – kein OCR für Fotos).
-    Ergebnis: dict(betrag=float|None, datum='YYYY-MM-DD'|None, haendler=str)."""
-    import re as _re
-    from datetime import date as _d
-    out = dict(betrag=None, datum=None, haendler="")
-    if not str(path).lower().endswith(".pdf"):
-        return out
-    try:
-        from pypdf import PdfReader
-        text = "\n".join((p.extract_text() or "") for p in PdfReader(str(path)).pages[:3])
-    except Exception:
-        return out
-    if not text.strip():
-        return out
-    num = r"(-?\d{1,3}(?:[.\s]\d{3})*,\d{2}|-?\d+,\d{2}|-?\d{1,3}(?:,\d{3})*\.\d{2}|-?\d+\.\d{2})"
-
-    def to_f(s):
-        s = s.replace(" ", "")
-        if "," in s and (s.rfind(",") > s.rfind(".")):
-            s = s.replace(".", "").replace(",", ".")
-        else:
-            s = s.replace(",", "")
-        try:
-            return float(s)
-        except ValueError:
-            return None
-    keys = r"(Gesamtbetrag|Rechnungsbetrag|Zahlbetrag|Gesamtsumme|Endbetrag|Summe brutto|Bruttobetrag|" \
-           r"Gesamt\s*\(?brutto\)?|Total|Betrag|Summe|Gesamt|Zu zahlen|Amount due|Grand total)"
-    best = None
-    for line in text.splitlines():
-        if _re.search(keys, line, _re.I) and not _re.search(r"netto|MwSt|USt|Steuer|Rabatt|Zwischen", line, _re.I):
-            vals = [to_f(v) for v in _re.findall(num, line)]
-            vals = [v for v in vals if v and v > 0]
-            if vals:
-                v = max(vals)
-                best = v if best is None or v > best else best
-    if best is None:
-        vals = [to_f(v) for v in _re.findall(num + r"\s*(?:€|EUR)", text)]
-        vals = [v for v in vals if v and v > 0]
-        best = max(vals) if vals else None
-    out["betrag"] = best
-    m = _re.search(r"(?:Rechnungsdatum|Belegdatum|Datum|Date|Invoice date|Ausgestellt am)[:\s]*"
-                   r"(\d{1,2})[./](\d{1,2})[./](\d{2,4})", text, _re.I) or \
-        _re.search(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b", text)
-    if m:
-        d_, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        y += 2000 if y < 100 else 0
-        try:
-            out["datum"] = _d(y, mo, d_).isoformat()
-        except ValueError:
-            pass
-    for line in text.splitlines():
-        l = line.strip()
-        if len(l) >= 3 and not _re.search(r"rechnung|invoice|seite|page|datum|^\d", l, _re.I) and \
-                _re.search(r"[A-Za-zÄÖÜäöü]{3}", l):
-            out["haendler"] = l[:60]
-            break
-    gm = _re.search(r"^\s*([A-Za-zÄÖÜ0-9][\w&.\-]*(?:[ ][\w&.\-]+){0,3}[ ](?:GmbH|AG|KG|OG|e\.U\.|Ltd\.?|Inc\.?|"
-                    r"S\.à r\.l\.|B\.V\.|SE))\b", text, _re.M)
-    if gm:
-        out["haendler"] = gm.group(1).strip()
-    for brand in ("Amazon", "Adobe", "Apple", "Google", "Microsoft", "MediaMarkt", "Thomann", "Hofer", "Billa",
-                  "Spar", "OMV", "IKEA", "Hornbach", "OBI", "Bauhaus", "A1 Telekom", "Magenta", "Drei", "Canva",
-                  "Anthropic", "OpenAI", "Dropbox", "Spotify", "Fotoprofi", "Calumet", "Foto Wolf"):
-        if _re.search(r"\b" + _re.escape(brand) + r"\b", text):
-            if not out["haendler"] or _re.search(r"\d", out["haendler"]) or brand.lower() in text[:400].lower():
-                out["haendler"] = brand
-            break
-    if out["haendler"] and _re.search(r"\d{2,}|-\d", out["haendler"]):
-        out["haendler"] = ""
-    return out

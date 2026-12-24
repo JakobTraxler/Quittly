@@ -2,12 +2,13 @@
 import csv
 import hashlib
 import io
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QDate, QEvent, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
-from PySide6.QtWidgets import (QAbstractItemView, QRadioButton, QApplication, QTabWidget, QCheckBox, QComboBox, QDateEdit, QDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QScrollArea, QRadioButton, QApplication, QTabWidget, QCheckBox, QComboBox, QDateEdit, QDialog,
                                QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
                                QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
@@ -15,8 +16,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QRadioButton, QApplication, QT
                                QTableWidgetItem, QToolButton, QVBoxLayout, QWidget, QMenu)
 
 from .tablekit import SORT as _SORT, SortItem  # Zahlen/Datum richtig sortieren
-from .core import PREISARTEN, eur, iso_to_de
+from .core import PREISARTEN, eur, iso_to_de, summe, zeile
 from .icons import check, icon, img, push, rich, search_icon
+from .hilfe import InfoKnopf, mit_i
+from .kalkulation import grund_positionen, grund_text
 from .imaging import load_pdf_copy
 from . import theme as T
 
@@ -123,15 +126,24 @@ class BookingDialog(QDialog):
         f.addRow("Kategorie", self.kategorie)
         self.sugg = SuggestRow()
         f.addRow("", self.sugg)
+        self.form = f
+        self.gut = QComboBox()
+        self.gut.setToolTip("Rückgabe oder Preisnachlass: die ursprüngliche Ausgabe wählen. Bei Equipment sinkt dadurch der "
+                            "Anschaffungspreis, sonst die passende Kategorie.")
+        self._gut0 = (d.get("gutschrift_zu"), d.get("gutschrift_kat"))
+        if art == "E":
+            f.addRow(mit_i("Gehört zu", "gutschrift"), self.gut)
+            self.kategorie.currentIndexChanged.connect(self._gut_fuellen)
+            self.kontakt.currentIndexChanged.connect(self._gut_fuellen)
         f.addRow("Zahlungsart", self.zahlungsart)
         if art == "A":
-            f.addRow("Privatanteil", self.privat)
-            hint = QLabel("Nur für Dinge, die du auch privat nutzt (z. B. Handy). Abgesetzt wird nur der Rest.")
-            hint.setWordWrap(True)
-            hint.setStyleSheet("color:#8b93a1")
-            f.addRow("", hint)
+            f.addRow(mit_i("Privatanteil", "privatanteil"), self.privat)
         self.job = job_combo(db, (b["job_id"] if b else None) or d.get("job_id"))
         f.addRow("Auftrag", self.job)
+        self.fixk = QCheckBox("Fixkosten – fallen unabhängig von Aufträgen an")
+        self.fixk.setChecked(bool(d.get("fixkosten")))
+        if art == "A":
+            f.addRow("", mit_i(self.fixk, "fixhaken"))
         f.addRow("Notiz", self.notiz)
 
         # --- Mehr: Leistungsdatum, Steuerjahr, privat
@@ -203,6 +215,11 @@ class BookingDialog(QDialog):
             row.addWidget(btn)
         row.addStretch()
         bl.addLayout(row)
+        from .ki import KiZeile
+        self.ki = KiZeile(db, self)
+        self.ki.fertig.connect(self._ki_fertig)
+        self._ki_items = []
+        bl.addWidget(self.ki)
         if b:
             for a in db.attachments(b["id"]):
                 it = QListWidgetItem(icon("clip", T.accent(), 16), Path(a['pfad']).name)
@@ -217,11 +234,17 @@ class BookingDialog(QDialog):
         lay.addWidget(DialogHeader("buchungen", col, ("Einnahme" if art == "E" else "Ausgabe")
                                    + (f": {b['beschreibung']}" if b and b["beschreibung"] else
                                       (" bearbeiten" if b else " erfassen")), sub))
-        lay.addLayout(f)
-        lay.addWidget(box)
+        innen = QWidget()
+        il = QVBoxLayout(innen)
+        il.setContentsMargins(0, 0, 4, 0)
+        il.addLayout(f)
+        il.addWidget(box)
+        il.addStretch(1)
+        lay.addWidget(Rollflaeche(innen), 1)
         lay.addWidget(dialog_footer([], "Speichern", self.save, "Abbrechen", self.reject))
         self.extra = d
         self._bid_existing = bool(b)
+        self._gut_fuellen()
 
     @staticmethod
     def _hint(text):
@@ -229,6 +252,55 @@ class BookingDialog(QDialog):
         h.setWordWrap(True)
         h.setObjectName("hint")
         return h
+
+    def _ist_gutschrift(self):
+        return self.art == "E" and self.kategorie.currentText().startswith("Storno")
+
+    def _gut_fuellen(self, *_):
+        """Zu welcher Ausgabe gehört die Gutschrift? Passende zuerst, darunter ganze Kategorien."""
+        if self.art != "E":
+            return
+        an = self._ist_gutschrift()
+        self.form.setRowVisible(self.gut, an)
+        if not an:
+            return
+        db = self.db
+        alt = self.gut.currentData() if self.gut.count() else None
+        if alt is None:
+            zu, kat = self._gut0
+            alt = ("b", zu) if zu else ("k", kat) if kat else None
+        cid = self.kontakt.currentData()
+        txt = {w for w in re.findall(r"[a-zäöüß0-9]{4,}", self.beschreibung.text().lower())}
+        rows = db.q("SELECT b.*, c.name kn FROM bookings b LEFT JOIN categories c ON c.id=b.kategorie_id WHERE b.art='A' AND "
+                    "b.datum<=? AND COALESCE(c.name,'') NOT LIKE 'Privat%' AND COALESCE(c.name,'') NOT LIKE 'Storno%' "
+                    "ORDER BY b.datum DESC LIMIT 400", (self.datum.date().toString("yyyy-MM-dd"),))
+
+        def punkte(b):
+            t = (b["beschreibung"] or "").lower() + " " + (b["notiz"] or "").lower()
+            return (3 if cid and b["contact_id"] == cid else 0) + (2 if any(w in t for w in txt) else 0) + \
+                (1 if self.betrag.value() and abs(b["betrag"] - self.betrag.value()) < 0.01 else 0)
+        rows = sorted(rows, key=lambda b: -punkte(b))[:60]
+        if alt and alt[0] == "b" and alt[1] not in {b["id"] for b in rows}:
+            rows += db.q("SELECT b.*, c.name kn FROM bookings b LEFT JOIN categories c ON c.id=b.kategorie_id WHERE b.id=?",
+                         (alt[1],))
+        self.gut.clear()
+        self.gut.addItem("— bitte wählen (sonst: Übrige Ausgaben) —", None)
+        for b in rows:
+            self.gut.addItem(f"{iso_to_de(b['datum'])} · {(b['beschreibung'] or b['kn'] or '')[:40]} · {eur(b['betrag'])}",
+                             ("b", b["id"]))
+        self.gut.insertSeparator(self.gut.count())
+        for c in db.categories("A"):
+            if not c["name"].startswith(("Privat", "Storno", "Nicht zugeordnet", "Abschreibung")):
+                self.gut.addItem("Kategorie: " + c["name"], ("k", c["id"]))
+        for i in range(self.gut.count()):
+            v = self.gut.itemData(i)
+            if alt and v and tuple(v) == tuple(alt):
+                self.gut.setCurrentIndex(i)
+                break
+
+    def _gutschrift(self):
+        v = self.gut.currentData() if self._ist_gutschrift() else None
+        return dict(gutschrift_zu=v[1] if v and v[0] == "b" else None, gutschrift_kat=v[1] if v and v[0] == "k" else None)
 
     def _toggle_more(self):
         self.more.setVisible(not self.more.isVisible())
@@ -269,7 +341,7 @@ class BookingDialog(QDialog):
 
     def update_suggestions(self, *_):
         db, art = self.db, self.art
-        items = []
+        items = list(getattr(self, "_ki_items", []))
         cid = self.kontakt.currentData()
         kat = self.kategorie.currentData()
         if True:
@@ -310,12 +382,12 @@ class BookingDialog(QDialog):
         self.add_new_files([u.toLocalFile() for u in e.mimeData().urls()
                             if u.isLocalFile() and Path(u.toLocalFile()).is_file()])
 
-    def add_new_files(self, files):
+    def add_new_files(self, files, erkennen=True):
         for fn in files:
             it = QListWidgetItem(icon("clip", "#16a34a", 16), f"{Path(fn).name}  (neu)")
             it.setData(Qt.UserRole, ("new", None, fn))
             self.list.addItem(it)
-        if files:
+        if files and erkennen:
             self.recognize(files[0])
 
     def add_file(self):
@@ -324,9 +396,17 @@ class BookingDialog(QDialog):
         self.add_new_files(files)
 
     def recognize(self, fn):
-        """Belegerkennung: leere Felder aus dem PDF vorschlagen (Betrag, Datum, Händler)."""
-        from .importer import read_receipt
-        r = read_receipt(fn)
+        """Belegerkennung: leere Felder aus PDF oder Foto vorschlagen (Betrag, Datum, Händler)."""
+        if self.betrag.value() and self.beschreibung.text().strip():
+            return
+        from . import erkennung
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            r, g = erkennung.erkenne(fn, self.db)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.ki.lesen(g, r)
+        r = dict(betrag=abs(r["betrag"]) if r["betrag"] and r["waehrung"] == "EUR" else None, haendler=r["name"], datum=r["datum"])
         filled = []
         if r["betrag"] and not self.betrag.value():
             self.betrag.setValue(r["betrag"])
@@ -342,6 +422,34 @@ class BookingDialog(QDialog):
         if filled:
             QMessageBox.information(self, "Beleg erkannt", "Aus dem Beleg vorgeschlagen: " + ", ".join(filled)
                                     + ".\nBitte kurz prüfen.")
+
+    def _ki_fertig(self, r):
+        """Was die KI anders oder zusätzlich gelesen hat, erscheint als Knopf. Eingetragen wird es erst beim Anklicken."""
+        items = []
+
+        def dazu(text, fn):
+            def klick(*_):
+                fn()
+                self._ki_items = [x for x in self._ki_items if x[0] != text]
+                QTimer.singleShot(0, self.update_suggestions)
+            items.append((text, klick))
+        if r["betrag"] is not None and r["waehrung"] == "EUR" and abs(abs(r["betrag"]) - self.betrag.value()) > 0.004:
+            dazu(f"KI: Betrag {eur(abs(r['betrag']))}", lambda: self.betrag.setValue(abs(r["betrag"])))
+        if r["datum"] and r["datum"] != self.datum.date().toString("yyyy-MM-dd"):
+            dazu(f"KI: Datum {iso_to_de(r['datum'])}", lambda: self.datum.setDate(QDate.fromString(r["datum"], "yyyy-MM-dd")))
+        text = r["name"] + (f" – {r['text']}" if r["name"] and r["text"] else r["text"])
+        if text and text != self.beschreibung.text().strip():
+            dazu(f"KI: {text[:46]}", lambda: self.beschreibung.setText(text))
+        k = self.db.one("SELECT id FROM categories WHERE art=? AND name=?", (self.art, r["kategorie"])) if r["kategorie"] else None
+        i = self.kategorie.findData(k["id"]) if k else -1
+        if i >= 0 and i != self.kategorie.currentIndex():
+            dazu(f"KI: Kategorie {r['kategorie'][:36]}", lambda: self.kategorie.setCurrentIndex(i))
+        self._ki_items = items
+        self.update_suggestions()
+
+    def done(self, r):
+        self.ki.schluss()
+        super().done(r)
 
     def open_selected(self, *_):
         it = self.list.currentItem()
@@ -372,7 +480,7 @@ class BookingDialog(QDialog):
                     invoice_id=self.extra.get("invoice_id"), bank_ref=self.extra.get("bank_ref"),
                     steuerjahr=self.sj.currentData(),
                     leistungsdatum=self.ld.date().toString("yyyy-MM-dd") if self.ld_on.isChecked() else None,
-                    privat=int(self.priv.isChecked()))
+                    privat=int(self.priv.isChecked()), fixkosten=int(self.fixk.isChecked()), **self._gutschrift())
         self.bid = self.db.save_booking(data, self.bid)
         self.db.set_job("bookings", self.bid, self.job.currentData())
         for aid in self.removed:
@@ -411,28 +519,87 @@ def dominant_color(img):
     return col.name().upper()
 
 
+class Rollflaeche(QScrollArea):
+    """Inhalt eines Fensters, der auf kleinen Bildschirmen scrollt. Knöpfe darunter bleiben so immer sichtbar."""
+
+    def __init__(self, inhalt, mindesthoehe=240):
+        super().__init__()
+        self.mind = mindesthoehe
+        self.setObjectName("rollflaeche")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setWidget(inhalt)
+        self._texte = [x for x in inhalt.findChildren(QLabel) if x.wordWrap()]
+        for x in self._texte:
+            x.installEventFilter(self)
+
+    def eventFilter(self, o, e):
+        if e.type() in (QEvent.Resize, QEvent.Show) and o in self._texte:
+            self._hoehe(o)
+        if e.type() == QEvent.LayoutRequest and o is self.widget():       # nie schmaler als der Inhalt – sonst wird rechts etwas abgeschnitten
+            if self.minimumWidth() != self.maximumWidth():
+                self.setMinimumWidth(o.minimumSizeHint().width() + 14)
+            for x in self._texte:
+                self._hoehe(x)
+        return super().eventFilter(o, e)
+
+    @staticmethod
+    def _hoehe(x):
+        """Umbrochene Texte nur so hoch wie nötig – sonst entstehen darüber und darunter leere Streifen."""
+        h = x.heightForWidth(x.width())
+        if h > 0 and x.maximumHeight() != h:
+            x.setMaximumHeight(h)
+
+    def sizeHint(self):
+        s = self.widget().sizeHint()
+        return QSize(s.width() + 14, s.height() + 4)
+
+    def minimumSizeHint(self):
+        return QSize(self.widget().minimumSizeHint().width() + 14, self.mind)
+
+    @staticmethod
+    def anpassen(dlg):
+        """Beim Öffnen so hoch wie nötig, aber nie höher als der Bildschirm."""
+        if dlg.isMaximized() or not dlg.findChildren(Rollflaeche):
+            return
+        frei = dlg.screen().availableGeometry() if dlg.screen() else None
+        dlg.layout().activate()
+        h = max(dlg.height(), dlg.sizeHint().height())
+        dlg.resize(max(dlg.width(), dlg.minimumSizeHint().width()), min(h, frei.height() - 60) if frei else h)
+
+
 class SuggestRow(QWidget):
     """Eine Zeile mit Vorschlägen als kleine Knöpfe. Nichts wird automatisch übernommen – ein Klick genügt."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.h = QHBoxLayout(self)
-        self.h.setContentsMargins(0, 0, 0, 0)
-        self.h.setSpacing(6)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+        self.zeilen = [QHBoxLayout(), QHBoxLayout(), QHBoxLayout()]
+        for h in self.zeilen:
+            h.setSpacing(6)
+            v.addLayout(h)
         self.setVisible(False)
 
     def set_items(self, items):
-        while self.h.count():
-            it = self.h.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+        for h in self.zeilen:
+            while h.count():
+                it = h.takeAt(0)
+                if it.widget():
+                    it.widget().hide()
+                    it.widget().deleteLater()
+        breit = 0
         for text, fn in items:
             b = push("idee", text, "#2563eb", 14)
             b.setObjectName("suggestChip")
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(fn)
-            self.h.addWidget(b)
-        self.h.addStretch()
+            breit += len(text) + 6
+            self.zeilen[min(breit // 72, 2)].addWidget(b)
+        for h in self.zeilen:
+            h.addStretch()
         self.setVisible(bool(items))
 
 
@@ -592,13 +759,16 @@ class ContactDialog(QDialog):
             self.akte = ContactOverview(db, contact_id, self)
             self.ctabs.addTab(self.akte, "Übersicht")
             pg = QWidget()
-            self.ctabs.addTab(pg, "Stammdaten")
+            self.ctabs.addTab(Rollflaeche(pg), "Stammdaten")
             lay.addWidget(self.ctabs, 1)
             outer, lay = lay, QVBoxLayout(pg)
             lay.setContentsMargins(0, 12, 0, 0)
             self.resize(860, 700)
         else:
-            outer = lay
+            pg = QWidget()
+            lay.addWidget(Rollflaeche(pg), 1)
+            outer, lay = lay, QVBoxLayout(pg)
+            lay.setContentsMargins(0, 0, 4, 0)
         lay.addLayout(top)
         f = QFormLayout()
         self.form = f
@@ -835,7 +1005,7 @@ class DocumentDialog(QDialog):
         kr.addWidget(btn_new)
         top.addLayout(kr, 0, 1)
         top.addWidget(QLabel("Empfänger"), 1, 0, Qt.AlignTop)
-        top.addWidget(self.empf, 1, 1, 3, 1)
+        top.addWidget(self.empf, 1, 1, 3, 1, Qt.AlignTop)
         g2 = QFormLayout()
         name_nr = "Rechnungsnummer" if re_ else "Angebotsnummer"
         if self.draft:
@@ -909,7 +1079,7 @@ class DocumentDialog(QDialog):
         self.table.itemChanged.connect(self.recalc)
         items = db.document_items(doc_id) if d else []
         for it in items:
-            self.add_row(it["beschreibung"], it["details"], it["menge"], it["einheit"], it["preis"])
+            self.add_row(it["beschreibung"], it["details"], it["menge"], it["einheit"], it["preis"], rabatt=it["rabatt"])
         if not items:
             self.add_row("", "", 1, "Pauschal", 0)
         # Positionen per Ziehen umsortieren
@@ -924,7 +1094,7 @@ class DocumentDialog(QDialog):
         fl.addWidget(self.table, 1)
         pr = QHBoxLayout()
         self.btn_add = QPushButton("+ Position")
-        self.btn_add.clicked.connect(lambda: self.add_row("", "", 1, "Pauschal", 0))
+        self.btn_add.clicked.connect(lambda: self.add_row("", "", 1, "Pauschal", 0, at=self._vor_rabatt()))
         self.btn_prod = QToolButton()
         self.btn_prod.setText("+ Aus Produkten ▾")
         self.btn_prod.setPopupMode(QToolButton.InstantPopup)
@@ -936,6 +1106,9 @@ class DocumentDialog(QDialog):
                                  "Grunddaten)")
         self.btn_trip.clicked.connect(self.add_trips)
         self._pending_trips = []
+        self.btn_rab = QPushButton("Rabatt …")
+        self.btn_rab.setToolTip("Rabatt in % oder € als eigene Zeile – der Kunde sieht ihn auf der Rechnung")
+        self.btn_rab.clicked.connect(lambda *_: self.rabatt())
         self.btn_del = QPushButton("− Entfernen")
         self.btn_del.clicked.connect(self.del_row)
         self.btn_up = QPushButton("↑")
@@ -943,7 +1116,7 @@ class DocumentDialog(QDialog):
         self.btn_down = QPushButton("↓")
         self.btn_down.clicked.connect(lambda: self.move_row(1))
         self.sum_label.setStyleSheet("font-size:15px; font-weight:bold")
-        for w in (self.btn_add, self.btn_prod, self.btn_trip, self.btn_del, self.btn_up, self.btn_down):
+        for w in (self.btn_add, self.btn_prod, self.btn_trip, self.btn_rab, self.btn_del, self.btn_up, self.btn_down):
             pr.addWidget(w)
         pr.addStretch()
         pr.addWidget(QLabel("Gesamtbetrag:"))
@@ -1000,7 +1173,7 @@ class DocumentDialog(QDialog):
         pl.addWidget(self.pdfview, 1)
 
         split = QSplitter(Qt.Horizontal)
-        split.addWidget(form)
+        split.addWidget(Rollflaeche(form, 360))
         split.addWidget(prev)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
@@ -1032,6 +1205,10 @@ class DocumentDialog(QDialog):
 
         bb = QHBoxLayout()
         if self.readonly or self.final_edit:
+            self.btn_open = QPushButton("PDF öffnen")
+            self.btn_open.setToolTip("Im PDF-Programm öffnen – dort kannst du auch drucken")
+            self.btn_open.clicked.connect(lambda *_: self.pdf_oeffnen())
+            bb.addWidget(self.btn_open)
             self.btn_export = QPushButton("PDF exportieren …")
             self.btn_export.clicked.connect(lambda: self.action("export"))
             self.btn_mail = push("mail", "Per E-Mail senden …")
@@ -1101,7 +1278,7 @@ class DocumentDialog(QDialog):
         self.recalc()
         if self.readonly:
             for w in (self.kunde, self.empf, self.kdnr, self.datum, self.liefer, self.faellig, self.faellig_on, self.betreff,
-                      self.anrede, self.einl, self.schluss, self.btn_add, self.btn_prod, self.btn_del, self.btn_up,
+                      self.anrede, self.einl, self.schluss, self.btn_add, self.btn_prod, self.btn_rab, self.btn_del, self.btn_up,
                       self.btn_down, btn_new, self.vorlage):
                 w.setEnabled(False)
             self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -1237,7 +1414,7 @@ class DocumentDialog(QDialog):
         if self.table.rowCount() == 1 and not (self.table.item(0, 0) and self.table.item(0, 0).text()):
             self.table.setRowCount(0)
         for it in items:
-            self.add_row(it["beschreibung"], it.get("details", ""), it["menge"], it["einheit"], it["preis"])
+            self.add_row(it["beschreibung"], it.get("details", ""), it["menge"], it["einheit"], it["preis"], rabatt=it.get("rabatt"))
             if it.get("_trip"):
                 self._pending_trips.append(it["_trip"])
         self.recalc()
@@ -1258,11 +1435,28 @@ class DocumentDialog(QDialog):
             self.on_customer()
 
     # -- Positionen
-    def add_row(self, beschr, details, menge, einheit, preis, at=None):
+    RABATT = Qt.UserRole + 21               # Zeile ist ein Rabatt in % auf alles darüber
+
+    def _vor_rabatt(self):
+        """Neue Positionen kommen vor eine Rabatt-Zeile am Ende."""
+        n = self.table.rowCount()
+        while n and self.table.item(n - 1, 0) and self.table.item(n - 1, 0).data(self.RABATT):
+            n -= 1
+        return n
+
+    def rabatt(self):
+        dlg = RabattDialog(self)
+        if dlg.exec():
+            text, p, betrag = dlg.werte()
+            self.add_row(text, "", 1, "Pauschal", -betrag, rabatt=p)
+
+    def add_row(self, beschr, details, menge, einheit, preis, at=None, rabatt=None):
         self.table.blockSignals(True)
         r = self.table.rowCount() if at is None else at
         self.table.insertRow(r)
-        vals = [beschr, details, eur(menge, False), None, eur(preis, False), ""]
+        # beim Verschieben kommen Menge und Preis als Text aus der Tabelle – unverändert übernehmen
+        vals = [beschr, details, menge if isinstance(menge, str) else eur(menge, False), None,
+                preis if isinstance(preis, str) else eur(preis, False), ""]
         for c, v in enumerate(vals):
             if c == 3:
                 cb = QComboBox()
@@ -1277,6 +1471,8 @@ class DocumentDialog(QDialog):
             if c == 5:
                 it.setFlags(it.flags() & ~Qt.ItemIsEditable)
             self.table.setItem(r, c, it)
+        if rabatt:
+            self.table.item(r, 0).setData(self.RABATT, float(rabatt))
         self.table.blockSignals(False)
         self.recalc()
 
@@ -1287,14 +1483,23 @@ class DocumentDialog(QDialog):
             a = self.prod_menu.addAction("Noch keine Produkte – im Reiter „Produkte“ anlegen")
             a.setEnabled(False)
         for p in prods:
-            a = self.prod_menu.addAction(f"{p['name']}  –  {eur(p['preis'])} ({p['einheit']})")
+            a = self.prod_menu.addAction(f"{p['name']}  –  " + (grund_text(p["grund"], p["inkl"], p["preis"], p["einheit"])
+                                                                if p["grund"] else f"{eur(p['preis'])} ({p['einheit']})"))
             a.triggered.connect(lambda _=False, p=p: self.add_product(p))
 
     def add_product(self, p):
+        pos = [dict(beschreibung=p["name"], details=p["details"], menge=1, einheit=p["einheit"], preis=p["preis"])]
+        if p["grund"]:
+            m, ok = QInputDialog.getDouble(self, p["name"], f"Wie viele {p['einheit']} insgesamt?\n"
+                                           f"({grund_text(p['grund'], p['inkl'], p['preis'], p['einheit'])})", p["inkl"] or 1, 0.01, 100000, 2)
+            if not ok:
+                return
+            pos = grund_positionen(p["name"], p["details"], m, p["einheit"], p["preis"], p["grund"], p["inkl"])
         # leere Startzeile ersetzen
         if self.table.rowCount() == 1 and not self.table.item(0, 0).text().strip():
             self.table.removeRow(0)
-        self.add_row(p["name"], p["details"], 1, p["einheit"], p["preis"])
+        for x in pos:
+            self.add_row(x["beschreibung"], x["details"], x["menge"], x["einheit"], x["preis"], at=self._vor_rabatt())
 
     def del_row(self):
         r = self.table.currentRow()
@@ -1327,11 +1532,17 @@ class DocumentDialog(QDialog):
                 it = self.items_raw()[src]
                 self.table.removeRow(src)
                 self.add_row(it["beschreibung"], it["details"], it["menge_txt"], it["einheit"], it["preis_txt"],
-                             at=dst)
+                             at=dst, rabatt=it["rabatt"])
                 self.table.selectRow(dst)
                 self.recalc()
             return True
         return super().eventFilter(obj, ev)
+
+    def pdf_oeffnen(self):
+        from . import docops
+        d = self.db.one("SELECT * FROM documents WHERE id=?", (self.did,))
+        if d:
+            open_file(docops.pdf_file(self.db, d))
 
     def move_row(self, delta):
         r = self.table.currentRow()
@@ -1340,7 +1551,7 @@ class DocumentDialog(QDialog):
             return
         it = self.items_raw()[r]
         self.table.removeRow(r)
-        self.add_row(it["beschreibung"], it["details"], it["menge_txt"], it["einheit"], it["preis_txt"], at=t)
+        self.add_row(it["beschreibung"], it["details"], it["menge_txt"], it["einheit"], it["preis_txt"], at=t, rabatt=it["rabatt"])
         self.table.selectRow(t)
 
     def items_raw(self):
@@ -1349,7 +1560,8 @@ class DocumentDialog(QDialog):
             get = lambda c: (self.table.item(r, c).text() if self.table.item(r, c) else "").strip()
             cb = self.table.cellWidget(r, 3)
             out.append(dict(beschreibung=get(0), details=get(1), menge_txt=get(2) or "0", preis_txt=get(4) or "0",
-                            einheit=list_combo_text(cb) if cb else ""))
+                            einheit=list_combo_text(cb) if cb else "",
+                            rabatt=self.table.item(r, 0).data(self.RABATT) if self.table.item(r, 0) else None))
         return out
 
     def items(self):
@@ -1363,7 +1575,7 @@ class DocumentDialog(QDialog):
             if not raw["beschreibung"] and preis == 0:
                 continue
             out.append(dict(beschreibung=raw["beschreibung"], details=raw["details"], menge=menge,
-                            einheit=raw["einheit"], preis=preis))
+                            einheit=raw["einheit"], preis=preis, rabatt=raw["rabatt"]))
         return out
 
     def recalc(self, *_):
@@ -1373,8 +1585,13 @@ class DocumentDialog(QDialog):
             try:
                 m = parse_amount(self.table.item(r, 2).text() or "0")
                 p = parse_amount(self.table.item(r, 4).text() or "0")
-                self.table.item(r, 5).setText(eur(m * p))
-                total += m * p
+                pct = self.table.item(r, 0).data(self.RABATT)
+                if pct and not self.readonly:                 # Rabatt rechnet mit, wenn sich etwas darüber ändert
+                    m, p = 1, -zeile(total, pct / 100)
+                    self.table.item(r, 2).setText(eur(1, False))
+                    self.table.item(r, 4).setText(eur(p, False))
+                self.table.item(r, 5).setText(eur(zeile(m, p)))
+                total += zeile(m, p)
             except (ValueError, AttributeError):
                 if self.table.item(r, 5):
                     self.table.item(r, 5).setText("?")
@@ -1489,7 +1706,7 @@ class DocumentDialog(QDialog):
         if p.get("items"):
             self.table.setRowCount(0)
             for it in p["items"]:
-                self.add_row(it["beschreibung"], it.get("details", ""), it["menge"], it["einheit"], it["preis"])
+                self.add_row(it["beschreibung"], it.get("details", ""), it["menge"], it["einheit"], it["preis"], rabatt=it.get("rabatt"))
                 if it.get("_trip"):
                     self._pending_trips.append(it["_trip"])
             self.recalc()
@@ -1620,7 +1837,8 @@ class CsvImportDialog(QDialog):
         self.db = db
         self.raw = []          # CSV-Rohzeilen
         self.rows = []         # einheitliche Umsätze: dict(datum, betrag, text, zusatz, ref)
-        self.imported = 0
+        self.imported = self.verknuepft = 0
+        self.als_neu = set()   # Umsätze, die trotz passender Buchung neu gebucht werden sollen
         self.setWindowTitle("Kontoumsätze importieren")
         self.resize(1100, 680)
         lay = QVBoxLayout(self)
@@ -1668,6 +1886,8 @@ class CsvImportDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
         self.table.itemChanged.connect(self.update_summary)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.menue)
         lay.addWidget(self.table, 1)
         bb = QDialogButtonBox(QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
@@ -1745,6 +1965,8 @@ class CsvImportDialog(QDialog):
             return
         ci, ai, ti, t2 = (self.c_date.currentData(), self.c_amount.currentData(),
                           self.c_text.currentData(), self.c_text2.currentData())
+        from . import importer as _imp
+        gesehen = {}
         self.rows = []
         for row in (self.raw[1:] if self.header.isChecked() else self.raw):
             try:
@@ -1754,7 +1976,7 @@ class CsvImportDialog(QDialog):
                 continue
             text = row[ti].strip() if ti is not None and ti < len(row) else ""
             zusatz = row[t2].strip() if t2 is not None and 0 <= t2 < len(row) else ""
-            ref = hashlib.sha1(f"{datum}|{betrag:.2f}|{text}|{zusatz}".encode()).hexdigest()
+            ref = _imp.eindeutig(hashlib.sha1(f"{datum}|{betrag:.2f}|{text}|{zusatz}".encode()).hexdigest(), gesehen)
             self.rows.append(dict(datum=datum, betrag=betrag, text=text or zusatz, zusatz=zusatz if text else "",
                                   ref=ref))
         self.show_rows()
@@ -1764,24 +1986,35 @@ class CsvImportDialog(QDialog):
         t = self.table
         t.blockSignals(True)
         t.setRowCount(0)
+        von_hand = self._von_hand()
         for row in sorted(self.rows, key=lambda r: r["datum"], reverse=True):
             r = t.rowCount()
             t.insertRow(r)
+            row["buchung"] = None
             dup = bool(self.db.one("SELECT 1 FROM bookings WHERE bank_ref=?", (row["ref"],)))
             zero = abs(row["betrag"]) < 0.005
             status = "schon im Programm" if dup else ("0 € – nur Info der Bank" if zero else "neu")
+            b = von_hand.get(row["ref"]) if status == "neu" else None
+            if b:
+                row["buchung"] = b["id"]
+                status = f"gehört zu „{(b['beschreibung'] or 'Buchung')[:32]}“ vom {iso_to_de(b['datum'])}"
             chk = SortItem()
             chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled if not dup else Qt.ItemIsUserCheckable)
-            chk.setCheckState(Qt.Checked if status == "neu" else Qt.Unchecked)
+            chk.setCheckState(Qt.Checked if status == "neu" or b else Qt.Unchecked)
             chk.setData(Qt.UserRole, row)
-            chk.setData(Qt.UserRole + 1, status)
+            chk.setData(Qt.UserRole + 1, "gebucht" if b else status)
             t.setItem(r, 0, chk)
             for c, v in enumerate([iso_to_de(row["datum"]), eur(row["betrag"]), row["text"], row["zusatz"], status], 1):
                 it = SortItem(v)
                 if c == 2:
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                     it.setForeground(QColor("#15803d") if row["betrag"] > 0 else QColor(T.c("#c2410c")))
-                if status != "neu":
+                if b:
+                    if c == 5:
+                        it.setForeground(QColor(T.c("#2563eb")))
+                        it.setToolTip("Diese Buchung hast du schon selbst erfasst. Der Umsatz wird damit verknüpft, nicht doppelt gebucht. "
+                                      "Rechtsklick: doch als eigene Buchung importieren.")
+                elif status != "neu":
                     it.setForeground(QColor("#9ca3af"))
                 if c == 5 and status == "neu":
                     it.setForeground(QColor("#15803d"))
@@ -1789,12 +2022,54 @@ class CsvImportDialog(QDialog):
         t.blockSignals(False)
         self.update_summary()
 
+    def _von_hand(self):
+        """{ref: Buchung}: Umsätze, die schon von Hand erfasst wurden (gleicher Betrag, wenige Tage Abstand, noch ohne Bankbezug)."""
+        frei = [dict(b) for b in self.db.q("SELECT id, art, datum, betrag, beschreibung, contact_id FROM bookings WHERE COALESCE(bank_ref,'')='' "
+                                           "AND zahlungsart='Bank'")]
+        paare = []
+        for r in self.rows:
+            if r["ref"] in self.als_neu or abs(r["betrag"]) < 0.005:
+                continue
+            for b in frei:
+                if (b["art"] == "E") != (r["betrag"] > 0) or abs(b["betrag"] - abs(r["betrag"])) > 0.005:
+                    continue
+                try:
+                    tage = abs((datetime.fromisoformat(b["datum"][:10]) - datetime.fromisoformat(r["datum"])).days)
+                except (ValueError, TypeError):
+                    continue
+                if tage <= 7:
+                    worte = set(re.findall(r"[a-zäöüß0-9]{4,}", (b["beschreibung"] or "").lower()))
+                    gleich = any(w in f"{r['text']} {r['zusatz']}".lower() for w in worte)
+                    if gleich or tage <= 3:
+                        paare.append((not gleich, tage, r["ref"], b))
+        out, weg = {}, set()
+        for _g, _t, ref, b in sorted(paare, key=lambda x: x[:3]):
+            if ref not in out and b["id"] not in weg and not self.db.one("SELECT 1 FROM bookings WHERE bank_ref=?", (ref,)):
+                out[ref] = b
+                weg.add(b["id"])
+        return out
+
+    def menue(self, pos):
+        it = self.table.itemAt(pos)
+        if not it:
+            return
+        chk = self.table.item(it.row(), 0)
+        row = chk.data(Qt.UserRole)
+        m = QMenu(self)
+        if chk.data(Qt.UserRole + 1) == "gebucht":
+            m.addAction("Doch als eigene Buchung importieren", lambda: (self.als_neu.add(row["ref"]), self.show_rows()))
+        elif row["ref"] in self.als_neu:
+            m.addAction("Mit der vorhandenen Buchung verknüpfen", lambda: (self.als_neu.discard(row["ref"]), self.show_rows()))
+        else:
+            return
+        m.exec(self.table.viewport().mapToGlobal(pos))
+
     def check_all(self, mode):
         self.table.blockSignals(True)
         for r in range(self.table.rowCount()):
             it = self.table.item(r, 0)
             if it.flags() & Qt.ItemIsEnabled:
-                it.setCheckState(Qt.Checked if mode == "neu" and it.data(Qt.UserRole + 1) == "neu" else Qt.Unchecked)
+                it.setCheckState(Qt.Checked if mode == "neu" and it.data(Qt.UserRole + 1) in ("neu", "gebucht") else Qt.Unchecked)
         self.table.blockSignals(False)
         self.update_summary()
 
@@ -1810,6 +2085,7 @@ class CsvImportDialog(QDialog):
         n = len(self.chosen())
         self.summary.setText(f"{len(self.rows)} Umsätze in der Datei · {stats.get('neu', 0)} neu · "
                              f"{stats.get('schon im Programm', 0)} schon im Programm · "
+                             + (f"{stats['gebucht']} von dir schon erfasst · " if stats.get("gebucht") else "") +
                              f"{stats.get('0 € – nur Info der Bank', 0)} Infozeilen   →   <b>{n} angehakt</b>")
         self.btn_import.setEnabled(n > 0)
         self.btn_import.setText(f"{n} Umsätze importieren")
@@ -1817,7 +2093,12 @@ class CsvImportDialog(QDialog):
     def do_import(self):
         from .importer import import_bank_rows
         ids = []
-        new, dup = import_bank_rows(self.db, self.chosen(), ids)
+        rows = self.chosen()
+        for r in rows:
+            if r.get("buchung"):
+                self.db.run("UPDATE bookings SET bank_ref=? WHERE id=? AND COALESCE(bank_ref,'')=''", (r["ref"], r["buchung"]))
+                self.verknuepft += 1
+        new, dup = import_bank_rows(self.db, [r for r in rows if not r.get("buchung")], ids)
         self.imported = new
         self.accept()
         if ids:
@@ -2261,8 +2542,8 @@ class EquipmentDialog(QDialog):
         self.vk.setValue((e["verkaufspreis"] or 0) if e else 0)
         f.addRow("Bezeichnung", self.name)
         f.addRow("Kaufdatum", self.kauf)
-        f.addRow("Anschaffungspreis", self.preis)
-        f.addRow("Nutzungsdauer (AfA)", self.nd)
+        f.addRow(mit_i("Anschaffungspreis", "gwg"), self.preis)
+        f.addRow(mit_i("Nutzungsdauer (AfA)", "afa"), self.nd)
         f.addRow("Seriennummer", self.sn)
         self.gar_on = QCheckBox("bis")
         self.gar = date_edit(e["garantie_bis"] if e and e["garantie_bis"] else None)
@@ -2301,8 +2582,7 @@ class EquipmentDialog(QDialog):
         if linked:
             self.kauf.setEnabled(False)
             self.preis.setEnabled(False)
-            hint = QLabel("Kaufdatum und Preis kommen aus der Buchung. Über 1.000 € wird automatisch über die "
-                          "Nutzungsdauer abgeschrieben (AfA, Halbjahresregel), bis 1.000 € sofort (GWG).")
+            hint = QLabel("Kaufdatum und Preis kommen aus der Buchung.")
         else:
             hint = QLabel("Manuell erfasstes Equipment ist nur Inventar (z. B. privat gekauft) und wirkt sich nicht "
                           "auf den Gewinn aus. Für Absetzbares die Ausgabe mit Kategorie „Equipment“ buchen.")
@@ -2444,6 +2724,58 @@ class RestoreDialog(QDialog):
 
 
 # ------------------------------------------------------------------ Produkt
+class RabattDialog(QDialog):
+    """Rabatt in Prozent oder Euro – kommt als eigene Zeile auf die Rechnung."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Rabatt")
+        self.resize(420, 230)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 18, 22, 14)
+        f = QFormLayout()
+        self.wert = QDoubleSpinBox()
+        self.wert.setRange(0.01, 1_000_000)
+        self.wert.setValue(10)
+        self.art = QComboBox()
+        self.art.addItems(["%", "€"])
+        r = QHBoxLayout()
+        r.addWidget(self.wert)
+        r.addWidget(self.art)
+        r.addStretch()
+        f.addRow("Rabatt", r)
+        self.text = QLineEdit()
+        f.addRow("Text auf der Rechnung", self.text)
+        lay.addLayout(f)
+        h = QLabel("Ein Rabatt in % gilt für alle Positionen darüber und rechnet sich mit, wenn du sie änderst.")
+        h.setWordWrap(True)
+        h.setObjectName("hint")
+        lay.addWidget(h)
+        lay.addStretch()
+        lay.addWidget(dialog_footer([], "Einfügen", self.ok, "Abbrechen", self.reject))
+        self.wert.valueChanged.connect(self._zeigen)
+        self.art.currentIndexChanged.connect(self._zeigen)
+        self._zeigen()
+
+    def _standard(self):
+        v = f"{self.wert.value():.2f}".rstrip("0").rstrip(".").replace(".", ",")
+        return f"Rabatt {v} %" if self.art.currentIndex() == 0 else "Rabatt"
+
+    def _zeigen(self, *_):
+        self.text.setPlaceholderText(self._standard())
+
+    def ok(self):
+        if self.art.currentIndex() == 0 and self.wert.value() > 100:
+            QMessageBox.information(self, "Rabatt", "Mehr als 100 % Rabatt geht nicht.")
+            return
+        self.accept()
+
+    def werte(self):
+        """(Text, Prozent oder None, Betrag)"""
+        p = self.wert.value() if self.art.currentIndex() == 0 else None
+        return self.text.text().strip() or self._standard(), p, 0 if p else self.wert.value()
+
+
 class ProductDialog(QDialog):
     def __init__(self, db, pid=None, parent=None):
         super().__init__(parent)
@@ -2465,6 +2797,22 @@ class ProductDialog(QDialog):
         f.addRow("Details", self.details)
         f.addRow("Preisart", self.einheit)
         f.addRow("Preis", self.preis)
+        self.g_an = QCheckBox("Grundpreis:")
+        self.grund = money_spin()
+        self.grund.setValue((p["grund"] or 100) if p else 100)
+        self.inkl = QDoubleSpinBox()
+        self.inkl.setRange(0.25, 10000)
+        self.inkl.setValue((p["inkl"] or 1) if p else 1)
+        self.g_an.setChecked(bool(p and p["grund"]))
+        gr = QHBoxLayout()
+        self.g_txt = QLabel()
+        for w in (self.g_an, self.grund, QLabel("für die ersten"), self.inkl, self.g_txt):
+            gr.addWidget(w)
+        gr.addStretch()
+        f.addRow("", gr)
+        self.g_an.toggled.connect(self._grund_an)
+        self.einheit.currentTextChanged.connect(self._grund_an)
+        self._grund_an()
         hint = QLabel("Pauschal = Festpreis. Stk/Std/Tag/km = Preis pro Einheit, die Menge gibst du in der Rechnung an.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color:#8b93a1")
@@ -2476,11 +2824,20 @@ class ProductDialog(QDialog):
         bb.rejected.connect(self.reject)
         f.addRow(bb)
 
+    def _grund_an(self, *_):
+        e = list_combo_text(self.einheit)
+        self.g_an.setEnabled(e != "Pauschal")
+        an = self.g_an.isChecked() and e != "Pauschal"
+        self.grund.setEnabled(an)
+        self.inkl.setEnabled(an)
+        self.g_txt.setText(f"{e}, danach der Preis pro {e}" if e != "Pauschal" else "")
+
     def save(self):
         if not self.name.text().strip():
             QMessageBox.warning(self, "Name fehlt", "Bitte einen Namen eingeben.")
             return
-        self.pid = self.db.save_product(dict(name=self.name.text().strip(), details=self.details.text().strip(),
+        g = self.grund.value() if self.grund.isEnabled() else None
+        self.pid = self.db.save_product(dict(grund=g, inkl=self.inkl.value() if g else None, name=self.name.text().strip(), details=self.details.text().strip(),
                                              einheit=list_combo_text(self.einheit), preis=self.preis.value()),
                                         self.pid)
         self.accept()
@@ -2491,10 +2848,11 @@ class InvoiceImportDialog(QDialog):
     COLS = ["Datei", "Typ", "Nummer", "Datum", "Kunde (Rechnung)", "Kontakt in Quittly", "Betrag", "Positionen",
             "Status", "Bezahlt am", "Hinweis"]
 
-    def __init__(self, db, files, parent=None):
+    def __init__(self, db, files, parent=None, vor=None):
+        """vor: {Pfad: (Ergebnis, Gelesen)} aus dem Importfenster – dann wird nicht doppelt gelesen."""
         super().__init__(parent)
         from .importer import parse_invoice_pdf
-        self.db = db
+        self.db, self.importierte = db, []
         self.setWindowTitle("Bestehende Rechnungen importieren")
         self.resize(1250, 560)
         lay = QVBoxLayout(self)
@@ -2512,7 +2870,7 @@ class InvoiceImportDialog(QDialog):
         self.results = []
         for f in files:
             try:
-                r = parse_invoice_pdf(f)
+                r = parse_invoice_pdf(f, db, *((vor or {}).get(str(f)) or ()))
             except Exception as e:
                 r = dict(datei=f, fehler=str(e))
             self.results.append(r)
@@ -2547,7 +2905,7 @@ class InvoiceImportDialog(QDialog):
         t.setItem(row, 3, SortItem(iso_to_de(r["datum"])))
         t.setItem(row, 4, SortItem((r["empfaenger"] or "").split("\n")[0]))
         t.setCellWidget(row, 5, self.contact_combo(r))
-        total = sum(i["menge"] * i["preis"] for i in r["items"])
+        total = summe(r["items"])
         t.setItem(row, 6, SortItem(eur(total, False)))
         t.setItem(row, 7, ro(" | ".join(i["beschreibung"] for i in r["items"])[:70]))
         st = QComboBox()
@@ -2644,7 +3002,7 @@ class InvoiceImportDialog(QDialog):
             r["nummer"] = self.table.item(row, 2).text().strip()
             try:
                 betrag = parse_amount(self.table.item(row, 6).text())
-                if abs(betrag - sum(i["menge"] * i["preis"] for i in r["items"])) > 0.01:
+                if abs(betrag - summe(r["items"])) > 0.01:
                     r["items"] = [dict(beschreibung=f"Rechnung {r['nummer']} (importiert)", details="", menge=1.0,
                                        einheit="Pauschal", preis=betrag)]
             except ValueError:
@@ -2664,6 +3022,7 @@ class InvoiceImportDialog(QDialog):
             try:
                 import_invoice(self.db, r, status, bezahlt, contact=choice)
                 imported_items += r["items"]
+                self.importierte.append(str(r["datei"]))
                 n += 1
             except Exception as e:
                 errors.append(f"{r['nummer'] or Path(r['datei']).name}: {e}")
@@ -2892,7 +3251,7 @@ class TemplateEditor(QDialog):
         super().__init__(parent)
         if embedded:
             self.setWindowFlags(Qt.Widget)
-        self.embedded = embedded
+        self.embedded, self.zum_editor = embedded, None
         from PySide6.QtCore import QTimer
         from PySide6.QtPdf import QPdfDocument
         from PySide6.QtPdfWidgets import QPdfView
@@ -2920,7 +3279,7 @@ class TemplateEditor(QDialog):
         self.list = QListWidget()
         self.list.currentRowChanged.connect(self.load_current)
         ll.addWidget(self.list, 1)
-        for text, fn in (("+ Neue Vorlage", self.new), ("Duplizieren", self.duplicate),
+        for text, fn in (("+ Neue Vorlage", self.new), ("Aus Rechnung …", self.aus_rechnung), ("Duplizieren", self.duplicate),
                          ("Als Standard", self.make_default), ("Löschen", self.delete)):
             b = QPushButton(text)
             b.clicked.connect(fn)
@@ -2947,7 +3306,14 @@ class TemplateEditor(QDialog):
         for key, label in STILE:
             self.stil_cb.addItem(label, key)
         self.stil_cb.currentIndexChanged.connect(lambda _: self.timer.start())
-        g1.addRow("Gestaltung", self.stil_cb)
+        self.b_layout = QPushButton("Layout bearbeiten …")
+        self.b_layout.setToolTip("Elemente verschieben, hinzufügen, Schriften und Farben ändern")
+        self.b_layout.clicked.connect(self.layout_bearbeiten)
+        gr = QHBoxLayout()
+        gr.addWidget(self.stil_cb, 1)
+        gr.addWidget(self.b_layout)
+        g1.addRow(mit_i("Gestaltung", "layout"), gr)
+        self.frei = ""
         cv = QVBoxLayout()
         cv.setSpacing(6)
         sw = QHBoxLayout()
@@ -3112,6 +3478,12 @@ class TemplateEditor(QDialog):
                 w.setText(str(v or ""))
             w.blockSignals(False)
         self.stil_cb.blockSignals(True)
+        self.frei = t.get("layout") or ""
+        i = self.stil_cb.findData("frei")
+        if self.frei and i < 0:
+            self.stil_cb.addItem("Eigenes Layout", "frei")
+        elif not self.frei and i >= 0:
+            self.stil_cb.removeItem(i)
         i = self.stil_cb.findData(t.get("stil") or "klassisch")
         self.stil_cb.setCurrentIndex(max(i, 0))
         self.stil_cb.blockSignals(False)
@@ -3130,7 +3502,49 @@ class TemplateEditor(QDialog):
             else:
                 out[k] = w.text().strip()
         out["stil"] = self.stil_cb.currentData() or "klassisch"
+        out["layout"] = self.frei
         return out
+
+    def layout_bearbeiten(self):
+        """Freier Editor. Eine mitgelieferte Gestaltung wird dafür kopiert – die ursprüngliche Vorlage bleibt, wie sie ist."""
+        from . import freilayout as F
+        from .vorlageneditor import LayoutEditor
+        v, typ = self.values(), self.typ_cb.currentText()
+        if self.zum_editor:
+            self.zum_editor(typ, self.cur, v)
+            return
+        tpl = dict(self.db.default_template(typ), **v)
+        eigen = v["stil"] == "frei" and F.lesen(tpl)
+        el = F.lesen(tpl) if eigen else F.aus_stil(tpl)
+        name = v["name"] if eigen else f"{v['name']} (eigenes Layout)"
+        dlg = LayoutEditor(self.db, typ, tpl, el, name, self)
+        if not dlg.exec():
+            return
+        import json
+        v.update(stil="frei", layout=json.dumps(dlg.layout_, ensure_ascii=False), akzent=dlg.tpl["akzent"])
+        v.pop("name")
+        self._zeige(self.db.save_template(typ, name, v, self.cur if eigen else None))
+
+    def aus_rechnung(self):
+        fn, _ = QFileDialog.getOpenFileName(self, "Rechnung als Vorbild wählen", str(Path.home() / "Downloads"),
+                                            "Rechnungen (*.pdf *.jpg *.jpeg *.png *.heic *.webp)")
+        if not fn:
+            return
+        from .vorlagenimport import VorlageAusRechnung
+        typ = self.typ_cb.currentText()
+        try:
+            dlg = VorlageAusRechnung(self.db, typ, self.db.template(None, typ), fn, self)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Vorlage nicht erstellt", f"Aus dieser Datei konnte Quittly keine Vorlage machen.\n{e}")
+            return
+        if dlg.exec():
+            self._zeige(dlg.tid)
+
+    def _zeige(self, tid):
+        self.fill_list()
+        for r in range(self.list.count()):
+            if self.list.item(r).data(Qt.UserRole) == tid:
+                self.list.setCurrentRow(r)
 
     def preview(self):
         import tempfile
@@ -3337,7 +3751,7 @@ class TripDialog(QDialog):
         body.setSpacing(18)
         outer.addLayout(body, 1)
         left = QWidget()
-        left.setFixedWidth(430)
+        left.setFixedWidth(460)
         f = QFormLayout(left)
         f.setContentsMargins(0, 0, 0, 0)
         self.datum = date_edit(t["datum"] if t else None)
@@ -3384,6 +3798,7 @@ class TripDialog(QDialog):
         rr.addWidget(gm)
         rr.addStretch()
         self.trip_sugg = SuggestRow()
+        self.form = f
         f.addRow("Datum", self.datum)
         f.addRow("", self.trip_sugg)
         f.addRow("Von", self.start)
@@ -3398,7 +3813,39 @@ class TripDialog(QDialog):
         f.addRow("", rr)
         f.addRow("", self.route_info)
         f.addRow("Strecke (einfach)", self.km)
-        f.addRow("", self.hz)
+        hr = QHBoxLayout()
+        hr.addWidget(self.hz)
+        hr.addStretch()
+        f.addRow("", hr)
+        self.mehr = QCheckBox("Mehrere Fahrten")
+        self.mehr.setToolTip("Gleiche Strecke öfter gefahren? Jede Fahrt bekommt ihr eigenes Datum und ihre eigene Notiz.")
+        self.anzahl = QSpinBox()
+        self.anzahl.setRange(2, 50)
+        self.anzahl.setEnabled(False)
+        self.ft = QTableWidget(0, 4)
+        self.ft.setHorizontalHeaderLabels(["Datum", "km einfach", "×2", "Notiz"])
+        self.ft.verticalHeader().setVisible(False)
+        self.ft.verticalHeader().setDefaultSectionSize(36)
+        self.ft.setSelectionMode(QAbstractItemView.NoSelection)
+        self.ft.setFixedHeight(150)
+        for c, w in ((0, 156), (1, 82), (2, 34)):
+            self.ft.setColumnWidth(c, w)
+        self.ft.horizontalHeader().setStretchLastSection(True)
+        self.ft.horizontalHeaderItem(2).setToolTip("Hin- und Rückfahrt")
+        self.ft.setVisible(False)
+        self._vor = None
+        if not t:                                   # nur beim Anlegen – jede Fahrt wird ein eigener Eintrag
+            mr = QHBoxLayout()
+            mr.addWidget(self.mehr)
+            mr.addWidget(self.anzahl)
+            mr.addStretch()
+            f.addRow("", mr)
+            f.addRow(self.ft)
+            self.mehr.toggled.connect(self._mehr)
+            self.anzahl.valueChanged.connect(self._zeilen)
+            self.datum.dateChanged.connect(self._vorgabe)
+            self.km.valueChanged.connect(self._vorgabe)
+            self.hz.toggled.connect(self._vorgabe)
         f.addRow("Zweck", self.zweck)
         f.addRow("Kunde", self.kontakt)
         f.addRow("Kilometergeld", self.satz)
@@ -3411,7 +3858,9 @@ class TripDialog(QDialog):
         else:
             self.priv.setVisible(False)
         f.addRow("Absetzbar", self.result)
-        body.addWidget(left)
+        rolle = Rollflaeche(left)
+        rolle.setFixedWidth(478)
+        body.addWidget(rolle)
         card = QFrame()
         card.setObjectName("mapCard")
         cl = QVBoxLayout(card)
@@ -3570,13 +4019,92 @@ class TripDialog(QDialog):
             self.route_info.setText(f"{note}<br>A: {names[0]}<br>B: {names[-1]}{warn}")
             self.map.show_route(res)
 
+    # ------------------------------------------------ Mehrere Fahrten auf einmal
+    def _mehr(self, an):
+        self.anzahl.setEnabled(an)
+        if an:
+            self._vor = None
+            self.ft.setRowCount(0)
+            self._zeilen()
+            self.ft.cellWidget(0, 3).setText(self.notiz.text())
+        elif self.ft.rowCount():
+            self.notiz.setText(self.ft.cellWidget(0, 3).text())
+            self.datum.setDate(self.ft.cellWidget(0, 0).date())
+        self.ft.setVisible(an)
+        self.form.setRowVisible(self.datum, not an)
+        self.form.setRowVisible(self.notiz, not an)
+        self.calc()
+
+    def _zeilen(self, *_):
+        if not self.mehr.isChecked():
+            return
+        n = self.anzahl.value()
+        while self.ft.rowCount() > n:
+            self.ft.removeRow(self.ft.rowCount() - 1)
+        while self.ft.rowCount() < n:
+            r = self.ft.rowCount()
+            self.ft.insertRow(r)
+            d = date_edit()
+            d.setDate(self.datum.date())
+            km = QDoubleSpinBox()
+            km.setRange(0, 5000)
+            km.setDecimals(1)
+            km.setButtonSymbols(QDoubleSpinBox.NoButtons)
+            km.setValue(self.km.value())
+            km.valueChanged.connect(self.calc)
+            hz = QCheckBox()
+            hz.setToolTip("Hin- und Rückfahrt")
+            hz.setChecked(self.hz.isChecked())
+            hz.toggled.connect(self.calc)
+            no = QLineEdit()
+            no.setPlaceholderText("Notiz")
+            for c, w in enumerate((d, km, hz, no)):
+                self.ft.setCellWidget(r, c, w)
+        self._vor = (self.datum.date(), self.km.value(), self.hz.isChecked())
+        self.calc()
+
+    def _vorgabe(self, *_):
+        """Datum, Strecke oder Hin/Zurück oben geändert: in alle Zeilen, die noch den alten Vorschlag haben."""
+        neu = (self.datum.date(), self.km.value(), self.hz.isChecked())
+        alt, self._vor = self._vor, neu
+        if not self.mehr.isChecked() or alt is None:
+            return
+        for r in range(self.ft.rowCount()):
+            d, km, hz = (self.ft.cellWidget(r, c) for c in range(3))
+            if neu[0] != alt[0] and d.date() == alt[0]:
+                d.setDate(neu[0])
+            if neu[1] != alt[1] and km.value() == alt[1]:
+                km.setValue(neu[1])
+            if neu[2] != alt[2] and hz.isChecked() == alt[2]:
+                hz.setChecked(neu[2])
+        self.calc()
+
+    def fahrten(self):
+        """[(Datum, km einfach, hin/zurück, Notiz)] – eine oder mehrere."""
+        if not self.mehr.isChecked():
+            return [(self.datum.date().toString("yyyy-MM-dd"), self.km.value(), self.hz.isChecked(),
+                     self.notiz.text().strip())]
+        out = []
+        for r in range(self.ft.rowCount()):
+            d, km, hz, no = (self.ft.cellWidget(r, c) for c in range(4))
+            out.append((d.date().toString("yyyy-MM-dd"), km.value(), hz.isChecked(), no.text().strip()))
+        return out
+
     def calc(self, *_):
+        if self.mehr.isChecked():
+            fa = self.fahrten()
+            km = sum(k * (2 if h else 1) for _d, k, h, _n in fa)
+            self.result.setText(f"{len(fa)} Fahrten, {km:.1f} km × {eur(self.satz.value())} = "
+                                f"{eur(km * self.satz.value())}".replace(".", ",", 1))
+            return
         km = self.km.value() * (2 if self.hz.isChecked() else 1)
         self.result.setText(f"{km:.1f} km × {eur(self.satz.value())} = {eur(km * self.satz.value())}".replace(".", ","))
 
     def save(self):
-        if self.km.value() <= 0:
-            QMessageBox.warning(self, "Kilometer fehlen", "Bitte die Kilometer eintragen.")
+        fahrten = self.fahrten()
+        if any(k <= 0 for _d, k, _h, _n in fahrten):
+            QMessageBox.warning(self, "Kilometer fehlen", "Bitte bei jeder Fahrt die Kilometer eintragen."
+                                if len(fahrten) > 1 else "Bitte die Kilometer eintragen.")
             return
         if not self.zweck.text().strip() and not getattr(self, "_zweck_ok", False):
             if QMessageBox.question(self, "Zweck fehlt", "Ohne Zweck speichern?\n\nFürs Finanzamt sollte im "
@@ -3584,15 +4112,18 @@ class TripDialog(QDialog):
                                     "ergänzen.") != QMessageBox.Yes:
                 return
             self._zweck_ok = True
-        vals = [self.datum.date().toString("yyyy-MM-dd"), self.start.text().strip(), self.ziel.text().strip(),
-                self.zweck.text().strip(), self.kontakt.currentData(), self.km.value(), int(self.hz.isChecked()),
-                self.satz.value(), self.notiz.text().strip(), int(self.priv.isChecked())]
+        zeilen = [[d, self.start.text().strip(), self.ziel.text().strip(), self.zweck.text().strip(),
+                   self.kontakt.currentData(), km, int(hz), self.satz.value(), notiz, int(self.priv.isChecked())]
+                  for d, km, hz, notiz in fahrten]
         cols = "datum,start,ziel,zweck,contact_id,km,hin_zurueck,satz,notiz,privat"
         if self.tid:
-            self.db.run(f"UPDATE trips SET {', '.join(c + '=?' for c in cols.split(','))} WHERE id=?", vals + [self.tid])
+            self.db.run(f"UPDATE trips SET {', '.join(c + '=?' for c in cols.split(','))} WHERE id=?", zeilen[0] + [self.tid])
+            self.tids = [self.tid]
         else:
-            self.tid = self.db.run(f"INSERT INTO trips({cols}) VALUES({','.join('?' * 10)})", vals)
-        self.db.set_job("trips", self.tid, self.job.currentData())
+            self.tids = [self.db.run(f"INSERT INTO trips({cols}) VALUES({','.join('?' * 10)})", z) for z in zeilen]
+            self.tid = self.tids[0]
+        for i in self.tids:
+            self.db.set_job("trips", i, self.job.currentData())
         if self.start.text().strip():
             self.db.set_setting("fahrt_start", self.start.text().strip())
         self.accept()
@@ -3625,8 +4156,8 @@ class ReminderDialog(QDialog):
         f.addRow("Mahnspesen (optional)", self.gebuehr)
         f.addRow(QLabel("Die Texte der Stufen änderst du unter Einstellungen → Buchhaltung & Texte → Rechnungen, den E-Mail-Text unter „Mail“."))
         bb = QDialogButtonBox()
-        b1 = bb.addButton("Erstellen & anzeigen", QDialogButtonBox.AcceptRole)
-        b2 = bb.addButton("Erstellen & per E-Mail senden", QDialogButtonBox.ActionRole)
+        b1 = bb.addButton("Erstellen && PDF öffnen", QDialogButtonBox.AcceptRole)
+        b2 = bb.addButton("Erstellen && per E-Mail senden", QDialogButtonBox.ActionRole)
         bb.addButton("Abbrechen", QDialogButtonBox.RejectRole)
         b1.clicked.connect(lambda: self.go(False))
         b2.clicked.connect(lambda: self.go(True))
@@ -4082,144 +4613,11 @@ class _DropZone(QFrame):
         self.on_click()
 
 
-class ImportDialog(QDialog):
-    """Kontoumsätze, Rechnungs-PDFs, Excel oder sevdesk – Quittly erkennt die Art selbst."""
-    KINDS = [("bank", "bank", "#2563eb", "Kontoumsätze", "CSV oder JSON aus George && Co."),
-             ("pdf", "rechnung", "#ea580c", "Rechnungs-PDFs", "Bestehende Rechnungen übernehmen"),
-             ("excel", "buchungen", "#16a34a", "Excel-Tabelle", "Einnahmen/Ausgaben aus der Quittly-Vorlage"),
-             ("sevdesk", "import", "#7c3aed", "sevdesk-Export", "Umstieg mit allen Daten (DATEV-ZIP)"),
-             ("handy", "clip", "#0f766e", "Handy-Belege", "Scans && Fotos aus deinem Cloud-Ordner")]
-
-    def __init__(self, main, files=None):
-        super().__init__(main)
-        self.main = main
-        self.setWindowTitle("Importieren")
-        self.resize(720, 520)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(26, 22, 26, 20)
-        lay.setSpacing(12)
-        t = QLabel("Importieren")
-        t.setObjectName("dlgTitle")
-        lay.addWidget(t)
-        s = QLabel("Datei einfach hier hineinziehen – Quittly erkennt selbst, was es ist.")
-        s.setObjectName("dlgSub")
-        lay.addWidget(s)
-        lay.addWidget(_DropZone(self.handle, self.pick))
-        lb = QLabel("<b>Oder gezielt wählen:</b>")
-        lb.setObjectName("dlgSub")
-        lay.addWidget(lb)
-        g = QGridLayout()
-        g.setSpacing(10)
-        for i, (kind, ic, col, title, sub) in enumerate(self.KINDS):
-            b = QPushButton(f"  {title}\n  {sub}")
-            b.setObjectName("importCard")
-            b.setIcon(icon(ic, col, 26))
-            b.setIconSize(QSize(26, 26))
-            b.setCursor(Qt.PointingHandCursor)
-            b.setMinimumHeight(64)
-            b.clicked.connect(lambda _=False, k=kind: self.run(k))
-            g.addWidget(b, i // 2, i % 2)
-        lay.addLayout(g)
-        lay.addStretch()
-        row = QHBoxLayout()
-        row.addStretch()
-        cl = QPushButton("Schließen")
-        cl.clicked.connect(self.reject)
-        row.addWidget(cl)
-        lay.addLayout(row)
-        if files:
-            QTimer.singleShot(0, lambda: self.handle(files))
-
-    def pick(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Datei zum Importieren wählen", str(Path.home() / "Downloads"),
-                                                "Unterstützte Dateien (*.csv *.json *.txt *.pdf *.xlsx *.zip);;"
-                                                "Alle Dateien (*)")
-        if files:
-            self.handle(files)
-
-    @staticmethod
-    def detect(fn):
-        f = fn.lower()
-        if f.endswith((".csv", ".json", ".txt")):
-            return "bank"
-        if f.endswith(".pdf"):
-            return "pdf"
-        if f.endswith((".xlsx", ".xlsm")):
-            return "excel"
-        if f.endswith(".zip"):
-            import zipfile
-            try:
-                names = zipfile.ZipFile(fn).namelist()
-            except Exception:
-                return None
-            if any("Buchungsstapel" in n for n in names):
-                return "sevdesk"
-            if "daten.db" in names or any(n.endswith("/daten.db") for n in names):
-                return "backup"
-        return None
-
-    def handle(self, files):
-        kinds = {self.detect(f) for f in files}
-        if None in kinds or len(kinds) != 1:
-            QMessageBox.information(self, "Unbekannte Datei",
-                                    "Diese Datei(en) kann Quittly nicht zuordnen. Unterstützt werden: Kontoumsätze "
-                                    "(CSV/JSON), Rechnungs-PDFs, die Excel-Vorlage und der sevdesk-Export (ZIP). "
-                                    "Bitte nur eine Art auf einmal.")
-            return
-        kind = kinds.pop()
-        if kind == "backup":
-            QMessageBox.information(self, "Quittly-Sicherung",
-                                    "Das ist eine Quittly-Sicherung. Die spielst du unter Einstellungen → "
-                                    "Sicherung → „Wiederherstellen …“ zurück.")
-            return
-        self.run(kind, files)
-
-    def run(self, kind, files=None):
-        m, db = self.main, self.main.db
-        done = False
-        if kind == "handy":
-            from .handybelege import oeffnen
-            if oeffnen(m, self):
-                self.accept()
-            return
-        if kind == "bank":
-            dlg = CsvImportDialog(db, self)
-            if files:
-                dlg.load(files[0])
-            if dlg.exec() and dlg.imported:
-                db.apply_rules()
-                m.statusBar().showMessage(f"{dlg.imported} Umsätze importiert", 8000)
-                done = True
-        elif kind == "pdf":
-            if not files:
-                files, _ = QFileDialog.getOpenFileNames(self, "Rechnungs-PDFs wählen", str(Path.home() / "Downloads"),
-                                                        "PDF (*.pdf)")
-            if files and InvoiceImportDialog(db, files, self).exec():
-                done = True
-        elif kind == "excel":
-            fn = files[0] if files else QFileDialog.getOpenFileName(self, "Ausgefüllte Excel-Datei wählen",
-                                                                    str(Path.home() / "Downloads"), "Excel (*.xlsx)")[0]
-            if fn and ExcelImportDialog(db, fn, self).exec():
-                done = True
-        elif kind == "sevdesk":
-            dlg = SevdeskImportDialog(db, self, files[0] if files else None)
-            if dlg.exec():
-                m.fill_years(select=getattr(dlg, "year", "aktuell"))
-                done = True
-        if done:
-            m.changed()
-            from . import abgleich
-            if kind in ("bank", "pdf") and abgleich.open_proposals(db):
-                if AbgleichDialog(db, self).exec():
-                    m.changed()
-            self.accept()
-
-
 # ------------------------------------------------------------------ Einheitlicher Aufbau der Detailfenster
 class DialogHeader(QWidget):
     """Kopf eines Detailfensters: Icon in Bereichsfarbe · Titel · Untertitel · Status rechts."""
 
-    def __init__(self, icon_key, color, title, sub="", parent=None):
+    def __init__(self, icon_key, color, title, sub="", parent=None, hilfe=None):
         super().__init__(parent)
         self.setObjectName("dlgHead")
         col = T.c(color)
@@ -4243,7 +4641,15 @@ class DialogHeader(QWidget):
         self.title.setObjectName("dlgTitle")
         self.sub = QLabel(sub)
         self.sub.setObjectName("dlgSub")
-        v.addWidget(self.title)
+        if hilfe:
+            tr = QHBoxLayout()
+            tr.setSpacing(6)
+            tr.addWidget(self.title)
+            tr.addWidget(InfoKnopf(hilfe))
+            tr.addStretch()
+            v.addLayout(tr)
+        else:
+            v.addWidget(self.title)
         v.addWidget(self.sub)
         h.addLayout(v, 1)
         self.badge = QLabel()
@@ -4892,9 +5298,9 @@ class RecurringEditDialog(QDialog):
             if self.src.currentData() is None:
                 QMessageBox.warning(self, "Vorlage", "Es gibt noch keine Rechnung als Vorlage.")
                 return
-            data = dict(vorlage_doc=self.src.currentData())
+            data = dict(vorlage_doc=self.src.currentData(), tag=self.next.date().day())
         else:
-            data = dict(art=self.b_art.currentData(), betrag=self.betrag.value(), kategorie_id=self.kat.currentData(),
+            data = dict(tag=self.next.date().day(), art=self.b_art.currentData(), betrag=self.betrag.value(), kategorie_id=self.kat.currentData(),
                         zahlungsart=list_combo_text(self.za) or "Bar", beschreibung=self.bez.text().strip())
         self.rid = self.db.save_recurring(dict(art=self.art, bezeichnung=self.bez.text().strip(),
                                                intervall=self.intervall.currentText(),

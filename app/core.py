@@ -10,7 +10,7 @@ from pathlib import Path
 APP_NAME = "Quittly"
 APP_TITLE = "Quittly"
 OLD_APP_NAMES = ("Belegwerk", "FotoBuchhaltung")
-VERSION = "0.17.1"
+VERSION = "1.0.0"
 
 
 # ---------------------------------------------------------------- Hilfen
@@ -43,6 +43,17 @@ def documents_dir():
 
 
 # ---------------------------------------------------------------- Konfiguration
+def zeile(menge, preis):
+    """Zeilenbetrag einer Position, kaufmännisch auf Cent gerundet. Die Rechnungssumme ist die Summe dieser Beträge."""
+    from decimal import ROUND_HALF_UP, Decimal
+    v = (Decimal(repr(float(menge or 0))) * Decimal(repr(float(preis or 0)))).quantize(Decimal("0.01"), ROUND_HALF_UP)
+    return float(v)
+
+
+def summe(items):
+    return round(sum(zeile(i["menge"], i["preis"]) for i in items), 2)
+
+
 class Config:
     """Kleine JSON-Datei mit Datenordner und Backup-Ordner (liegt in %APPDATA%)."""
 
@@ -53,10 +64,11 @@ class Config:
             base = Path.home() / "Library" / "Application Support"
         else:
             base = Path.home() / ".config"
-        self.dir = base / APP_NAME
+        test = bool(os.environ.get("QUITTLY_TEST"))            # Testversion: eigene Einstellungen (testkopie.py)
+        self.dir = base / (APP_NAME + ("-Test" if test else ""))
         self.dir.mkdir(parents=True, exist_ok=True)
         self.path = self.dir / "config.json"
-        for old_name in OLD_APP_NAMES:                        # Umzug von früheren Programmnamen
+        for old_name in () if test else OLD_APP_NAMES:        # Umzug von früheren Programmnamen
             old = base / old_name / "config.json"
             if not self.path.exists() and old.exists():
                 self.path.write_text(old.read_text(encoding="utf-8"), encoding="utf-8")
@@ -134,6 +146,9 @@ CREATE TABLE IF NOT EXISTS time_entries (
 CREATE TABLE IF NOT EXISTS calculations (
     id INTEGER PRIMARY KEY, name TEXT DEFAULT '', job_id INTEGER, vorlage INTEGER DEFAULT 0,
     daten TEXT DEFAULT '{}', geaendert TEXT);
+-- Welche Kalkulation gehört zu welchem Auftrag? „plan“ ist der Stand beim Zuordnen und ändert sich danach nicht mehr.
+CREATE TABLE IF NOT EXISTS calc_jobs (
+    job_id INTEGER PRIMARY KEY, calc_id INTEGER, plan TEXT DEFAULT '', erstellt TEXT, ist TEXT);
 CREATE TABLE IF NOT EXISTS payments (
     id INTEGER PRIMARY KEY, booking_id INTEGER NOT NULL, document_id INTEGER NOT NULL, betrag REAL NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_pay_booking ON payments(booking_id);
@@ -159,6 +174,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     zeit TEXT DEFAULT '', ort TEXT DEFAULT '', ansprechpartner TEXT DEFAULT '', telefon TEXT DEFAULT '',
     status TEXT DEFAULT 'Anfrage', liefertermin TEXT, anzahlung INTEGER DEFAULT 0, bilder INTEGER DEFAULT 0,
     galerie TEXT DEFAULT '', notiz TEXT DEFAULT '', packliste TEXT DEFAULT '', erstellt TEXT);
+CREATE TRIGGER IF NOT EXISTS trg_calc_job_del AFTER DELETE ON jobs
+    BEGIN DELETE FROM calc_jobs WHERE job_id=old.id; END;
 CREATE TABLE IF NOT EXISTS folders (
     id INTEGER PRIMARY KEY, job_id INTEGER, document_id INTEGER, name TEXT DEFAULT '', pfad TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reminders (
@@ -175,6 +192,7 @@ DEFAULT_CATEGORIES = [
     ("E", "Erlöse (Leistungen)", "9040"),
     ("E", "Sonstige Einnahmen", ""),
     ("E", "Nicht zugeordnet", ""),
+    ("E", "Versicherungsersatz / Schadenersatz (zählt nicht zur 55.000-€-Grenze)", "9090"),
     ("E", "Privat / nicht betrieblich", "–"),
     ("E", "Storno / Gutschrift von Lieferanten (mindert Ausgaben)", ""),
     ("A", "Material & Waren", "9100"),
@@ -268,8 +286,13 @@ MIGRATIONS = [
     ("equipment", "verkauf_buchung", "INTEGER"),
     # 0.17
     ("equipment", "garantie_bis", "TEXT"), ("equipment", "garantie_notiz", "TEXT DEFAULT ''"),
-    ("documents", "zahlungstext", "TEXT"),
+    ("documents", "zahlungstext", "TEXT"), ("documents", "erlassen", "REAL DEFAULT 0"),
     ("bookings", "zahlungsart_name", "TEXT DEFAULT ''"),
+    ("documents", "kalk_id", "INTEGER"), ("documents", "kalk_plan", "TEXT"),
+    # 0.18
+    ("bookings", "gutschrift_zu", "INTEGER"), ("bookings", "gutschrift_kat", "INTEGER"),
+    ("bookings", "fixkosten", "INTEGER DEFAULT 0"), ("documents", "summe_fix", "REAL"),
+    ("products", "grund", "REAL"), ("products", "inkl", "REAL"), ("document_items", "rabatt", "REAL"),
 ]
 
 # Standard-Status für Aufträge – in Quittly frei anpassbar (Name, Farbe, Reihenfolge, „abgeschlossen“)
@@ -498,6 +521,7 @@ class Database:
         self.con = sqlite3.connect(self.path)
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA foreign_keys = ON")
+        self.con.create_function("zeile", 2, zeile, deterministic=True)
         self.con.executescript(SCHEMA)
         self._migrate()
         self._seed()
@@ -539,7 +563,7 @@ class Database:
             c.execute("UPDATE categories SET kz='9230' WHERE kz='9150' AND name LIKE 'Instandhaltung%'")
             c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('kz_fix_9150','1')")
         for art, name, kz in DEFAULT_CATEGORIES:          # neue Standard-Kategorien bei alten Datenbanken
-            if name.startswith(("Privat", "Storno")) and not c.execute(
+            if name.startswith(("Privat", "Storno", "Versicherungsersatz")) and not c.execute(
                     "SELECT 1 FROM categories WHERE art=? AND name=?", (art, name)).fetchone():
                 c.execute("INSERT INTO categories(art,name,kz,sort) VALUES(?,?,?,?)", (art, name, kz, 5))
         # alte Einstellung „mail_text“ (ein Text für alles) – wenn selbst geändert, für alle Typen übernehmen
@@ -787,7 +811,7 @@ class Database:
     def save_booking(self, d, bid=None):
         cols = ["art", "datum", "betrag", "beschreibung", "kategorie_id", "contact_id",
                 "zahlungsart", "privatanteil", "notiz", "invoice_id", "bank_ref"]
-        for opt in ("steuerjahr", "leistungsdatum", "privat"):   # nur wenn mitgegeben
+        for opt in ("steuerjahr", "leistungsdatum", "privat", "gutschrift_zu", "gutschrift_kat", "fixkosten"):   # nur wenn mitgegeben
             if opt in d:
                 cols.append(opt)
         d = dict(d)
@@ -837,14 +861,25 @@ class Database:
         return self.one("SELECT COALESCE(SUM(betrag),0) s FROM payments WHERE document_id=?", (did,))["s"] or 0.0
 
     def doc_open_amount(self, did):
-        """Noch offener Betrag einer Rechnung (Gesamt − zugeordnete Zahlungen)."""
-        return round(abs(self.document_total(did)) - self.doc_paid(did), 2)
+        """Noch offener Betrag einer Rechnung (Gesamt − zugeordnete Zahlungen − erlassener Rest)."""
+        return round(abs(self.document_total(did)) - self.doc_paid(did) - self.doc_erlassen(did), 2)
+
+    def doc_erlassen(self, did):
+        return (self.one("SELECT erlassen e FROM documents WHERE id=?", (did,)) or {"e": 0})["e"] or 0.0
+
+    def rest_erlassen(self, did, an=True):
+        """Kunde hat etwas weniger bezahlt (Skonto, Rundung) und der Rest wird nicht mehr verlangt. Einnahme bleibt nur, was wirklich kam."""
+        self.run("UPDATE documents SET erlassen=0 WHERE id=?", (did,))
+        if an:
+            self.run("UPDATE documents SET erlassen=? WHERE id=?", (max(self.doc_open_amount(did), 0.0), did))
+        self.refresh_payment_status(did)
 
     def refresh_payment_status(self, did):
         d = self.one("SELECT * FROM documents WHERE id=?", (did,))
         if not d or d["typ"] != "Rechnung" or d["status"] in ("Storniert", "Entwurf"):
             return
         total, paid = abs(self.document_total(did)), self.doc_paid(did)
+        paid += self.doc_erlassen(did) if paid > 0.005 else 0.0
         if total > 0.005 and paid >= total - 0.01:
             last = self.one("SELECT MAX(b.datum) m FROM payments p JOIN bookings b ON b.id=p.booking_id "
                             "WHERE p.document_id=?", (did,))["m"]
@@ -910,10 +945,19 @@ class Database:
         return self.one("SELECT COUNT(*) n FROM bookings WHERE contact_id IS NULL AND notiz LIKE ?",
                         (f"%{self.MARK_NO_CONTACT}%",))["n"]
 
+    def move_doc_payments(self, alt, neu):
+        """Rechnung wird durch eine korrigierte ersetzt: alle Zahlungen – auch bar – gehören ab jetzt zur neuen."""
+        self.run("UPDATE payments SET document_id=? WHERE document_id=?", (neu, alt))
+        self.run("UPDATE bookings SET invoice_id=? WHERE invoice_id=?", (neu, alt))
+        self.run("UPDATE documents SET erlassen=0 WHERE id=?", (alt,))
+        if self.one("SELECT 1 FROM documents WHERE id=? AND bezahlt_ohne_buchung=1", (alt,)):
+            self.run("UPDATE documents SET bezahlt_ohne_buchung=1 WHERE id=?", (neu,))
+            self.run("UPDATE documents SET bezahlt_ohne_buchung=0 WHERE id=?", (alt,))
+
     def release_doc_payments(self, did):
         """Rechnung ist nicht (mehr) bezahlt: Bankumsätze bleiben (nur Zuordnung lösen), Bar-/Automatik-Einnahmen
         nur für diese Rechnung werden gelöscht. Teilt sich eine Zahlung mehrere Rechnungen, bleibt der Rest."""
-        self.run("UPDATE documents SET bezahlt_ohne_buchung=0 WHERE id=?", (did,))
+        self.run("UPDATE documents SET bezahlt_ohne_buchung=0, erlassen=0 WHERE id=?", (did,))
         bids = {r["booking_id"] for r in self.q("SELECT booking_id FROM payments WHERE document_id=?", (did,))}
         bids |= {r["id"] for r in self.q("SELECT id FROM bookings WHERE invoice_id=?", (did,))}
         for bid in bids:
@@ -937,6 +981,8 @@ class Database:
 
     def delete_booking(self, bid):
         self.run("UPDATE equipment SET verkauf_buchung=NULL WHERE verkauf_buchung=?", (bid,))
+        self.run("UPDATE bookings SET gutschrift_zu=NULL, gutschrift_kat=COALESCE(gutschrift_kat, "
+                 "(SELECT kategorie_id FROM bookings WHERE id=?)) WHERE gutschrift_zu=?", (bid, bid))
         docs = [r["document_id"] for r in self.q("SELECT document_id FROM payments WHERE booking_id=?", (bid,))]
         self.run("DELETE FROM equipment WHERE booking_id=?", (bid,))
         self.run("DELETE FROM attachments WHERE booking_id=?", (bid,))
@@ -1007,39 +1053,123 @@ class Database:
         elif e:
             self.run("DELETE FROM equipment WHERE id=?", (e["id"],))
 
+    def gutschriften(self, bid):
+        """Gutschriften des Händlers zu einer Ausgabe (Rückgabe, Preisnachlass): [(Steuerjahr, voller Betrag, absetzbarer Teil)]."""
+        if not bid:
+            return []
+        k = self.one("SELECT betrag, privatanteil FROM bookings WHERE id=?", (bid,))
+        teil = 1 - ((k["privatanteil"] or 0) / 100 if k else 0)
+        return [(self.tax_year(g), g["betrag"], g["betrag"] * teil) for g in
+                self.q("SELECT * FROM bookings WHERE art='E' AND gutschrift_zu=? ORDER BY datum", (bid,))]
+
+    def _kauf(self, e):
+        """(voller Preis, absetzbarer Preis) nach Gutschriften aus dem Kaufjahr – die senken den Anschaffungspreis."""
+        ab = e["preis"] or 0
+        voll = ab
+        if e["booking_id"]:
+            b = self.one("SELECT * FROM bookings WHERE id=?", (e["booking_id"],))
+            if b:
+                voll = max(voll, b["betrag"] or 0)
+                kj = self.tax_year(b)
+                for y, v, t in self.gutschriften(b["id"]):
+                    if y <= kj:
+                        voll, ab = voll - v, ab - t
+        return max(round(voll, 2), 0.0), max(round(ab, 2), 0.0)
+
+    def eq_preis(self, e):
+        """Anschaffungspreis nach Rückgabe oder Preisnachlass."""
+        return self._kauf(e)[1]
+
     def is_gwg(self, e):
         """Geringwertig? Es zählt der volle Preis, auch wenn wegen Privatnutzung nur ein Teil abgesetzt wird."""
-        voll = e["preis"] or 0
-        if e["booking_id"]:
-            b = self.one("SELECT betrag FROM bookings WHERE id=?", (e["booking_id"],))
-            voll = max(voll, (b["betrag"] or 0) if b else 0)
-        return voll <= self.GWG_GRENZE
+        return self._kauf(e)[0] <= self.GWG_GRENZE
+
+    def afa_teile(self, e):
+        """{Jahr: [Abschreibung, Restbuchwert beim Verkauf]} – Halbjahresregel: Kauf im 2. bzw. Verkauf im 1. Halbjahr zählt
+        nur halb. Eine Gutschrift in einem späteren Jahr senkt den Restwert ab diesem Jahr."""
+        preis = self.eq_preis(e)
+        if not e["kaufdatum"]:
+            return {}
+        jahr, monat = int(e["kaufdatum"][:4]), int(e["kaufdatum"][5:7])
+        if self.is_gwg(e):
+            return {jahr: [preis, 0.0]}
+        spaeter = {}
+        for y, _v, t in self.gutschriften(e["booking_id"]):
+            if y > jahr:
+                spaeter[y] = spaeter.get(y, 0.0) + t
+        nd = max(int(e["nutzungsdauer"] or 5), 1)
+        weg = e["ausgeschieden_am"] or ""
+        wj = int(weg[:4]) if weg else None
+        plan, rest, y = {}, preis, jahr
+        halbe = nd * 2                                    # offene Halbjahresraten
+        while rest > 0.005 or any(k >= y for k in spaeter):
+            if wj is not None and y > wj:
+                break
+            zurueck = spaeter.pop(y, 0.0)
+            minus = max(zurueck - rest, 0.0)              # mehr zurückbekommen, als noch übrig war
+            rest = max(rest - zurueck, 0.0)
+            n = 1 if y == jahr and monat >= 7 else 2
+            if wj == y and int(weg[5:7]) <= 6:
+                n = min(n, 1)
+            afa = rest * min(n, halbe) / halbe if halbe > 0 else rest
+            halbe -= n
+            if halbe <= 0:
+                afa = rest
+            rest -= afa
+            plan[y] = [round(afa - minus, 2), 0.0]
+            y += 1
+        if wj is not None and rest > 0.005:
+            plan.setdefault(wj, [0.0, 0.0])
+            plan[wj][1 if self.eq_verkauft(e) else 0] += round(rest, 2)
+        return plan
+
+    @staticmethod
+    def eq_verkauft(e):
+        """Verkauft (Restbuchwert → KZ 9210) oder kaputt/verloren (→ Abschreibung, KZ 9130)?"""
+        return bool((e["verkaufspreis"] or 0) > 0 or e["verkauf_buchung"])
 
     def afa_plan(self, e):
-        """{Jahr: Betrag} – Halbjahresregel: Kauf in 2. Jahreshälfte → halbe AfA im 1. Jahr."""
-        preis = e["preis"] or 0
-        if self.is_gwg(e) or not e["kaufdatum"]:
-            return {int((e["kaufdatum"] or "0000")[:4]): preis} if e["kaufdatum"] else {}
-        nd = max(int(e["nutzungsdauer"] or 5), 1)
-        jahr, monat = int(e["kaufdatum"][:4]), int(e["kaufdatum"][5:7])
-        rate = preis / nd
-        plan, rest, y = {}, preis, jahr
-        first = rate / 2 if monat >= 7 else rate
-        while rest > 0.005:
-            amount = min(first if y == jahr else rate, rest)
-            if e["ausgeschieden_am"] and y > int(e["ausgeschieden_am"][:4]):
-                break
-            plan[y] = round(amount, 2)
-            rest -= amount
-            y += 1
-        if e["ausgeschieden_am"]:
-            ay = int(e["ausgeschieden_am"][:4])
-            plan[ay] = round(plan.get(ay, 0) + max(rest, 0), 2)     # Restbuchwert beim Ausscheiden
-        return plan
+        """{Jahr: Betrag} – Abschreibung samt Restwert beim Ausscheiden."""
+        return {y: round(a + b, 2) for y, (a, b) in self.afa_teile(e).items()}
 
     def restwert(self, e, year=None):
         year = year or date.today().year
-        return max((e["preis"] or 0) - sum(v for y, v in self.afa_plan(e).items() if y <= year), 0.0)
+        teile = self.afa_teile(e)
+        spaeter = sum(t for y, _v, t in self.gutschriften(e["booking_id"])
+                      if e["kaufdatum"] and int(e["kaufdatum"][:4]) < y <= year) if not self.is_gwg(e) else 0
+        return max(round(self.eq_preis(e) - spaeter - sum(sum(v) for y, v in teile.items() if y <= year), 2), 0.0)
+
+    BUCHWERT_KEY = ("A", "Buchwert verkaufter Geräte", "9210")
+
+    def _storno_ziel(self, r):
+        """Gutschrift/Rückzahlung: welche Kategorie wird gemindert? (Art, Name, Kennzahl) und Betrag."""
+        art = "E" if r["art"] == "A" else "A"
+        v = self.steuerlich(r)
+        if r["art"] == "E":
+            z = self.one("SELECT b.*, c.name kn, c.kz kk FROM bookings b LEFT JOIN categories c ON c.id=b.kategorie_id "
+                         "WHERE b.id=?", (r["gutschrift_zu"],)) if r["gutschrift_zu"] else None
+            if z:
+                return (art, z["kn"] or "Ohne Kategorie", z["kk"] or ""), v * (1 - (z["privatanteil"] or 0) / 100)
+            k = self.one("SELECT name, kz FROM categories WHERE id=?", (r["gutschrift_kat"],)) if r["gutschrift_kat"] else None
+            if k:
+                return (art, k["name"], k["kz"] or ""), v
+        return (art, r["kat_name"], r["kat_kz"] or ""), v
+
+    # -- Kilometergeld (amtlich höchstens 30.000 km pro Kalenderjahr)
+    KM_MAX = 30000
+
+    def km_geld(self, trips):
+        """{Fahrt-ID: absetzbarer Betrag}. Ab 30.000 km im Jahr zählt nichts mehr dazu."""
+        jahr, out = {}, {}
+        for t in sorted(trips, key=lambda t: (t["datum"], t["id"])):
+            if t["privat"]:
+                out[t["id"]] = 0.0 if not self.include_private else self.trip_amount(t)
+                continue
+            y, km = t["datum"][:4], self.trip_km(t)
+            frei = max(self.KM_MAX - jahr.get(y, 0.0), 0.0)
+            jahr[y] = jahr.get(y, 0.0) + km
+            out[t["id"]] = self.trip_amount(t) if km <= frei else round(frei * (t["satz"] or 0), 2)
+        return out
 
     def _ym(self, r, basis):
         """(Jahr, Monatsindex) einer Buchung je nach Sicht: Steuer (Zahlung/Steuerjahr) oder Leistungsdatum."""
@@ -1085,21 +1215,26 @@ class Database:
                 continue        # zählt nicht zum Gewinn
             if (r["kat_name"] or "").startswith("Storno"):
                 # Rückzahlung an Kunden mindert die Einnahmen, Gutschrift vom Lieferanten mindert die Ausgaben
-                other = "E" if r["art"] == "A" else "A"
-                add(*self._ym(r, basis), other,
-                    (other, r["kat_name"], r["kat_kz"] or ""), -self.steuerlich(r))
+                if r["gutschrift_zu"] in afa_items:
+                    continue        # steckt schon in der Abschreibung des Geräts
+                key, v = self._storno_ziel(r)
+                add(*self._ym(r, basis), key[0], key, -v)
                 continue
             add(*self._ym(r, basis), r["art"],
                 (r["art"], r["kat_name"] or "Ohne Kategorie", r["kat_kz"] or ""), self.steuerlich(r))
         for e in afa_items.values():
-            for y, v in self.afa_plan(e).items():
+            for y, (v, buchwert) in self.afa_teile(e).items():
                 add(y, 11, "A", afa_key, v)
+                if buchwert:
+                    add(y, 11, "A", self.BUCHWERT_KEY, buchwert)
         km_kat = self.one("SELECT name, kz FROM categories WHERE art='A' AND name LIKE 'Reise%' LIMIT 1")
         km_key = ("A", km_kat["name"] if km_kat else "Reise- & Fahrtkosten (Kilometergeld)", km_kat["kz"] if km_kat else "9160")
-        for t in self.trips():
+        fahrten = self.trips()
+        geld = self.km_geld(fahrten)
+        for t in fahrten:
             if cutoff and t["datum"][5:10] > cutoff:
                 continue
-            add(int(t["datum"][:4]), int(t["datum"][5:7]) - 1, "A", km_key, self.trip_amount(t))
+            add(int(t["datum"][:4]), int(t["datum"][5:7]) - 1, "A", km_key, geld[t["id"]])
         offen = 0.0
         for d in self.q("SELECT id FROM documents WHERE typ='Rechnung' AND status IN ('Offen','Überfällig')"):
             rest = max(self.doc_open_amount(d["id"]), 0.0)          # Teilzahlungen sind schon abgezogen
@@ -1125,9 +1260,11 @@ class Database:
         return self.run(f"INSERT INTO recurring({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})", vals)
 
     @staticmethod
-    def add_months(iso, n):
+    def add_months(iso, n, tag=None):
+        """n Monate weiter. tag = gewünschter Tag im Monat (31 → 28.2., 31.3., 30.4. …)."""
         from calendar import monthrange
         y, m, d = map(int, iso.split("-"))
+        d = max(d, int(tag or 0))
         m += n
         y += (m - 1) // 12
         m = (m - 1) % 12 + 1
@@ -1143,6 +1280,10 @@ class Database:
             except ValueError:
                 data = {}
             nxt, guard = r["naechstes"], 0
+            tag = int(data.get("tag") or nxt[8:10])
+            if not data.get("tag"):
+                data["tag"] = tag
+                self.run("UPDATE recurring SET daten=? WHERE id=?", (json.dumps(data, ensure_ascii=False), r["id"]))
             while nxt <= today and guard < 24:
                 guard += 1
                 if r["art"] == "rechnung":
@@ -1153,7 +1294,7 @@ class Database:
                         nd.update(typ="Rechnung", datum=nxt, lieferdatum=nxt,
                                   faellig=self.default_due("Rechnung", nxt, src["contact_id"], src["vorlage_id"]))
                         items = [dict(beschreibung=i["beschreibung"], details=i["details"], menge=i["menge"],
-                                      einheit=i["einheit"], preis=i["preis"]) for i in self.document_items(src["id"])]
+                                      einheit=i["einheit"], preis=i["preis"], rabatt=i["rabatt"]) for i in self.document_items(src["id"])]
                         self.save_document(nd, items)
                         done.append(f"Rechnungsentwurf „{r['bezeichnung']}“ ({iso_to_de(nxt)})")
                 else:
@@ -1165,7 +1306,7 @@ class Database:
                                                zahlungsart=data.get("zahlungsart") or "Bar", privatanteil=0,
                                                notiz="wiederkehrend", invoice_id=None, bank_ref=ref))
                         done.append(f"Buchung „{r['bezeichnung']}“ ({iso_to_de(nxt)})")
-                nxt = self.add_months(nxt, self.INTERVALLE.get(r["intervall"], 1))
+                nxt = self.add_months(nxt, self.INTERVALLE.get(r["intervall"], 1), tag)
             self.run("UPDATE recurring SET naechstes=? WHERE id=?", (nxt, r["id"]))
         return done
 
@@ -1191,21 +1332,27 @@ class Database:
             if r["id"] in afa_items or (r["kat_name"] or "").startswith("Privat"):
                 continue
             if (r["kat_name"] or "").startswith("Storno"):
-                other = "E" if r["art"] == "A" else "A"
-                add(other, (other, r["kat_name"], r["kat_kz"] or ""), -self.steuerlich(r))
+                if r["gutschrift_zu"] in afa_items:
+                    continue
+                key, v = self._storno_ziel(r)
+                add(key[0], key, -v)
                 continue
             add(r["art"], (r["art"], r["kat_name"] or "Ohne Kategorie", r["kat_kz"] or ""), self.steuerlich(r))
         for e in afa_items.values():
-            for y, v in self.afa_plan(e).items():
+            for y, (v, buchwert) in self.afa_teile(e).items():
                 ys, ye = _d(y, 1, 1), _d(y, 12, 31)
                 lo, hi = max(ys, d0), min(ye, d1)
                 if lo <= hi:
                     add("A", afa_key, v * ((hi - lo).days + 1) / ((ye - ys).days + 1))
+                if buchwert and von <= e["ausgeschieden_am"] <= bis:
+                    add("A", self.BUCHWERT_KEY, buchwert)
         km_kat = self.one("SELECT name, kz FROM categories WHERE art='A' AND name LIKE 'Reise%' LIMIT 1")
         km_key = ("A", km_kat["name"] if km_kat else "Reise- & Fahrtkosten (Kilometergeld)", km_kat["kz"] if km_kat else "9160")
-        for t in self.trips():
+        fahrten = self.trips()
+        geld = self.km_geld(fahrten)
+        for t in fahrten:
             if von <= t["datum"] <= bis:
-                add("A", km_key, self.trip_amount(t))
+                add("A", km_key, geld[t["id"]])
         return {"einnahmen": ein, "ausgaben": aus, "gewinn": ein - aus, "per_cat": per_cat, "rows": rows,
                 "von": von, "bis": bis}
 
@@ -1712,7 +1859,7 @@ class Database:
     # -- Vorlagen
     TEMPLATE_KEYS = ["anrede", "einleitung", "schluss", "kleinunternehmer_text", "zahlungsbedingungen",
                      "zahlungshinweis", "gruss", "tage", "akzent", "logo_pfad", "logo_breite", "titel", "stil",
-                     "qr_code", "ohne_faellig"]
+                     "qr_code", "ohne_faellig", "layout"]
 
     def templates(self, typ=None):
         if typ:
@@ -1768,6 +1915,18 @@ class Database:
                     data = dict(base, stil=stil, akzent=farbe or base.get("akzent") or "#E74011")
                     self.save_template(typ, name, data)
             self.set_setting("design_vorlagen_v1", "1")
+        if self.setting("summe_v1") != "1":                  # fertige Rechnungen behalten ihre Summe, auch wenn neu gerundet wird
+            for d in self.q("SELECT document_id i, SUM(menge*preis) s FROM document_items WHERE document_id IN "
+                            "(SELECT id FROM documents WHERE nummer<>'') GROUP BY document_id"):
+                if abs(self.document_total(d["i"]) - d["s"]) > 0.004:
+                    self.run("UPDATE documents SET summe_fix=? WHERE id=?", (round(d["s"], 2), d["i"]))
+            self.set_setting("summe_v1", "1")
+        if self.setting("calc_jobs_v1") != "1":             # vor 0.18: eine Kalkulation kannte nur einen Auftrag
+            from . import kalkulation as K
+            for r in self.q("SELECT id, job_id FROM calculations WHERE job_id IS NOT NULL"):
+                if self.one("SELECT 1 FROM jobs WHERE id=?", (r["job_id"],)):
+                    K.zuordnen(self, r["job_id"], r["id"])
+            self.set_setting("calc_jobs_v1", "1")
         if self.setting("faellig_optional_v1") != "1":       # vor 0.17 hieß „leer“ nicht „sofort fällig“
             for d in self.q("SELECT id, typ, datum, contact_id, vorlage_id FROM documents WHERE status='Entwurf' "
                             "AND faellig IS NULL AND datum IS NOT NULL"):
@@ -1789,7 +1948,8 @@ class Database:
         return self.q("SELECT * FROM document_items WHERE document_id=? ORDER BY pos, id", (did,))
 
     def document_total(self, did):
-        r = self.one("SELECT COALESCE(SUM(menge*preis),0) s FROM document_items WHERE document_id=?", (did,))
+        r = self.one("SELECT COALESCE((SELECT summe_fix FROM documents WHERE id=?), "
+                     "(SELECT ROUND(SUM(zeile(menge,preis)),2) FROM document_items WHERE document_id=?), 0) s", (did, did))
         return r["s"]
 
     def save_document(self, d, items, did=None):
@@ -1800,14 +1960,15 @@ class Database:
                 cols.append(opt)
         vals = [d.get(c) for c in cols]
         if did:
-            self.run(f"UPDATE documents SET {', '.join(c + '=?' for c in cols)} WHERE id=?", vals + [did])
+            self.run(f"UPDATE documents SET {', '.join(c + '=?' for c in cols)}, summe_fix=NULL WHERE id=?", vals + [did])
         else:
             did = self.run(f"INSERT INTO documents({', '.join(cols)}, status) VALUES({', '.join('?' * len(cols))}, 'Entwurf')", vals)
         self.run("DELETE FROM document_items WHERE document_id=?", (did,))
         for i, it in enumerate(items):
-            self.run("INSERT INTO document_items(document_id,pos,beschreibung,details,menge,einheit,preis) "
-                     "VALUES(?,?,?,?,?,?,?)",
-                     (did, i + 1, it["beschreibung"], it.get("details", ""), it["menge"], it["einheit"], it["preis"]))
+            self.run("INSERT INTO document_items(document_id,pos,beschreibung,details,menge,einheit,preis,rabatt) "
+                     "VALUES(?,?,?,?,?,?,?,?)",
+                     (did, i + 1, it["beschreibung"], it.get("details", ""), it["menge"], it["einheit"], it["preis"],
+                      it.get("rabatt")))
         return did
 
     def next_number(self, typ, year):
@@ -1866,11 +2027,11 @@ class Database:
         return self.q("SELECT * FROM products ORDER BY sort, name")
 
     def save_product(self, d, pid=None):
-        vals = [d["name"], d.get("details", ""), d.get("einheit", "Pauschal"), d.get("preis", 0)]
+        vals = [d["name"], d.get("details", ""), d.get("einheit", "Pauschal"), d.get("preis", 0), d.get("grund"), d.get("inkl")]
         if pid:
-            self.run("UPDATE products SET name=?, details=?, einheit=?, preis=? WHERE id=?", vals + [pid])
+            self.run("UPDATE products SET name=?, details=?, einheit=?, preis=?, grund=?, inkl=? WHERE id=?", vals + [pid])
             return pid
-        return self.run("INSERT INTO products(name,details,einheit,preis) VALUES(?,?,?,?)", vals)
+        return self.run("INSERT INTO products(name,details,einheit,preis,grund,inkl) VALUES(?,?,?,?,?,?)", vals)
 
     def effective_status(self, d):
         if d["typ"] == "Rechnung" and d["status"] == "Offen" and d["faellig"] and d["faellig"] < heute_iso():

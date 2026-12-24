@@ -30,7 +30,8 @@ class NumberFormatDialog(QDialog):
         lay.setContentsMargins(22, 16, 22, 14)
         lay.setSpacing(12)
         lay.addWidget(DialogHeader("rechnung", "#E74011", f"{wort}snummern",
-                                   "Einfach zusammenstellen – unten siehst du sofort das Ergebnis"))
+                                   "Einfach zusammenstellen – unten siehst du sofort das Ergebnis",
+                                   hilfe="nummernformat"))
         g = QGridLayout()
         g.setHorizontalSpacing(16)
         g.setVerticalSpacing(10)

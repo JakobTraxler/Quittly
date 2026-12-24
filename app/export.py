@@ -26,7 +26,7 @@ def _sheet_equipment(db, wb, eq, year, fill, font):
         c.fill, c.font = fill, font
     for e in eq:
         plan = db.afa_plan(e) if e["booking_id"] else {}
-        w.append([e["name"], iso_to_de(e["kaufdatum"]), e["preis"], e["nutzungsdauer"],
+        w.append([e["name"], iso_to_de(e["kaufdatum"]), db.eq_preis(e), e["nutzungsdauer"],
                   plan.get(int(year), 0.0) if year else sum(plan.values()),
                   db.restwert(e, year) if e["booking_id"] else e["preis"],
                   iso_to_de(e["ausgeschieden_am"]) if e["ausgeschieden_am"] else "", e["verkaufspreis"] or None,
@@ -44,11 +44,12 @@ def _sheet_trips(db, wb, trips, fill, font):
         return
     money = '#,##0.00 "€"'
     w = wb.create_sheet("Fahrtenbuch")
+    geld = db.km_geld(trips)
     w.append(["Datum", "Zweck", "Von", "Nach", "km gesamt", "€/km", "Betrag"])
     for c in w[1]:
         c.fill, c.font = fill, font
     for t in sorted(trips, key=lambda t: t["datum"]):
-        w.append([iso_to_de(t["datum"]), t["zweck"], t["start"], t["ziel"], db.trip_km(t), t["satz"], db.trip_amount(t)])
+        w.append([iso_to_de(t["datum"]), t["zweck"], t["start"], t["ziel"], db.trip_km(t), t["satz"], geld[t["id"]]])
         w.cell(w.max_row, 7).number_format = money
     n = w.max_row
     w.append(["", "Summe", "", "", f"=SUM(E2:E{n})", "", f"=SUM(G2:G{n})"])
@@ -202,20 +203,21 @@ def export_pdf(db, year, path):
             afa = plan.get(y, 0) if year else sum(plan.values())
             rw = db.restwert(e, year) if year else db.restwert(e)
             h.append(f"<tr><td>{escape(e['name'])}{' (ausgeschieden)' if e['ausgeschieden_am'] else ''}</td>"
-                     f"<td>{iso_to_de(e['kaufdatum'])}</td><td class='r'>{eur(e['preis'])}</td><td>{art}</td>"
+                     f"<td>{iso_to_de(e['kaufdatum'])}</td><td class='r'>{eur(db.eq_preis(e))}</td><td>{art}</td>"
                      f"<td class='r'>{eur(afa)}</td><td class='r'>{eur(rw)}</td></tr>")
         h.append("</table>")
     # Fahrtenbuch
     trips = db.trips(year)
     if trips:
+        geld = db.km_geld(trips)
         h.append("<h2>Fahrtenbuch</h2><table><tr><th>Datum</th><th>Zweck</th><th>Strecke</th>"
                  "<th class='r'>km</th><th class='r'>Betrag</th></tr>")
         for t in sorted(trips, key=lambda t: t["datum"]):
             h.append(f"<tr><td>{iso_to_de(t['datum'])}</td><td>{escape(t['zweck'] or '')}</td>"
                      f"<td>{escape(t['start'] or '')} → {escape(t['ziel'] or '')}{' (H+R)' if t['hin_zurueck'] else ''}</td>"
-                     f"<td class='r'>{db.trip_km(t):.1f}</td><td class='r'>{eur(db.trip_amount(t))}</td></tr>")
+                     f"<td class='r'>{db.trip_km(t):.1f}</td><td class='r'>{eur(geld[t['id']])}</td></tr>")
         h.append(f"<tr><td colspan='3'><b>Summe</b></td><td class='r'><b>{sum(db.trip_km(t) for t in trips):.1f}</b></td>"
-                 f"<td class='r'><b>{eur(sum(db.trip_amount(t) for t in trips))}</b></td></tr></table>")
+                 f"<td class='r'><b>{eur(sum(geld.values()))}</b></td></tr></table>")
     for art, title in (("E", "Einnahmen"), ("A", "Ausgaben")):
         h.append(f"<h2>{title}</h2><table><tr><th>Datum</th><th>Beschreibung</th><th>Kontakt</th>"
                  "<th>Kategorie</th><th class='r'>Betrag</th></tr>")
@@ -267,11 +269,11 @@ E1A_KZ = {
     "9120": "Personalaufwand (eigenes Personal)", "9130": "Abschreibungen inkl. GWG", "9150": "Instandhaltung Gebäude",
     "9160": "Reise- und Fahrtspesen inkl. Kilometergeld", "9170": "Tatsächliche Kfz-Kosten",
     "9180": "Miet- und Pachtaufwand, Leasing", "9190": "Provisionen an Dritte, Lizenzgebühren",
-    "9200": "Werbe- und Repräsentationsaufwand", "9220": "Zinsen und ähnliche Aufwendungen",
+    "9200": "Werbe- und Repräsentationsaufwand", "9210": "Buchwert abgegangener Anlagen", "9220": "Zinsen und ähnliche Aufwendungen",
     "9225": "Eigene Pflichtversicherungsbeiträge (SVS)", "9230": "Übrige Betriebsausgaben",
 }
 E1A_REIHENFOLGE = ["9040", "9050", "9060", "9090", "9100", "9110", "9120", "9130", "9150", "9160", "9170", "9180",
-                   "9190", "9200", "9220", "9225", "9230"]
+                   "9190", "9200", "9210", "9220", "9225", "9230"]
 
 
 def _de(iso):

@@ -297,6 +297,85 @@ class BackupManager:
             except OSError:
                 pass
 
+    # ------------------------------------------------------------ Stand vor einem Import („Letzten Import rückgängig“)
+    def _db_kopie(self, ziel):
+        dst = sqlite3.connect(ziel)
+        self.db.con.backup(dst)
+        dst.close()
+
+    def vor_import(self):
+        """Nur die Datenbank merken (Belegdateien bleiben ohnehin liegen). Gibt den Pfad zurück."""
+        d = self.dir / "vor-import"
+        d.mkdir(parents=True, exist_ok=True)
+        t = datetime.now()
+        while (ziel := d / f"Stand_{t:%Y-%m-%d_%H-%M-%S}.db").exists():
+            t += timedelta(seconds=1)
+        self._db_kopie(ziel)
+        for f in sorted(d.glob("Stand_*.db"), reverse=True)[5:]:
+            self.verwerfen(f)
+        return ziel
+
+    @staticmethod
+    def verwerfen(stand):
+        for f in (Path(stand), Path(stand).with_suffix(".json")):
+            try:
+                f.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def zaehler(self):
+        """Fingerabdruck der eigentlichen Daten – zeigt, ob sich etwas geändert hat."""
+        h = hashlib.sha256()
+        for t in ("bookings", "documents", "document_items", "payments", "contacts", "attachments", "equipment", "jobs", "trips",
+                  "products", "rules"):
+            try:
+                for r in self.db.con.execute(f"SELECT * FROM {t} ORDER BY id"):
+                    h.update(repr(tuple(r)).encode("utf-8", "replace"))
+            except sqlite3.OperationalError:
+                continue
+        return h.hexdigest()
+
+    def import_fertig(self, stand):
+        Path(stand).with_suffix(".json").write_text(json.dumps({"danach": self.zaehler()}), encoding="utf-8")
+
+    def import_staende(self):
+        out = []
+        for f in (self.dir / "vor-import").glob("Stand_*.db"):
+            try:
+                if f.with_suffix(".json").exists():
+                    out.append((datetime.strptime(f.stem[6:], OLD_STAMP), f))
+            except ValueError:
+                pass
+        return sorted(out, reverse=True)
+
+    def seither_geaendert(self, stand):
+        try:
+            return json.loads(Path(stand).with_suffix(".json").read_text(encoding="utf-8"))["danach"] != self.zaehler()
+        except (OSError, ValueError, KeyError):
+            return True
+
+    def import_zurueck(self, stand):
+        """Datenbank auf den Stand vor dem Import zurücksetzen; der jetzige Stand wird vorher gesichert."""
+        con = sqlite3.connect(stand)
+        try:
+            ok = con.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        except sqlite3.DatabaseError:
+            ok = False
+        finally:
+            con.close()
+        if not ok:
+            raise ValueError("Der gemerkte Stand ist beschädigt. Deine Daten sind unverändert.")
+        self._safety_backup()
+        ziel = self.db.data_dir / "daten.db"
+        self.db.close()
+        try:
+            for x in ("-wal", "-shm"):
+                Path(str(ziel) + x).unlink(missing_ok=True)
+            shutil.copy2(stand, ziel)
+        finally:
+            self.db.open()
+        self.verwerfen(stand)
+
     def _restore_old_files(self, data_dir):
         n = 0
         if self.old_files_dir.exists():

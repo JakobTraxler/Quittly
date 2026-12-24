@@ -1,0 +1,1008 @@
+"""Ein Fenster für alles, was hereinkommt: Kontoauszüge, Rechnungen, Belege, Fotos, Handy-Belege, Excel, sevdesk.
+Quittly erkennt die Dateien, vergleicht sie mit den vorhandenen Daten und schlägt etwas vor. Gespeichert wird erst per Klick."""
+import queue
+import shutil
+import tempfile
+import threading
+import time
+import zipfile
+from datetime import date
+from pathlib import Path
+
+from PySide6.QtCore import QDate, QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout,
+                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QProgressBar, QPushButton, QSplitter, QStackedWidget,
+                               QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+
+from . import erkennung as E
+from . import handybelege as HB
+from . import ki as KI
+from . import theme as T
+from .core import eur, iso_to_de
+from .icons import icon, search_icon
+
+DATEN = {"bank": "Kontoumsätze", "excel": "Excel-Tabelle", "sevdesk": "sevdesk-Export", "backup": "Quittly-Sicherung"}
+WAS = {"beleg": "Beleg", "gutschrift": "Gutschrift", "eigene": "Deine Rechnung", "angebot": "Dein Angebot", "mahnung": "Mahnung",
+       "anderes": "Unklar"}
+A_TEXT = {"neu_a": "Neue Ausgabe", "neu_e": "Neue Einnahme", "anhaengen": "An Buchung hängen", "rechnung": "Als eigene Rechnung",
+          "nichts": "Nichts tun"}
+
+
+def art_der_datei(fn):
+    f = str(fn).lower()
+    if f.endswith((".csv", ".json", ".txt")):
+        return "bank"
+    if f.endswith((".xlsx", ".xlsm")):
+        return "excel"
+    if f.endswith(".zip"):
+        try:
+            with zipfile.ZipFile(fn) as z:
+                n = z.namelist()
+        except (OSError, zipfile.BadZipFile):
+            return None
+        if any("Buchungsstapel" in x for x in n):
+            return "sevdesk"
+        return "backup" if any(x == "daten.db" or x.endswith("/daten.db") for x in n) else None
+    return "doc" if Path(f).suffix in E.BILDER | {".pdf"} else None
+
+
+class Zeile:
+    """Eine Datei (oder mehrere Fotos eines Belegs) im Importfenster."""
+
+    def __init__(self, pfad, kind, handy=False):
+        self.dateien, self.kind, self.handy = [Path(pfad)], kind, handy
+        self.g = self.r = self.a = None
+        self.stand = "liest" if kind == "doc" else "bereit"      # liest | ki | bereit
+        self.haken = self.beruehrt = False
+        self.ki = ""                                             # "" | wartet | liest | gelesen | fehler
+        self.aktion, self.buchung = "nichts", None
+        self.text, self.datum, self.betrag, self.kategorie, self.zahlungsart = "", "", None, None, "Bank"
+
+    def bereit(self):
+        if self.kind != "doc":
+            return self.kind != "backup"
+        if self.stand == "liest" or self.aktion == "nichts":
+            return False
+        if self.aktion == "anhaengen":
+            return bool(self.buchung)
+        if self.aktion == "rechnung":
+            return True
+        return bool(self.betrag and self.datum)
+
+    def fehler_text(self):
+        """Was fehlt noch, bevor die Zeile übernommen werden kann?"""
+        if self.aktion in ("neu_a", "neu_e"):
+            if not self.betrag:
+                return "Betrag fehlt"
+            if not self.datum:
+                return "Datum fehlt"
+            if not self.kategorie:
+                return "Kategorie fehlt noch"
+        if self.aktion == "anhaengen" and not self.buchung:
+            return "Buchung wählen"
+        return ""
+
+
+class _Sig(QObject):
+    gelesen = Signal(object, object)
+    ki_start = Signal(object)
+    ki = Signal(object, object)
+
+
+class ImportDialog(QDialog):
+    def __init__(self, main, files=None, handy=False):
+        super().__init__(main)
+        from .dialogs import DialogHeader, _DropZone, date_edit, fill_zahlungsart, money_spin
+        from .preview import FilePreview
+        self.main, self.db = main, main.db
+        self.zeilen, self.fertig_n, self.geaendert, self.zu = [], 0, False, False
+        self.tmp = Path(tempfile.mkdtemp(prefix="quittly_import_"))
+        self._jpg = {}
+        self.setWindowTitle("Importieren")
+        self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
+        self.setAcceptDrops(True)
+        self.resize(1240, 760)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 16, 22, 14)
+        self.head = DialogHeader("import", "#0f766e", "Importieren", "", hilfe="import")
+        lay.addWidget(self.head)
+        self.stack = QStackedWidget()
+        lay.addWidget(self.stack, 1)
+
+        # ---- Seite 1: Dateien wählen
+        s1 = QWidget()
+        v = QVBoxLayout(s1)
+        v.setContentsMargins(40, 10, 40, 0)
+        v.setSpacing(14)
+        dz = _DropZone(self.dazu, self.waehlen)
+        dz.setMinimumHeight(230)
+        v.addWidget(dz)
+        t = QLabel("Alles auf einmal geht: Kontoumsätze (CSV, JSON), Rechnungen und Belege (PDF, Fotos), die Excel-Vorlage, der "
+                   "sevdesk-Export. Quittly erkennt selbst, was es ist, und macht Vorschläge. Gespeichert wird erst, wenn du bestätigst.")
+        t.setWordWrap(True)
+        t.setObjectName("hint")
+        v.addWidget(t)
+        g = QGridLayout()
+        g.setSpacing(10)
+        self.b_handy = self._karte("clip", "#0f766e", "Handy-Belege", "")
+        self.b_handy.clicked.connect(self.handy_dazu)
+        self.b_ki = self._karte("idee", "#7c3aed", "KI-Erkennung", "")
+        self.b_ki.clicked.connect(self.ki_fenster)
+        self.b_undo = self._karte("wiederholen", "#64748b", "Letzten Import rückgängig", "")
+        self.b_undo.clicked.connect(self.rueckgaengig)
+        for i, b in enumerate((self.b_handy, self.b_ki, self.b_undo)):
+            g.addWidget(b, 0, i)
+        v.addLayout(g)
+        v.addStretch()
+        self.stack.addWidget(s1)
+
+        # ---- Seite 2: prüfen
+        s2 = QWidget()
+        v = QVBoxLayout(s2)
+        v.setContentsMargins(0, 0, 0, 0)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        self.info.setObjectName("infoCard")
+        self.info.setMargin(10)
+        self.info.hide()
+        v.addWidget(self.info)
+        sp = QSplitter(Qt.Horizontal)
+        self.tab = QTableWidget(0, 6)
+        self.tab.setHorizontalHeaderLabels(["", "Datei", "Erkannt", "Datum", "Betrag", "Vorschlag"])
+        self.tab.verticalHeader().hide()
+        self.tab.setShowGrid(False)
+        self.tab.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tab.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.tab.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tab.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tab.customContextMenuRequested.connect(self.menue)
+        hh = self.tab.horizontalHeader()
+        for c, b in enumerate((30, 130, 0, 104, 104, 182)):
+            if b:
+                self.tab.setColumnWidth(c, b)
+            else:
+                hh.setSectionResizeMode(c, QHeaderView.Stretch)
+        hh.setMinimumSectionSize(24)
+        hh.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.tab.itemChanged.connect(self._haken)
+        self.tab.itemSelectionChanged.connect(self.gewaehlt)
+        sp.addWidget(self.tab)
+        rechts = QSplitter(Qt.Vertical)
+        self.view = FilePreview("import", self, "Links eine Zeile anklicken")
+        rechts.addWidget(self.view)
+        self.det = QFrame()
+        dl = QVBoxLayout(self.det)
+        dl.setContentsMargins(6, 6, 0, 0)
+        dl.setSpacing(6)
+        self.d_hin = QLabel()
+        self.d_hin.setWordWrap(True)
+        dl.addWidget(self.d_hin)
+        f = QFormLayout()
+        self.d_akt = QComboBox()
+        self.d_akt.currentIndexChanged.connect(lambda *_: self._feld("aktion", self.d_akt.currentData()))
+        f.addRow("Was tun?", self.d_akt)
+        self.d_text = QLineEdit()
+        self.d_text.textEdited.connect(lambda s: self._feld("text", s))
+        self.d_dat = date_edit(None)
+        self.d_dat.dateChanged.connect(lambda d: self._feld("datum", d.toString("yyyy-MM-dd")))
+        self.d_dat.setToolTip("Für die Steuer zählt der Tag, an dem bezahlt wurde.")
+        self.d_bet = money_spin()
+        self.d_bet.valueChanged.connect(lambda x: self._feld("betrag", x))
+        self.d_kat = QComboBox()
+        self.d_kat.currentIndexChanged.connect(lambda *_: self._feld("kategorie", self.d_kat.currentData()))
+        self.d_za = QComboBox()
+        fill_zahlungsart(self.d_za, self.db, "Bank")
+        self.d_za.currentTextChanged.connect(lambda s: self._feld("zahlungsart", s))
+        self.d_bet.setMinimumWidth(86)
+        self.d_za.setMinimumWidth(102)
+        zeile = QHBoxLayout()
+        zeile.addWidget(self.d_dat, 1)
+        zeile.addWidget(self.d_bet, 1)
+        zeile.addWidget(self.d_za, 1)
+        self.w_zeile = QWidget()
+        self.w_zeile.setLayout(zeile)
+        zeile.setContentsMargins(0, 0, 0, 0)
+        f.addRow("Beschreibung", self.d_text)
+        f.addRow("Bezahlt am", self.w_zeile)
+        f.addRow("Kategorie", self.d_kat)
+        self.d_mehr = QPushButton("Alle Felder …")
+        self.d_mehr.setToolTip("Öffnet das normale Buchungsfenster mit den erkannten Werten (Kontakt, Auftrag, Privatanteil …)")
+        self.d_mehr.clicked.connect(self.im_fenster)
+        f.addRow("", self.d_mehr)
+        self.form = f
+        dl.addLayout(f)
+        self.w_buch = QWidget()
+        bl = QVBoxLayout(self.w_buch)
+        bl.setContentsMargins(0, 0, 0, 0)
+        self.such = QLineEdit()
+        self.such.setPlaceholderText("Alle Buchungen durchsuchen …")
+        search_icon(self.such)
+        self.such.setClearButtonEnabled(True)
+        self.such.textChanged.connect(self.buchungen)
+        bl.addWidget(self.such)
+        self.btab = QTableWidget(0, 3)
+        self.btab.horizontalHeader().hide()
+        self.btab.verticalHeader().hide()
+        self.btab.setShowGrid(False)
+        self.btab.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.btab.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.btab.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.btab.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.btab.setColumnWidth(0, 88)
+        self.btab.setColumnWidth(2, 96)
+        self.btab.itemSelectionChanged.connect(self._buchung)
+        bl.addWidget(self.btab, 1)
+        dl.addWidget(self.w_buch, 1)
+        dl.addStretch()
+        rechts.addWidget(self.det)
+        rechts.setSizes([380, 300])
+        sp.addWidget(rechts)
+        sp.setStretchFactor(0, 1)
+        sp.setChildrenCollapsible(False)
+        self.tab.setMinimumWidth(680)
+        rechts.setMaximumWidth(620)
+        sp.setSizes([780, 420])
+        v.addWidget(sp, 1)
+        self.stack.addWidget(s2)
+
+        # ---- KI-Fortschritt
+        self.ki_box = QFrame()
+        self.ki_box.setObjectName("infoCard")
+        kl = QHBoxLayout(self.ki_box)
+        kl.setContentsMargins(14, 8, 14, 8)
+        kl.setSpacing(12)
+        self.ki_lbl = QLabel()
+        self.ki_lbl.setMinimumWidth(420)
+        self.ki_bar = QProgressBar()
+        self.ki_bar.setFormat("%p %")
+        self.ki_aus = QPushButton("Ohne KI weiter")
+        self.ki_aus.setToolTip("Die restlichen Belege bleiben so, wie Quittly sie ohne KI gelesen hat")
+        self.ki_aus.clicked.connect(self.ohne_ki)
+        kl.addWidget(self.ki_lbl)
+        kl.addWidget(self.ki_bar, 1)
+        kl.addWidget(self.ki_aus)
+        self.ki_box.hide()
+        lay.addWidget(self.ki_box)
+        self.ki_ges = self.ki_n = 0
+        self.ki_z, self.ki_seit, self.ki_kalt = None, 0.0, False
+        self.uhr = QTimer(self)
+        self.uhr.setInterval(500)
+        self.uhr.timeout.connect(self._ki_anzeige)
+
+        # ---- Fuß
+        foot = QFrame()
+        foot.setObjectName("dlgFoot")
+        fl = QHBoxLayout(foot)
+        fl.setContentsMargins(0, 12, 0, 0)
+        self.b_plus = QPushButton("+ Dateien …")
+        self.b_plus.clicked.connect(self.waehlen)
+        self.b_alle = QToolButton()
+        self.b_alle.setText("Alle vollständigen anhaken")
+        self.b_alle.clicked.connect(self.alle)
+        self.l_stand = QLabel()
+        self.l_stand.setObjectName("hint")
+        fl.addWidget(self.b_plus)
+        fl.addWidget(self.b_alle)
+        fl.addWidget(self.l_stand)
+        fl.addStretch()
+        cl = QPushButton("Schließen")
+        cl.clicked.connect(self.reject)
+        fl.addWidget(cl)
+        self.b_ok = QPushButton("Übernehmen")
+        self.b_ok.setObjectName("primary")
+        self.b_ok.clicked.connect(self.uebernehmen)
+        fl.addWidget(self.b_ok)
+        lay.addWidget(foot)
+
+        # ---- Hintergrund: lesen, dann (freiwillig) KI
+        self.sig = _Sig(self)
+        self.sig.gelesen.connect(self._gelesen)
+        self.sig.ki.connect(self._ki)
+        self.sig.ki_start.connect(self._ki_start)
+        self.q1, self.q2 = queue.Queue(), queue.Queue()
+        self.ktx = KI.kontext(self.db)
+        for q, fn in ((self.q1, self._leser), (self.q2, self._frager)):
+            threading.Thread(target=fn, args=(q,), daemon=True).start()
+        self._voll = False
+        self.start_seite()
+        self.anzeigen()
+        if handy:
+            self.handy_dazu(still=True)
+        if files:
+            QTimer.singleShot(0, lambda: self.dazu(files))
+
+    def _karte(self, ic, col, titel, sub):
+        b = QPushButton(f"  {titel}\n  {sub}")
+        b.setObjectName("importCard")
+        b.setIcon(icon(ic, col, 26))
+        b.setIconSize(QSize(26, 26))
+        b.setCursor(Qt.PointingHandCursor)
+        b.setMinimumHeight(64)
+        return b
+
+    def start_seite(self):
+        cfg = self.main.config
+        n = len(HB.neue_belege(cfg))
+        self.b_handy.setText("  Handy-Belege\n  " + (f"{n} warte{'t' if n == 1 else 'n'}" if HB.ordner(cfg) else "Ordner einrichten …"))
+        self.b_ki.setText("  KI-Erkennung\n  " + ("eingeschaltet" if KI.aktiv() else "aus" if KI.eingerichtet() else "freiwillig einrichten …"))
+        st = self.main.backup.import_staende()
+        self.b_undo.setVisible(bool(st))
+        if st:
+            self.b_undo.setText(f"  Letzten Import rückgängig\n  vom {st[0][0]:%d.%m.%Y, %H:%M}")
+
+    # ------------------------------------------------------------ Dateien dazu
+    def waehlen(self):
+        fs, _ = QFileDialog.getOpenFileNames(
+            self, "Dateien zum Importieren wählen", str(Path.home() / "Downloads"),
+            "Unterstützte Dateien (*.csv *.json *.txt *.pdf *.jpg *.jpeg *.png *.heic *.webp *.tif *.tiff *.xlsx *.xlsm *.zip);;Alle Dateien (*)")
+        if fs:
+            self.dazu(fs)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        fs = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if fs:
+            e.acceptProposedAction()
+            self.dazu(fs)
+
+    def dazu(self, files, handy=False):
+        da = {str(p) for z in self.zeilen for p in z.dateien}
+        fremd, alle = [], []
+        for f in files:
+            f = Path(f)
+            alle += sorted(x for x in f.iterdir() if x.is_file() and not x.name.startswith((".", "~"))) if f.is_dir() else [f]
+        for f in alle:
+            if str(f) in da:
+                continue
+            k = art_der_datei(f)
+            if not k:
+                fremd.append(f.name)
+                continue
+            z = Zeile(f, k, handy)
+            z.haken = k in ("bank", "excel", "sevdesk")
+            da.add(str(f))
+            self.zeilen.append(z)
+            if k == "doc":
+                self.q1.put(z)
+        if fremd:
+            QMessageBox.information(self, "Nicht alles erkannt", "Damit kann Quittly nichts anfangen:\n• " + "\n• ".join(fremd[:12]) +
+                                    ("\n…" if len(fremd) > 12 else ""))
+        self.anzeigen()
+        if self.zeilen and self.tab.currentRow() < 0:
+            self.tab.selectRow(0)
+
+    def handy_dazu(self, still=False):
+        if not HB.ordner(self.main.config) or not HB.ordner(self.main.config).is_dir():
+            if not HB.bereit(self.main, self):
+                return
+        fs = HB.neue_belege(self.main.config)
+        if fs:
+            self.dazu(fs, True)
+        elif still is not True:
+            QMessageBox.information(self, "Handy-Belege", "Gerade warten keine neuen Belege im Ordner.")
+        self.start_seite()
+
+    def ki_fenster(self):
+        KI.KiDialog(self.db, self).exec()
+        self.start_seite()
+
+    # ------------------------------------------------------------ Hintergrund
+    def _leser(self, q):
+        while True:
+            z = q.get()
+            if z is None or self.zu:
+                return
+            g = E.lesen(z.dateien[0])
+            try:
+                self.sig.gelesen.emit(z, g)
+            except RuntimeError:
+                return
+
+    def _frager(self, q):
+        while True:
+            z = q.get()
+            if z is None or self.zu:
+                return
+            if z.stand != "ki" or z not in self.zeilen:   # „Ohne KI weiter“ oder aus der Liste genommen
+                continue
+            try:
+                self.sig.ki_start.emit(z)
+            except RuntimeError:
+                return
+            try:
+                e = KI.fragen(z.g, self.ktx)
+            except Exception as x:  # noqa: BLE001
+                e = x
+            try:
+                self.sig.ki.emit(z, e)
+            except RuntimeError:
+                return
+
+    def _gelesen(self, z, g):
+        if z not in self.zeilen or self.zu:
+            return
+        z.g = g
+        z.r = E.deuten(g, self.db)
+        if z.handy and g.fehler and not HB._lesbar(z.dateien[0]):
+            z.r["fehler"] = "Wird gerade noch aus der Cloud geladen (oder ist beschädigt). Bitte in einer Minute noch einmal öffnen."
+        z.stand = "bereit"
+        if KI.aktiv() and (g.woerter or z.dateien[0].suffix.lower() != ".pdf") and not g.fehler.startswith(("Das PDF", "Das Bild")):
+            z.stand, z.ki = "ki", "wartet"
+            if not self.uhr.isActive():
+                self.ki_ges = self.ki_n = 0
+                self.ki_z = None
+                self.uhr.start()
+            self.ki_ges += 1
+            self.q2.put(z)
+        self.vorschlagen(z)
+        self._neu(z)
+
+    def _ki_start(self, z):
+        self.ki_z, self.ki_seit, self.ki_kalt = z, time.time(), not KI.dienst.laeuft()
+        z.ki = "liest"
+        self._neu(z)
+        self._ki_anzeige()
+
+    def _ki_anzeige(self):
+        warten = sum(1 for z in self.zeilen if z.stand == "ki")
+        if not warten or self.zu:
+            self.uhr.stop()
+            self.ki_box.hide()
+            return
+        self.ki_ges = max(self.ki_ges, self.ki_n + warten)
+        self.ki_bar.setRange(0, self.ki_ges)
+        self.ki_bar.setValue(self.ki_n)
+        t = f"KI liest Beleg {min(self.ki_n + 1, self.ki_ges)} von {self.ki_ges}"
+        if self.ki_z is not None:
+            t = ("KI wird gestartet, das dauert beim ersten Beleg länger" if self.ki_kalt else
+                 f"{t}: {self.ki_z.dateien[0].name[:34]}") + f" · {int(time.time() - self.ki_seit)} s"
+        self.ki_lbl.setText(t)
+        self.ki_box.show()
+
+    def ohne_ki(self):
+        """Nicht länger warten: Es bleibt bei dem, was Quittly ohne KI gelesen hat."""
+        for z in self.zeilen:
+            if z.stand == "ki":
+                z.stand, z.ki = "bereit", ""
+        self.uhr.stop()
+        self.ki_box.hide()
+        KI.stoppen()
+        self.anzeigen()
+
+    def _ki(self, z, e):
+        self.ki_n += 1
+        self.ki_z = None
+        if z not in self.zeilen or self.zu or z.stand != "ki":
+            self._ki_anzeige()
+            return
+        z.stand = "bereit"
+        if isinstance(e, Exception):
+            z.r, z.ki = dict(z.r, ki_fehler=str(e)), "fehler"
+        else:
+            z.r, z.ki = KI.zusammen(z.r, e, z.g), "gelesen"
+        self._ki_anzeige()
+        if not z.beruehrt:                       # was der Mensch schon geändert hat, bleibt
+            self.vorschlagen(z)
+        self._neu(z)
+
+    def vorschlagen(self, z):
+        z.a = a = E.abgleich(self.db, z.r, self._belege())
+        r = z.r
+        if a["buchung"] and a["vorschlag"] == "anhaengen":
+            andere = {x.buchung for x in self.zeilen if x is not z and x.aktion == "anhaengen"}
+            if a["buchung"] in andere:           # zwei gleiche Belege: nicht beide an dieselbe Buchung
+                frei = [b for b in a["treffer"] if b not in andere and not self.db.attachments(b)]
+                a["buchung"] = frei[0] if frei else None
+                if not frei:
+                    a["vorschlag"] = "neu"
+                    a["hinweise"] = ["Ein anderer Beleg passt schon zur gleichen Buchung – ist das derselbe Beleg doppelt?"]
+        z.buchung = a["buchung"]
+        z.aktion = {"neu": "neu_e" if r["art"] == "gutschrift" else "neu_a", "anhaengen": "anhaengen", "rechnung": "rechnung"}.get(
+            a["vorschlag"], "nichts")
+        z.text = r["name"] + (f" – {r['text']}" if r["text"] and r["name"] else r["text"])
+        z.datum = r["datum"] or (HB.aufnahmedatum(z.dateien[0]).isoformat() if z.handy else "")
+        z.betrag = abs(r["betrag"]) if r["betrag"] is not None and r["waehrung"] == "EUR" else None
+        z.kategorie = a["kategorie_id"]
+        t = z.g.text.lower()
+        z.zahlungsart = "Bar" if ("gegeben" in t or "rückgeld" in t or "retourgeld" in t or "barzahlung" in t) and "karte" not in t else "Bank"
+        doppelt = any("Gleicher Betrag" in h or "derselbe" in h for h in a["hinweise"])
+        z.haken = z.bereit() and not r["unsicher"] and not doppelt and (z.aktion in ("anhaengen", "rechnung") or bool(z.kategorie))
+
+    def _belege(self):
+        if not hasattr(self, "_vorh") or self._vorh is None:
+            self._vorh = E.vorhandene_belege(self.db)
+        return self._vorh
+
+    # ------------------------------------------------------------ Liste
+    def anzeigen(self):
+        self.stack.setCurrentIndex(1 if self.zeilen else 0)
+        for w in (self.b_plus, self.b_alle, self.b_ok):
+            w.setVisible(bool(self.zeilen))
+        if not self.zeilen:
+            self.view.release()
+        alt = self.zeile()
+        self.tab.blockSignals(True)
+        self.tab.setRowCount(len(self.zeilen))
+        for i in range(len(self.zeilen)):
+            self._male(i)
+        self.tab.blockSignals(False)
+        if alt in self.zeilen:
+            self.tab.selectRow(self.zeilen.index(alt))
+        self._stand()
+
+    def _neu(self, z):
+        if z not in self.zeilen:
+            return
+        i = self.zeilen.index(z)
+        self.tab.blockSignals(True)
+        self._male(i)
+        self.tab.blockSignals(False)
+        if self.zeile() is z:
+            self.gewaehlt()
+        self._stand()
+
+    def _male(self, i):
+        z = self.zeilen[i]
+        grau, orange = T.c("#9ca3af"), T.c("#c2410c")
+        farbe = None
+        dat, bet = iso_to_de(z.datum) if z.datum else "", eur(z.betrag) if z.betrag else ""
+        if z.kind != "doc":
+            was, vor = DATEN[z.kind], {"backup": "Einstellungen → Sicherung", "sevdesk": "Umstieg starten"}.get(z.kind, "Umsätze prüfen"
+                                                                                                          if z.kind == "bank" else "Prüfen")
+        elif z.stand == "liest":
+            was, vor, farbe = "wird gelesen …", "", grau
+        else:
+            r = z.r
+            was = WAS.get(r["art"], "") + (f" · {r['name']}" if r["name"] and r["art"] not in ("eigene", "angebot") else "") + \
+                (f" · {r['nummer']}" if r["nummer"] and r["art"] in ("eigene", "angebot") else "")
+            if r["waehrung"] != "EUR" and not z.betrag and r["betrag"]:
+                bet = f"{r['betrag']:.2f} {r['waehrung']}".replace(".", ",")
+            vor = A_TEXT[z.aktion]
+            if z.a and z.a["vorschlag"] == "vorhanden" and z.aktion == "nichts":
+                vor, farbe = "Schon vorhanden", grau
+            elif z.fehler_text():
+                vor, farbe = z.fehler_text(), orange
+        name = z.dateien[0].name + (f"  + {len(z.dateien) - 1} Seite{'n' if len(z.dateien) > 2 else ''}" if len(z.dateien) > 1 else "")
+        c0 = QTableWidgetItem()
+        c0.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable if z.bereit() else Qt.ItemIsSelectable)
+        c0.setCheckState(Qt.Checked if z.haken and z.bereit() else Qt.Unchecked)
+        self.tab.setItem(i, 0, c0)
+        for c, t in enumerate((name, was, dat, bet, vor), 1):
+            it = QTableWidgetItem(t)
+            it.setToolTip("\n".join(z.a["hinweise"]) if c == 5 and z.a else t)
+            if c == 4:
+                it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if c == 2 and z.ki:
+                f_, h_ = {"wartet": ("#9ca3af", "Wartet auf die KI"), "liest": ("#7c3aed", "Die KI liest gerade"),
+                          "gelesen": ("#16a34a", "Mit KI gelesen"), "fehler": ("#dc2626", "KI hat nicht geklappt, ohne KI gelesen")}[z.ki]
+                it.setIcon(icon("idee", f_, 16))
+                it.setToolTip(f"{h_}\n{t}")
+            if farbe and (c == 5 or farbe == grau):
+                it.setForeground(QColor(farbe))
+            if c == 4 and z.r and "betrag" in z.r["unsicher"] and not z.beruehrt or c == 3 and z.r and "datum" in z.r["unsicher"] \
+                    and not z.beruehrt:
+                it.setForeground(QColor(orange))
+            self.tab.setItem(i, c, it)
+
+    def _haken(self, it):
+        if it.column() == 0 and it.row() < len(self.zeilen):
+            self.zeilen[it.row()].haken = it.checkState() == Qt.Checked
+            self._stand()
+
+    def alle(self):
+        for z in self.zeilen:
+            z.haken = z.bereit()
+        self.anzeigen()
+
+    def gewaehlte(self):
+        return [self.zeilen[i] for i in sorted({x.row() for x in self.tab.selectedIndexes()}) if i < len(self.zeilen)]
+
+    def zeile(self):
+        g = self.gewaehlte()
+        return g[0] if g else None
+
+    def _stand(self):
+        n = sum(1 for z in self.zeilen if z.haken and z.bereit())
+        l_ = sum(z.stand == "liest" for z in self.zeilen)
+        self.b_ok.setText(f"{n} übernehmen" if n else "Übernehmen")
+        self.b_ok.setEnabled(n > 0 and not l_)
+        self.l_stand.setText(f"{l_} werden noch gelesen …" if l_ else "")
+        m = len(self.zeilen)
+        self.head.set_text(sub=f"{m} Datei{'' if m == 1 else 'en'} – nur Angehaktes wird übernommen, davor wird der Stand gesichert" if m else
+                           "Dateien hineinziehen, Vorschläge prüfen, übernehmen")
+
+    # ------------------------------------------------------------ Einzelheiten
+    def vorschau(self, f):
+        """Datei zum Anzeigen und Übernehmen: iPhone-Fotos als JPG, sonst das Original."""
+        f = Path(f)
+        if f.suffix.lower() not in HB.HEIC:
+            return f
+        if f not in self._jpg:
+            ziel = self.tmp / f"{len(self._jpg)}_{f.stem}.jpg"
+            self._jpg[f] = ziel if HB.heic_zu_jpg(f, ziel) else f
+        return self._jpg[f]
+
+    def gewaehlt(self):
+        z = self.zeile()
+        self.det.setVisible(bool(z))
+        if not z:
+            self.view.clear()
+            return
+        if getattr(self, "_zeigt", None) != z.dateien[0]:
+            self._zeigt = z.dateien[0]
+            self.view.show_file(self.vorschau(z.dateien[0]))
+        self._voll = True
+        doc = z.kind == "doc" and z.stand != "liest"
+        self.d_akt.clear()
+        if doc:
+            for k in (("rechnung", "nichts", "neu_e") if z.r["art"] in ("eigene", "angebot") else
+                      ("neu_a", "neu_e", "anhaengen", "rechnung", "nichts")):
+                self.d_akt.addItem(A_TEXT[k], k)
+            if self.d_akt.findData(z.aktion) < 0:
+                self.d_akt.addItem(A_TEXT[z.aktion], z.aktion)
+            self.d_akt.setCurrentIndex(self.d_akt.findData(z.aktion))
+            self.d_text.setText(z.text)
+            self.d_dat.setDate(QDate.fromString(z.datum, "yyyy-MM-dd") if z.datum else QDate.currentDate())
+            self.d_bet.setValue(z.betrag or 0)
+            self.d_za.setCurrentText(z.zahlungsart)
+            self._kategorien(z)
+        self._voll = False
+        self._felder(z, doc)
+        h = []
+        if z.kind == "backup":
+            h = ["Das ist eine Quittly-Sicherung. Zurückspielen kannst du sie unter Einstellungen → Sicherung."]
+        elif z.kind != "doc":
+            h = ["Beim Übernehmen öffnet sich eine Vorschau, in der du jede Zeile an- und abhaken kannst."]
+        elif doc:
+            h = list(z.a["hinweise"]) if z.a else []
+            if z.r["fehler"]:
+                h.append(z.r["fehler"])
+            if z.r.get("ki_fehler"):
+                h.append("Ohne KI gelesen: " + z.r["ki_fehler"])
+            if "datum" in z.r["unsicher"] or "nummer" in z.r["unsicher"]:
+                h.append("Datum oder Nummer bitte prüfen.")
+            if z.aktion in ("neu_a",) and z.zahlungsart == "Bank" and not z.a["treffer"]:
+                h.append("Kommt die Zahlung noch mit dem Kontoauszug? Dann zuerst den Auszug importieren – der Beleg wird danach angehängt.")
+        self.d_hin.setText("<br>".join(dict.fromkeys(x for x in h if x)))
+        self.d_hin.setVisible(bool(h))
+
+    def _kategorien(self, z):
+        art = "E" if z.aktion == "neu_e" else "A"
+        self.d_kat.clear()
+        self.d_kat.addItem("— bitte wählen —", None)
+        for c in self.db.categories(art):
+            if c["name"] != "Nicht zugeordnet":
+                self.d_kat.addItem(c["name"], c["id"])
+        self.d_kat.setCurrentIndex(max(self.d_kat.findData(z.kategorie), 0))
+
+    def _felder(self, z, doc):
+        neu = doc and z.aktion in ("neu_a", "neu_e")
+        self.form.setRowVisible(self.d_akt, doc)
+        for w in (self.d_text, self.w_zeile, self.d_kat, self.d_mehr):
+            self.form.setRowVisible(w, neu)
+        self.w_buch.setVisible(doc and z.aktion == "anhaengen")
+        if doc and z.aktion == "anhaengen":
+            self.buchungen()
+
+    def _feld(self, name, wert):
+        z = self.zeile()
+        if self._voll or not z or z.kind != "doc" or z.stand == "liest" or getattr(z, name) == wert:
+            return
+        setattr(z, name, wert)
+        z.beruehrt = True
+        if name == "aktion":
+            self._voll = True
+            if wert in ("neu_a", "neu_e"):
+                z.kategorie = None
+                self._kategorien(z)
+                z.kategorie = self.d_kat.currentData()
+            self._voll = False
+            self._felder(z, True)
+        if not z.datum and z.aktion in ("neu_a", "neu_e") and name != "aktion":
+            z.datum = self.d_dat.date().toString("yyyy-MM-dd")
+        z.haken = z.bereit()
+        i = self.zeilen.index(z)
+        self.tab.blockSignals(True)
+        self._male(i)
+        self.tab.blockSignals(False)
+        self._stand()
+
+    def buchungen(self, *_):
+        z = self.zeile()
+        if not z:
+            return
+        q = self.such.text().strip().lower()
+        try:
+            tag = date.fromisoformat(z.datum)
+        except ValueError:
+            tag = date.today()
+        rows = []
+        for b in self.db.bookings():
+            if q:
+                if q not in f"{b['beschreibung'] or ''} {b['notiz'] or ''} {iso_to_de(b['datum'])} {eur(b['betrag'])}".lower():
+                    continue
+            elif b["id"] != z.buchung and b["id"] not in (z.a["treffer"] if z.a else ()) and (
+                    b["art"] != "A" or b["n_belege"] or (b["kat_name"] or "").startswith(("Privat", "Storno"))):
+                continue
+            try:
+                abst = abs((date.fromisoformat(b["datum"][:10]) - tag).days)
+            except (ValueError, TypeError):
+                abst = 9999
+            gleich = z.betrag is not None and abs(b["betrag"] - z.betrag) < 0.006
+            rows.append(((b["id"] != z.buchung, not gleich, abst), b))
+        rows.sort(key=lambda x: x[0])
+        t = self.btab
+        t.blockSignals(True)
+        t.setRowCount(0)
+        for _k, b in rows[:80]:
+            r = t.rowCount()
+            t.insertRow(r)
+            for c, s in enumerate((iso_to_de(b["datum"]), (b["beschreibung"] or "") + (
+                    f"  ({b['n_belege']} Beleg{'e' if b['n_belege'] > 1 else ''})" if b["n_belege"] else ""),
+                    ("+" if b["art"] == "E" else "−") + eur(b["betrag"]))):
+                it = QTableWidgetItem(s)
+                it.setData(Qt.UserRole, b["id"])
+                if c == 2:
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                t.setItem(r, c, it)
+            if b["id"] == z.buchung:
+                t.selectRow(r)
+        t.blockSignals(False)
+
+    def _buchung(self):
+        it = self.btab.currentItem()
+        if it and self.btab.selectedItems():
+            self._feld("buchung", it.data(Qt.UserRole))
+
+    def menue(self, pos):
+        zs = self.gewaehlte()
+        if not zs:
+            return
+        m = QMenu(self)
+        docs = [z for z in zs if z.kind == "doc"]
+        if len(zs) == 1:
+            from .dialogs import open_file
+            m.addAction("Öffnen", lambda: open_file(zs[0].dateien[0]))
+        if len(docs) > 1 and len(docs) == len(zs) and all(z.stand != "liest" for z in docs):
+            m.addAction("Als Seiten eines Belegs zusammenfassen", lambda: self.zusammenfassen(docs))
+        if len(zs) == 1 and len(zs[0].dateien) > 1:
+            m.addAction("Seiten wieder trennen", lambda: self.trennen(zs[0]))
+        m.addAction("Aus der Liste nehmen", lambda: self.raus(zs))
+        if any(z.handy for z in zs):
+            m.addSeparator()
+            m.addAction("Kein Beleg – aus dem Handy-Ordner wegräumen …", lambda: self.kein_beleg([z for z in zs if z.handy]))
+        m.exec(self.tab.viewport().mapToGlobal(pos))
+
+    def zusammenfassen(self, zs):
+        erst = zs[0]
+        for z in zs[1:]:
+            erst.dateien += z.dateien
+            if erst.betrag is None and z.betrag is not None and not erst.beruehrt:    # Summe steht oft auf der letzten Seite
+                erst.betrag = z.betrag
+            self.zeilen.remove(z)
+        erst.haken = erst.bereit()
+        self.anzeigen()
+
+    def trennen(self, z):
+        rest, z.dateien = z.dateien[1:], z.dateien[:1]
+        self.dazu(rest, z.handy)
+        self.anzeigen()
+
+    def raus(self, zs):
+        self.zeilen = [z for z in self.zeilen if z not in zs]
+        self._zeigt = None
+        self.tab.clearSelection()
+        self.anzeigen()
+        self.gewaehlt() if self.zeilen else self.start_seite()
+
+    def kein_beleg(self, zs):
+        n = sum(len(z.dateien) for z in zs)
+        wohin = "in den Papierkorb" if self.main.config.get("handy_danach") == "papierkorb" else f"nach „{HB.ERLEDIGT}“"
+        if QMessageBox.question(self, "Kein Beleg?", f"{n} Datei{'en' if n > 1 else ''} ohne Buchung {wohin} verschieben?") != QMessageBox.Yes:
+            return
+        self.view.release()
+        for z in zs:
+            for f in z.dateien:
+                HB.aufraeumen(self.main.config, f)
+        self.raus(zs)
+
+    # ------------------------------------------------------------ Übernehmen
+    def im_fenster(self):
+        """Ein Beleg über das normale Buchungsfenster."""
+        from .dialogs import BookingDialog
+        z = self.zeile()
+        if not z:
+            return
+        art = "E" if z.aktion == "neu_e" else "A"
+        dlg = BookingDialog(self.db, art, parent=self, defaults=dict(
+            datum=z.datum or None, betrag=z.betrag or 0, beschreibung=z.text, kategorie_id=z.kategorie, zahlungsart=z.zahlungsart,
+            contact_id=z.a["contact_id"] if z.a else None))
+        dlg.add_new_files([str(self.vorschau(f)) for f in z.dateien], erkennen=False)
+        if dlg.exec() and dlg.bid:
+            self.geaendert = True
+            self._wegraeumen(z, dlg.bid)
+            self._vorh = None
+            self.raus([z])
+
+    def uebernehmen(self):
+        zs = [z for z in self.zeilen if z.haken and z.bereit()]
+        if not zs:
+            return
+        try:
+            stand = self.main.backup.vor_import()
+        except OSError as e:
+            if QMessageBox.question(self, "Stand nicht gesichert", f"Der Stand vor dem Import ließ sich nicht sichern:\n{e}\n\nTrotzdem "
+                                    "importieren? „Rückgängig“ gibt es dann nicht.") != QMessageBox.Yes:
+                return
+            stand = None
+        vorher = self.main.backup.zaehler()
+        self.info.hide()
+        texte, erledigt, daten = [], [], [z for z in zs if z.kind != "doc"]
+        for z in sorted(daten, key=lambda z: ("sevdesk", "excel", "bank").index(z.kind)):
+            t = self._daten(z)
+            if t:
+                texte.append(t)
+                erledigt.append(z)
+        belege = [z for z in zs if z.kind == "doc" and z.aktion != "rechnung"]
+        if erledigt and any(z.kind == "doc" for z in self.zeilen):          # nach neuen Umsätzen passen Belege vielleicht zu Buchungen
+            self._vorh = None
+            anders = 0
+            for z in self.zeilen:
+                if z.kind == "doc" and z.r and not z.beruehrt:
+                    alt = (z.aktion, z.buchung)
+                    z.buchung = None
+                    self.vorschlagen(z)
+                    anders += (z.aktion, z.buchung) != alt
+            if anders:
+                belege = []
+                texte.append(f"Bei {anders} Beleg{'en' if anders > 1 else ''} gibt es jetzt einen neuen Vorschlag – bitte kurz ansehen und noch "
+                             "einmal „übernehmen“.")
+        rech = [z for z in zs if z.kind == "doc" and z.aktion == "rechnung"]
+        if rech and not (erledigt and not belege and any(z.kind == "doc" and z not in rech for z in zs)):
+            from .dialogs import InvoiceImportDialog
+            dlg = InvoiceImportDialog(self.db, [str(z.dateien[0]) for z in rech], self,
+                                      vor={str(z.dateien[0]): (z.r, z.g) for z in rech})
+            if dlg.exec():
+                da = {n for n in dlg.importierte}
+                fertig = [z for z in rech if str(z.dateien[0]) in da]
+                erledigt += fertig
+                for z in fertig:
+                    if z.handy:
+                        HB.aufraeumen(self.main.config, z.dateien[0])
+                if fertig:
+                    texte.append(f"{len(fertig)} Rechnung{'en' if len(fertig) > 1 else ''} übernommen.")
+        neu = dran = 0
+        fehl = []
+        self.view.release()
+        self._zeigt = None
+        for z in belege:
+            try:
+                if z.aktion == "anhaengen":
+                    if not self.db.one("SELECT 1 FROM bookings WHERE id=?", (z.buchung,)):
+                        raise ValueError("die Buchung gibt es nicht mehr")
+                    bid = z.buchung
+                    dran += 1
+                else:
+                    art = "E" if z.aktion == "neu_e" else "A"
+                    kat = self.db.one("SELECT id FROM categories WHERE id=? AND art=?", (z.kategorie, art))
+                    r = z.r
+                    bid = self.db.save_booking(dict(
+                        art=art, datum=z.datum, betrag=round(z.betrag, 2), beschreibung=z.text.strip(), zahlungsart=z.zahlungsart, privatanteil=0,
+                        kategorie_id=kat["id"] if kat else self.db.unassigned_category(art), contact_id=z.a["contact_id"] if z.a else None,
+                        notiz=" · ".join(x for x in (r["nummer"] and f"Rechnung {r['nummer']}",
+                                                     r["waehrung"] != "EUR" and r["betrag"] and f"{r['betrag']:.2f} {r['waehrung']}".replace(".", ",")) if x)))
+                    neu += 1
+                for f in z.dateien:
+                    self.db.add_attachment_file(bid, self.vorschau(f))
+                self._wegraeumen(z, bid)
+                erledigt.append(z)
+            except (OSError, ValueError) as e:
+                fehl.append(f"{z.dateien[0].name}: {e}")
+        if neu:
+            texte.append(f"{neu} Buchung{'en' if neu > 1 else ''} angelegt.")
+        if dran:
+            texte.append(f"{dran} Beleg{'e' if dran > 1 else ''} angehängt.")
+        if stand and self.main.backup.zaehler() == vorher:
+            self.main.backup.verwerfen(stand)                     # nichts passiert → kein „Rückgängig“ dafür
+        elif stand:
+            self.main.backup.import_fertig(stand)
+        if fehl:
+            QMessageBox.warning(self, "Nicht alles übernommen", "• " + "\n• ".join(fehl))
+        self.zeilen = [z for z in self.zeilen if z not in erledigt]
+        self._vorh = None
+        if erledigt:
+            self.geaendert = True
+            self.main.changed()
+            from . import abgleich
+            if any(z.kind == "bank" or z.aktion == "rechnung" for z in erledigt) and abgleich.open_proposals(self.db):
+                from .dialogs import AbgleichDialog
+                if AbgleichDialog(self.db, self).exec():
+                    self.main.changed()
+        if not self.zeilen and erledigt:
+            self.main.statusBar().showMessage(" ".join(texte) + "  Rückgängig: Importieren → „Letzten Import rückgängig“", 12000)
+            self.accept()
+            return
+        self.info.setText(" ".join(texte))
+        self.info.setVisible(bool(texte))
+        self.anzeigen()
+        if self.zeilen and not self.zeile():
+            self.tab.selectRow(0)
+
+    def _daten(self, z):
+        from . import dialogs as D
+        if z.kind == "bank":
+            dlg = D.CsvImportDialog(self.db, self)
+            dlg.load(str(z.dateien[0]))
+            if dlg.exec() and (dlg.imported or dlg.verknuepft):
+                self.db.apply_rules()
+                return " ".join(x for x in (dlg.imported and f"{dlg.imported} Umsätze importiert.",
+                                            dlg.verknuepft and f"{dlg.verknuepft} mit vorhandenen Buchungen verknüpft.") if x)
+        elif z.kind == "excel":
+            if D.ExcelImportDialog(self.db, str(z.dateien[0]), self).exec():
+                return "Excel-Tabelle importiert."
+        elif z.kind == "sevdesk":
+            dlg = D.SevdeskImportDialog(self.db, self, str(z.dateien[0]))
+            if dlg.exec():
+                self.main.fill_years(select=getattr(dlg, "year", "aktuell"))
+                return "sevdesk-Daten übernommen."
+        return ""
+
+    def _wegraeumen(self, z, bid):
+        """Handy-Originale nur wegräumen, wenn sie nachweislich in Quittly angekommen sind."""
+        if not z.handy:
+            return
+        da = set()
+        for a in self.db.attachments(bid):
+            p = self.db.data_dir / a["pfad"]
+            if p.exists():
+                da.add(E.pruefsumme(p))
+        self.view.release()
+        offen = [f.name for f in z.dateien if E.pruefsumme(self.vorschau(f)) in da and not HB.aufraeumen(self.main.config, f)]
+        if offen:
+            QMessageBox.warning(self, "Nicht weggeräumt", "Der Beleg ist übernommen, aber das Original ließ sich nicht verschieben: "
+                                f"{', '.join(offen)}\n\nIst die Datei noch in einem anderen Programm offen?")
+
+    # ------------------------------------------------------------ Rückgängig
+    def rueckgaengig(self):
+        b = self.main.backup
+        st = b.import_staende()
+        if not st:
+            return
+        zeit, pfad = st[0]
+        t = f"Quittly geht auf den Stand vor dem Import vom {zeit:%d.%m.%Y um %H:%M} zurück."
+        if b.seither_geaendert(pfad):
+            t += "\n\nAchtung: Seit diesem Import hast du noch etwas anderes eingegeben oder geändert. Das geht dabei auch verloren."
+        if QMessageBox.question(self, "Letzten Import rückgängig machen?", t + "\n\nDer jetzige Stand wird vorher gesichert.") != QMessageBox.Yes:
+            return
+        self.view.release()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            b.import_zurueck(pfad)
+        except (OSError, ValueError) as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Nicht rückgängig gemacht", str(e))
+            return
+        QApplication.restoreOverrideCursor()
+        self._vorh = None
+        self.main.fill_years(select="aktuell")
+        self.main.changed()
+        self.start_seite()
+        QMessageBox.information(self, "Rückgängig gemacht", "Der Import ist zurückgenommen. Die Originaldateien liegen noch dort, wo sie waren"
+                                " (Handy-Belege im Unterordner „Erledigt“).")
+
+    def done(self, r):
+        self.zu = True
+        self.uhr.stop()
+        if any(z.stand == "ki" for z in self.zeilen):
+            KI.stoppen()
+        self.q1.put(None)
+        self.q2.put(None)
+        self.view.release()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        if hasattr(self.main, "handy"):
+            self.main.handy.pruefen()
+        super().done(r)

@@ -42,7 +42,8 @@ class KontostandDialog(QDialog):
         lay.setContentsMargins(22, 16, 22, 14)
         lay.setSpacing(12)
         lay.addWidget(DialogHeader("bank", "#2563eb", "Kontostand abgleichen",
-                                   "Damit der Stand in Quittly mit deinem echten Konto übereinstimmt"))
+                                   "Damit der Stand in Quittly mit deinem echten Konto übereinstimmt",
+                                   hilfe="kontostand"))
         f = QFormLayout()
         self.datum = date_edit(date.today().isoformat())
         self.datum.setMaximumDate(QDate.currentDate()) if hasattr(self.datum, "setMaximumDate") else None
@@ -64,11 +65,6 @@ class KontostandDialog(QDialog):
         self.info.setWordWrap(True)
         bl.addWidget(self.info)
         lay.addWidget(box)
-        h = QLabel("Das Startkapital ist das Geld, das schon vor der ersten Buchung am Konto war. Es ist keine Einnahme und "
-                   "zählt nie zu Gewinn oder Steuer. Private Buchungen zählen hier nicht mit.")
-        h.setObjectName("hint")
-        h.setWordWrap(True)
-        lay.addWidget(h)
         lay.addStretch()
         self.foot = dialog_footer([], "Startkapital übernehmen", self.save, "Abbrechen", self.reject)
         lay.addWidget(self.foot)
