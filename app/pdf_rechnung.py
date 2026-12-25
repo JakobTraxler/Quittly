@@ -14,7 +14,7 @@ DARK = QColor("#1f2937")
 SERIF = "Georgia"
 
 # Gestaltungs-Stile der Vorlagen („klassisch“ = bisheriges sevdesk-Layout, unverändert)
-STILE = [("klassisch", "Klassisch (wie sevdesk)"), ("modern", "Modern"), ("minimal", "Minimal"),
+STILE = [("klassisch", "Klassisch"), ("modern", "Modern"), ("minimal", "Minimal"),
          ("elegant", "Elegant"), ("kraeftig", "Kräftig (Farbbalken)"), ("kompakt", "Kompakt")]
 
 

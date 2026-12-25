@@ -667,6 +667,8 @@ class GrunddatenPage(QWidget):
             rb.addWidget(b)
         rb.addStretch()
         gl.addLayout(rb)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.rt, rb)
         lay.addWidget(gb)
 
         # ---- Weitere Einstellungen (eingeklappt)
@@ -1103,6 +1105,8 @@ class CalcEditor(QWidget):
         b.addWidget(mit_i(gp, "grundpreis"))
         b.addStretch()
         l1.addLayout(b)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.lt, b)
         grid.addWidget(g1, 0, 0)
 
         g2 = QGroupBox("Equipment (Abnutzung)")
@@ -1116,6 +1120,7 @@ class CalcEditor(QWidget):
         er.addWidget(self.b_alle)
         er.addWidget(_hint("Jedes angehakte Gerät erhöht den Preis um seine Abnutzung."), 1)
         l2.addLayout(er)
+        aus_knoepfen(self.eq, self.b_alle)
         grid.addWidget(g2, 0, 1)
 
         g3 = QGroupBox("Material && Sonstiges")
@@ -1134,6 +1139,7 @@ class CalcEditor(QWidget):
         b.addWidget(rm)
         b.addStretch()
         l3.addLayout(b)
+        aus_knoepfen(self.mt, b)
         grid.addWidget(g3, 1, 0)
 
         g4 = QGroupBox("Fahrt && Preis")
@@ -2021,16 +2027,21 @@ class KalkulationPage(QWidget):
         super().__init__()
         self.main, self.db = main, main.db
         self.cur = None
-        lay = QHBoxLayout(self)
+        lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 8, 0, 0)
+        # wie in allen Bereichen: Knöpfe oben, „+ Neu“ ganz links, Speichern ganz rechts
+        self.leiste = QHBoxLayout()
+        nb = QPushButton("+ Neu")
+        nb.setToolTip("Neue Kalkulation")
+        nb.setObjectName("primary")
+        nb.clicked.connect(lambda *_: self.new())
+        self.leiste.addWidget(nb)
+        self.leiste.addStretch()
+        lay.addLayout(self.leiste)
         split = QSplitter(Qt.Horizontal)
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
-        nb = QPushButton("+ Neue Kalkulation")
-        nb.setObjectName("primary")
-        nb.clicked.connect(self.new)
-        ll.addWidget(nb)
         self.list = QListWidget()
         self.list.currentRowChanged.connect(self.load_current)
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -2070,26 +2081,18 @@ class KalkulationPage(QWidget):
         self.sub.addTab(self.cmp, "Nachkalkulation")
         self.sub.currentChanged.connect(lambda i: i == 1 and (self.ed.abschliessen(), self.cmp.show_result()))
         rl.addWidget(self.sub, 1)
-        # Übernehmen · Speichern · Abbrechen – wie in den Einstellungen
         self.offen = False
         self._zuletzt = ""
-        self.leiste = QFrame()
-        self.leiste.setObjectName("dlgFoot")
-        fl = QHBoxLayout(self.leiste)
-        fl.setContentsMargins(4, 10, 4, 6)
         self.st_lbl = QLabel()
         self.st_lbl.setTextFormat(Qt.RichText)
-        fl.addWidget(self.st_lbl, 1)
-        self.b_ueb, self.b_sav, self.b_abb = QPushButton("Übernehmen"), QPushButton("Speichern"), QPushButton("Abbrechen")
+        self.b_weg, self.b_sav = QPushButton("Verwerfen"), QPushButton("Speichern")
         self.b_sav.setObjectName("primary")
-        self.b_ueb.setToolTip("Änderungen speichern und hier bleiben")
-        self.b_sav.setToolTip("Änderungen speichern und zurück zum vorigen Bereich")
-        self.b_abb.setToolTip("Änderungen verwerfen und zurück zum vorigen Bereich")
-        for b, fn in ((self.b_ueb, self.sichern), (self.b_sav, self.speichern), (self.b_abb, self.abbrechen)):
-            b.clicked.connect(lambda *_, f=fn: f())
-            fl.addWidget(b)
-        rl.addWidget(self.leiste)
-        self.empty = QLabel("Noch keine Kalkulation – „+ Neue Kalkulation“ legt eine an (z. B. „Hochzeit ganztags“). "
+        self.b_weg.setToolTip("Zurück zum zuletzt gespeicherten Stand")
+        self.b_weg.clicked.connect(lambda *_: self.verwerfen())
+        self.b_sav.clicked.connect(lambda *_: self.sichern())
+        for x in (self.st_lbl, self.b_weg, self.b_sav):
+            self.leiste.addWidget(x)
+        self.empty = QLabel("Noch keine Kalkulation – „+ Neu“ legt eine an (z. B. „Hochzeit ganztags“). "
                             "Trag vorher unter Grunddaten deine Stundensätze ein.")
         self.empty.setObjectName("hint")
         self.empty.setWordWrap(True)
@@ -2107,7 +2110,8 @@ class KalkulationPage(QWidget):
 
     def _status(self):
         offen = self.offen or self.cmp.offen
-        self.b_ueb.setEnabled(offen)
+        self.b_weg.setEnabled(offen)
+        self.b_sav.setEnabled(offen)
         if offen:
             self.st_lbl.setText(f"<b style='color:{T.d('#b45309')}'>Nicht gespeichert</b>")
         else:
@@ -2136,18 +2140,6 @@ class KalkulationPage(QWidget):
         self.cmp.verwerfen()
         if self.cur:
             self._laden(self.cur)
-
-    def _zurueck(self):
-        t = self.main.tabs
-        t.setCurrentIndex(t.vorher if t.vorher is not None and t.vorher != t.currentIndex() else 0)
-
-    def speichern(self):
-        if self.sichern():
-            self._zurueck()
-
-    def abbrechen(self):
-        self.verwerfen()
-        self._zurueck()
 
     def darf_weg(self):
         """Ungespeicherte Änderungen? Nachfragen. False = hier bleiben."""
@@ -2181,7 +2173,7 @@ class KalkulationPage(QWidget):
             self.list.addItem(it)
         ids = [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]
         has = bool(ids)
-        for w in (self.sub, self.b_prod, self.b_ang, self.b_re, self.title, self.leiste):
+        for w in (self.sub, self.b_prod, self.b_ang, self.b_re, self.title, self.st_lbl, self.b_weg, self.b_sav):
             w.setVisible(has)
         self.empty.setVisible(not has)
         if has:
@@ -2237,6 +2229,9 @@ class KalkulationPage(QWidget):
     def menu(self, pos):
         it = self.list.itemAt(pos)
         if not it:
+            m = QMenu(self)
+            m.addAction("+ Kalkulation", self.new)
+            m.exec(self.list.viewport().mapToGlobal(pos))
             return
         self.list.setCurrentItem(it)
         if self.cur != it.data(Qt.UserRole):        # „Hier bleiben“ gewählt

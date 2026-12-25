@@ -410,6 +410,16 @@ class PdfZoom:
         _install_shortcuts(host or view, self)
         self.apply()
         _wheel(view, self)
+        view.setContextMenuPolicy(Qt.CustomContextMenu)
+        view.customContextMenuRequested.connect(self._menue)
+
+    def _menue(self, pos):
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self.view)
+        m.addAction("Vergrößern", lambda: self.zoom_step(1))
+        m.addAction("Verkleinern", lambda: self.zoom_step(-1))
+        m.addAction("Einpassen", self.zoom_fit)
+        m.exec(self.view.viewport().mapToGlobal(pos))
 
     def zoom_step(self, d):
         self.zoom = _next_zoom(self.zoom if self.zoom is not None else _pdf_fit_factor(self.view), d)

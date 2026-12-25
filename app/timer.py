@@ -442,6 +442,8 @@ class JobTimerTab(QWidget):
             b.clicked.connect(fn)
             bar.addWidget(b)
         bar.addStretch()
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.table, bar)
         self.b_inv = QPushButton("Offene Stunden → Rechnung …")
         self.b_inv.clicked.connect(self.to_invoice)
         bar.addWidget(self.b_inv)

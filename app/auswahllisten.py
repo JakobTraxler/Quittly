@@ -49,6 +49,8 @@ class ZahlungsartenDialog(D.Einbettbar, QDialog):
             row.addWidget(b)
         row.addStretch()
         lay.addLayout(row)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.t, row)
         ft = D.dialog_footer([], "Speichern", self.save, "Abbrechen", self.reject)
         lay.addWidget(ft)
         self.nur_fenster = [t, ft]

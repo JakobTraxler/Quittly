@@ -208,6 +208,7 @@ class VaultPage(QWidget):
                 b.setObjectName(kind)
             b.clicked.connect(fn)
             bar.addWidget(b)
+        self._knoepfe = [bar.itemAt(i).widget() for i in range(bar.count())]
         bar.addStretch()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Suchen …")
@@ -233,6 +234,8 @@ class VaultPage(QWidget):
         for c, w in ((0, 180), (1, 230), (2, 200), (3, 120)):
             self.table.setColumnWidth(c, w)
         self.table.doubleClicked.connect(self.edit)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.table, *self._knoepfe)
         ol.addWidget(self.table, 1)
         self.info = QLabel(f"Sperrt sich nach {AUTO_LOCK_MIN} Minuten ohne Nutzung. Kopierte Passwörter werden nach "
                            f"{CLIPBOARD_SEC} Sekunden aus der Zwischenablage gelöscht.")

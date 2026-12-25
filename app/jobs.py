@@ -20,7 +20,7 @@ from . import dialogs as D
 from .core import JOB_ARTEN, JOB_PHASEN, amp, eur, iso_to_de, summe, uhrzeit
 from .icons import check, icon, push, rich, search_icon
 from . import theme as T
-from .tabs import (GREEN, RED, Filling, add_row, button, cell, header, hint, make_table, selected_id,
+from .tabs import (GREEN, RED, Filling, leer_menue, new_button, such_feld, add_row, button, cell, header, hint, make_table, selected_id,
                    selected_ids)
 
 
@@ -70,18 +70,13 @@ class JobsTab(QWidget):
         self.inner.setCurrentIndex(int(QSettings("Quittly", "Quittly").value("auftraege/ansicht", 0) or 0))
         self.inner.currentChanged.connect(self._view_changed)
         bar = QHBoxLayout()
-        bar.addWidget(button("+ Neuer Auftrag", self.new, "primary"))
-        bar.addStretch()
+        bar.addWidget(new_button([("Neuer Auftrag", self.new)]))
         self.filter = QComboBox()
         self.fill_filter()
         self.filter.currentIndexChanged.connect(self.refresh)
         bar.addWidget(self.filter)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Suchen …")
-        search_icon(self.search)
-        self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(240)
-        self.search.textChanged.connect(self.refresh)
+        bar.addStretch()
+        self.search = such_feld("Suchen (Titel, Kunde, Ort) …", self.refresh)
         bar.addWidget(self.search)
         lay.addLayout(bar)
         from .listfilter import ListFilter
@@ -352,6 +347,9 @@ class JobsTab(QWidget):
 
     def _row_menu(self, pos):
         idx = self.table.indexAt(pos)
+        if not idx.isValid():
+            leer_menue(self.table, pos, [("+ Auftrag", self.new)])
+            return
         if not idx.isValid() or not self.table.item(idx.row(), 0) or \
                 self.table.item(idx.row(), 0).data(Qt.UserRole) is None:
             return
@@ -1094,6 +1092,8 @@ class JobDialog(QDialog):
         pl.addWidget(self.pack, 1)
         self.pack_info = hint("")
         self.pack.itemChanged.connect(self.pack_count)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.pack, pr)
         pl.addWidget(self.pack_info)
         self.tabs.addTab(pg, "Packliste")
         self.pack_count()
@@ -1463,7 +1463,10 @@ class JobDialog(QDialog):
             m.addAction("Umbenennen …  (F2)", self.rename_file)
         else:
             k = self.fbrowser.current_kind()
-            if k and k[0] == "section":
+            if k is None or k[0] == "section":
+                m.addAction("+ Angebot", lambda: self.create_doc("Angebot"))
+                m.addAction("+ Rechnung", lambda: self.create_doc("Rechnung"))
+                m.exec(w.viewport().mapToGlobal(pos))
                 return
             m.addAction("Umbenennen …  (F2)", self.rename_linked)
             m.addAction("Verknüpfung lösen", self.unlink_selected)
@@ -1658,6 +1661,8 @@ class JobDialog(QDialog):
         ar.addStretch()
         ar.addWidget(button("rechnung|Als PDF …", self.ablauf_pdf, "primary"))
         left.addLayout(ar)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.ablauf, ar)
         g.addLayout(left, 3)
         right = QFormLayout()
         right.setLabelAlignment(Qt.AlignLeft)
@@ -1819,6 +1824,8 @@ class JobDialog(QDialog):
         self.verleih_info = hint("")
         vr.addWidget(self.verleih_info)
         v.addLayout(vr)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.verleih, vr)
         # Fotos der Location (Steckdosen, Zufahrt, Bühne …)
         v.addWidget(QLabel("<b>Fotos der Location</b>"))
         self.photos = _PhotoList(self)
@@ -1834,6 +1841,8 @@ class JobDialog(QDialog):
         fr.addWidget(hint("Bilder auch einfach hineinziehen · Doppelklick öffnet groß · "
                           "kommen optional in die Auftragsmappe"), 1)
         v.addLayout(fr)
+        aus_knoepfen(self.photos, fr, oeffnen=("Groß öffnen", lambda: self.photos.currentItem() and self.photos.itemDoubleClicked.emit(
+            self.photos.currentItem())))
         self.tabs.addTab(pg, "Location && Technik")
         self.verleih_sum()
 
@@ -2192,6 +2201,8 @@ class JobStatusDialog(D.Einbettbar, QDialog):
         br.addWidget(button("Standard wiederherstellen", self._defaults))
         br.addStretch()
         lay.addLayout(br)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.t, br)
         bb = QHBoxLayout()
         bb.addStretch()
         ok = QPushButton("Speichern")

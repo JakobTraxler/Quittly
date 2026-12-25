@@ -41,8 +41,8 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Export: Einnahmen-Ausgaben-Rechnung, E1a-Kennzahlen, ZIP für die Steuerberatung
 
 **Rechnungen & Angebote**
-- Eigenes Rechnungslayout: Elemente frei verschieben, Texte, Linien, Bilder, Schriften und Farben; Vorlage aus einer
-  vorhandenen Rechnung erstellen
+- Eigenes Rechnungslayout mit Menüband wie in Word: direkt auf dem Blatt schreiben, Textfelder, Bilder und Logo einfügen;
+  Vorlage aus einer vorhandenen Rechnung erstellen
 - Nummernformat zum Zusammenklicken, Kleinunternehmer-Hinweis
 - Fertige Rechnungen sind gesperrt: Änderungen nur über Storno oder Korrektur
 - Fälligkeitsdatum oder „sofort fällig“, Zahlungstext pro Rechnung änderbar
@@ -95,7 +95,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 | ![Filter](docs/screenshots/filter-monate.png) | ![Stundensatz](docs/screenshots/stundensatz.png) |
 | **Filter & Monatsgruppen** mit Zwischensummen | **Grunddaten** – was du pro Stunde verlangen musst |
 | ![Importieren](docs/screenshots/importieren.png) | ![Vorlagen-Editor](docs/screenshots/vorlagen-editor.png) |
-| **Importieren** – alles in ein Fenster, Vorschläge bestätigen | **Vorlagen-Editor** – eigenes Rechnungslayout |
+| **Importieren** – alles in ein Fenster, Vorschläge bestätigen | **Layout-Editor** – eigenes Rechnungslayout wie in Word |
 | ![Handy-Belege](docs/screenshots/handybelege.png) | ![Steuer-Wiki](docs/screenshots/steuerwiki.png) |
 | **Handy-Belege** – scannen, zuordnen, fertig | **Steuer-Wiki** – Regeln mit Suche |
 | ![Fahrtenbuch](docs/screenshots/fahrtenbuch.png) | ![Suche](docs/screenshots/suche.png) |

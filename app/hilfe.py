@@ -103,10 +103,10 @@ HILFE = {
         "Zählt zu", "Legt fest, ob Buchungen mit dieser Zahlungsart im Kontostand (Bank) oder in der Kassa (Bar) landen.",
         "Wenn du eigene Zahlungsarten anlegst.", "PayPal, das aufs Konto ausgezahlt wird: zählt zu Bank."),
     "layout": _h(
-        "Eigenes Layout", "Im Layout-Editor verschiebst du alles auf der Rechnung mit der Maus, fügst Texte, Linien, Farbflächen und Bilder "
-        "dazu und wählst Schrift und Farbe. Wörter in geschweiften Klammern wie {nummer} füllt Quittly auf jeder Rechnung aus.",
-        "Wenn dir die fertigen Gestaltungen nicht reichen. Die mitgelieferten Vorlagen bleiben unverändert, du arbeitest immer auf einer "
-        "Kopie. Über „Aus Rechnung …“ baut Quittly eine vorhandene Rechnung als Vorlage nach.",
+        "Eigenes Layout", "Der Layout-Editor funktioniert wie Word: oben Schrift und Farbe wählen, unter „Einfügen“ Textfeld, Bild oder Logo dazunehmen. "
+        "Doppelklick in einen Text zum Schreiben, Ziehen zum Verschieben. Angaben wie ‹Nummer› füllt Quittly auf jeder Rechnung selbst aus.",
+        "Wenn dir die fertigen Stile nicht reichen. Die mitgelieferten Vorlagen bleiben unverändert, du arbeitest immer auf einer "
+        "Kopie. Über „+ Neu → Aus einer vorhandenen Rechnung“ baut Quittly eine vorhandene Rechnung als Vorlage nach.",
         "Logo nach links ziehen, Farbbalken oben einfügen, Schrift auf Georgia stellen."),
     "import": _h(
         "Importieren", "Ein Fenster für alles: Kontoauszug, Rechnungen, Belege, Fotos, Excel. Quittly liest die Dateien, vergleicht "

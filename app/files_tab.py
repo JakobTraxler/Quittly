@@ -65,18 +65,13 @@ class FilesTab(QWidget):
                                           "WKO-Vorschreibungen, Verträge, Versicherungen … Ordner und Unterordner frei "
                                           "anlegen, Dateien hineinziehen. Alles wird mitgesichert.", "#0f766e"))
         bar = QHBoxLayout()
-        from .tabs import new_button
+        from .tabs import new_button, such_feld
         bar.addWidget(new_button([("Dateien hochladen …", self.upload), ("Ordner", lambda: self.new_folder(top=True)),
                                   ("Unterordner", lambda: self.new_folder(top=False))]))
+        bar.addWidget(button("ordner|Im Explorer öffnen", self.open_explorer))
         bar.addStretch()
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("In allen Ordnern suchen …")
-        search_icon(self.search)
-        self.search.setClearButtonEnabled(True)
-        self.search.textChanged.connect(self.fill_files)
-        self.search.setMaximumWidth(280)
+        self.search = such_feld("In allen Ordnern suchen …", self.fill_files)
         bar.addWidget(self.search)
-        bar.addWidget(button("ordner|Im Explorer öffnen", self.open_explorer, "ghost"))
         lay.addLayout(bar)
 
         split = QSplitter(Qt.Horizontal)

@@ -221,6 +221,8 @@ class BookingDialog(QDialog):
             row.addWidget(btn)
         row.addStretch()
         bl.addLayout(row)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.list, row)
         from .ki import KiZeile
         self.ki = KiZeile(db, self)
         self.ki.fertig.connect(self._ki_fertig)
@@ -1157,6 +1159,8 @@ class DocumentDialog(QDialog):
         self.sum_label.setStyleSheet("font-size:15px; font-weight:bold")
         for w in (self.btn_add, self.btn_prod, self.btn_trip, self.btn_rab, self.btn_del, self.btn_up, self.btn_down):
             pr.addWidget(w)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.table, pr)
         pr.addStretch()
         pr.addWidget(QLabel("Gesamtbetrag:"))
         pr.addWidget(self.sum_label)
@@ -2217,6 +2221,8 @@ class PaymentDialog(QDialog):
         multi = QPushButton("Sammelzahlung / Teilzahlung …")
         multi.setToolTip("Ein Zahlungseingang hat mehrere Rechnungen (oder nur einen Teil) bezahlt")
         multi.clicked.connect(self.pick_other)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.list, multi)
         lay.addWidget(multi, 0, Qt.AlignLeft)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Als bezahlt markieren")
@@ -2730,6 +2736,8 @@ class RestoreDialog(QDialog):
             it.setData(Qt.UserRole, str(f))
             self.list.addItem(it)
         self.list.itemDoubleClicked.connect(lambda _: self.go())
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.list, oeffnen=("Diesen Stand wiederherstellen …", self.go))
         lay.addWidget(self.list, 1)
         bb = QDialogButtonBox(QDialogButtonBox.Cancel)
         other = bb.addButton("Andere ZIP-Datei …", QDialogButtonBox.ActionRole)
@@ -3278,422 +3286,11 @@ class ExcelImportDialog(QDialog):
 
 
 # ------------------------------------------------------------------ Vorlagen-Editor
-class TemplateEditor(QDialog):
-    """Vorlagen für Rechnungen/Angebote mit Live-Vorschau."""
-    SAMPLE = [dict(beschreibung="Leistung vor Ort", details="Dienstleistung gemäß Vereinbarung",
-                   menge=3, einheit="Std", preis=80.0),
-              dict(beschreibung="Vor- und Nachbereitung", details="Planung, Abstimmung, Nachbearbeitung", menge=1,
-                   einheit="Pauschal", preis=150.0)]
-
-    def __init__(self, db, typ="Rechnung", parent=None, embedded=False):
-        super().__init__(parent)
-        if embedded:
-            self.setWindowFlags(Qt.Widget)
-        self.embedded, self.zum_editor = embedded, None
-        from PySide6.QtCore import QTimer
-        from PySide6.QtPdf import QPdfDocument
-        from PySide6.QtPdfWidgets import QPdfView
-        from PySide6.QtWidgets import QSplitter, QScrollArea
-        self.db, self.typ = db, typ
-        self.cur = None
-        self.setWindowTitle("Vorlagen für Rechnungen & Angebote")
-        self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
-        self.resize(1500, 920)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(400)
-        self.timer.timeout.connect(self.preview)
-        self._n = 0
-
-        # links: Liste
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
-        self.typ_cb = QComboBox()
-        self.typ_cb.addItems(["Rechnung", "Angebot"])
-        self.typ_cb.setCurrentText(typ)
-        self.typ_cb.currentTextChanged.connect(self.fill_list)
-        ll.addWidget(self.typ_cb)
-        self.list = QListWidget()
-        self.list.currentRowChanged.connect(self.load_current)
-        ll.addWidget(self.list, 1)
-        for text, fn in (("+ Neue Vorlage", self.new), ("Aus Rechnung …", self.aus_rechnung), ("Duplizieren", self.duplicate),
-                         ("Als Standard", self.make_default), ("Löschen", self.delete)):
-            b = QPushButton(text)
-            b.clicked.connect(fn)
-            ll.addWidget(b)
-
-        # Mitte: Felder
-        form_w = QWidget()
-        fl = QVBoxLayout(form_w)
-
-        def group(title):
-            g = QGroupBox(title)
-            f = QFormLayout(g)
-            fl.addWidget(g)
-            return f
-
-        self.f = {}
-        g1 = group("Allgemein")
-        self.f["name"] = QLineEdit()
-        self.f["titel"] = QLineEdit()
-        g1.addRow("Name der Vorlage", self.f["name"])
-        g1.addRow("Titel im Dokument", self.f["titel"])
-        from .pdf_rechnung import STILE
-        self.stil_cb = QComboBox()
-        for key, label in STILE:
-            self.stil_cb.addItem(label, key)
-        self.stil_cb.currentIndexChanged.connect(lambda _: self.timer.start())
-        self.b_layout = QPushButton("Layout bearbeiten …")
-        self.b_layout.setToolTip("Elemente verschieben, hinzufügen, Schriften und Farben ändern")
-        self.b_layout.clicked.connect(self.layout_bearbeiten)
-        gr = QHBoxLayout()
-        gr.addWidget(self.stil_cb, 1)
-        g1.addRow(mit_i("Gestaltung", "layout"), gr)
-        lz = QHBoxLayout()                       # eigene Zeile: sonst auf kleinen Bildschirmen abgeschnitten
-        lz.addWidget(self.b_layout)
-        lz.addStretch()
-        g1.addRow("", lz)
-        self.frei = ""
-        cv = QVBoxLayout()
-        cv.setSpacing(6)
-        sw = QHBoxLayout()
-        sw.setSpacing(4)
-        from .tabs import _dot_icon
-        self.tpl_swatches = []
-        for nm, col in T.SCHEMES:
-            b = QToolButton()
-            b.setObjectName("tplSwatch")
-            b.setCheckable(True)
-            b.setIcon(_dot_icon(col))
-            b.setIconSize(QSize(22, 22))
-            b.setToolTip(nm)
-            b.setProperty("farbe", col)
-            b.clicked.connect(lambda _=False, c=col: self.set_tpl_color(c))
-            sw.addWidget(b)
-            self.tpl_swatches.append(b)
-        sw.addStretch()
-        cv.addLayout(sw)
-        cr = QHBoxLayout()
-        self.f["akzent"] = QLineEdit()
-        self.f["akzent"].setMaximumWidth(110)
-        self.f["akzent"].textChanged.connect(self.sync_swatches)
-        b_prog = QPushButton("Wie Programm")
-        b_prog.setToolTip("Rechnung folgt immer dem Farbschema von Quittly (Einstellungen → Darstellung & Anpassen)")
-        b_prog.clicked.connect(lambda: self.set_tpl_color("programm"))
-        b_logo = QPushButton("Aus Logo")
-        b_logo.setToolTip("Hauptfarbe aus dem Logo übernehmen")
-        b_logo.clicked.connect(self.color_from_logo)
-        self.color_btn = QPushButton("Eigene …")
-        self.color_btn.clicked.connect(self.pick_color)
-        for w in (self.f["akzent"], b_prog, b_logo, self.color_btn):
-            cr.addWidget(w)
-        cr.addStretch()
-        cv.addLayout(cr)
-        g1.addRow("Farbschema", cv)
-        lr = QHBoxLayout()
-        self.f["logo_pfad"] = QLineEdit()
-        self.f["logo_pfad"].setPlaceholderText("Logo aus Einstellungen → Firma")
-        lb = QPushButton("Logo …")
-        lb.clicked.connect(self.pick_logo)
-        lr.addWidget(self.f["logo_pfad"], 1)
-        lr.addWidget(lb)
-        g1.addRow("Logo", lr)
-        self.f["logo_breite"] = QDoubleSpinBox()
-        self.f["logo_breite"].setRange(8, 60)
-        self.f["logo_breite"].setSuffix(" mm")
-        g1.addRow("Logo-Breite", self.f["logo_breite"])
-        g2 = group("Kopf && Einleitung")
-        self.f["anrede"] = QLineEdit()
-        self.f["einleitung"] = QPlainTextEdit()
-        g2.addRow("Anrede", self.f["anrede"])
-        g2.addRow("Einleitung", self.f["einleitung"])
-        g3 = group("Summen && Zahlung")
-        self.f["kleinunternehmer_text"] = QPlainTextEdit()
-        self.f["tage"] = QSpinBox()
-        self.f["tage"].setRange(0, 365)
-        self.f["tage"].setSuffix(" Tage")
-        self.f["zahlungsbedingungen"] = QPlainTextEdit()
-        self.f["zahlungshinweis"] = QPlainTextEdit()
-        g3.addRow("Steuerhinweis", self.f["kleinunternehmer_text"])
-        g3.addRow("Zahlungsziel / gültig", self.f["tage"])
-        self.f["ohne_faellig"] = QCheckBox("Neue Rechnungen ohne Fälligkeitsdatum („sofort fällig“)")
-        self.f["ohne_faellig"].setToolTip("Lässt sich in jeder Rechnung umstellen (Häkchen bei „Fällig am“).")
-        self.f["ohne_faellig"].toggled.connect(lambda *_: self.timer.start())
-        g3.addRow("", self.f["ohne_faellig"])
-        g3.addRow("Zahlungsbedingungen\n{tage}", self.f["zahlungsbedingungen"])
-        g3.addRow("Zahlungshinweis\n{faellig}", self.f["zahlungshinweis"])
-        self.f["qr_code"] = QCheckBox("QR-Code zum Bezahlen auf Rechnungen drucken")
-        self.f["qr_code"].setToolTip("Banking-Apps lesen den Code: Empfänger, IBAN, Betrag und Rechnungsnummer sind "
-                                     "ausgefüllt. Braucht deine IBAN in den Firmendaten.")
-        self.f["qr_code"].toggled.connect(lambda *_: self.timer.start())
-        g3.addRow("", self.f["qr_code"])
-        g4 = group("Schluss")
-        self.f["schluss"] = QPlainTextEdit()
-        self.f["gruss"] = QLineEdit()
-        g4.addRow("Schlusstext\n{gueltig}", self.f["schluss"])
-        g4.addRow("Grußformel", self.f["gruss"])
-        fl.addStretch()
-        for k, w in self.f.items():
-            if isinstance(w, QPlainTextEdit):
-                w.setMaximumHeight(62)
-                w.textChanged.connect(self.timer.start)
-            elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
-                w.valueChanged.connect(self.timer.start)
-            elif isinstance(w, QCheckBox):
-                pass
-            else:
-                w.textChanged.connect(self.timer.start)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(form_w)
-
-        # rechts: Vorschau
-        prev = QWidget()
-        pl = QVBoxLayout(prev)
-        pl.setContentsMargins(0, 0, 0, 0)
-        self.pdfdoc = QPdfDocument(self)
-        self.view = QPdfView()
-        self.view.setDocument(self.pdfdoc)
-        self.view.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)   # sonst blendet Qt den Balken endlos ein und aus
-        self.view.setPageMode(QPdfView.PageMode.MultiPage)
-        self.view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
-        from .preview import PdfZoom
-        self._zoom = PdfZoom(self.view, "vorlage", host=prev)
-        ph = QHBoxLayout()
-        ph.addWidget(QLabel("<b>Live-Vorschau</b> (Beispieldaten)"))
-        ph.addWidget(self._zoom.bar, 1)
-        pl.addLayout(ph)
-        pl.addWidget(self.view, 1)
-
-        split = QSplitter(Qt.Horizontal)
-        split.addWidget(left)
-        split.addWidget(scroll)
-        split.addWidget(prev)
-        split.setSizes([220, 560, 680])
-        bb = QHBoxLayout()
-        bb.addStretch()
-        sv = QPushButton("Vorlage speichern")
-        sv.setObjectName("primary")
-        sv.clicked.connect(self.save)
-        cl = QPushButton("Schließen")
-        cl.clicked.connect(self.close_check)
-        cl.setVisible(not embedded)
-        bb.addWidget(sv)
-        bb.addWidget(cl)
-        lay = QVBoxLayout(self)
-        lay.addWidget(split, 1)
-        lay.addLayout(bb)
-        self.fill_list()
-
-    def fill_list(self, *_):
-        self.list.blockSignals(True)
-        self.list.clear()
-        for t in self.db.templates(self.typ_cb.currentText()):
-            it = QListWidgetItem(t["name"])
-            if t["standard"]:
-                it.setIcon(icon("stern", "#d97706", 16))
-            it.setData(Qt.UserRole, t["id"])
-            self.list.addItem(it)
-        self.list.blockSignals(False)
-        self.list.setCurrentRow(0)
-
-    def load_current(self, row):
-        it = self.list.item(row)
-        if not it:
-            return
-        self.cur = it.data(Qt.UserRole)
-        t = self.db.template(self.cur, self.typ_cb.currentText())
-        for k, w in self.f.items():
-            w.blockSignals(True)
-            v = t.get(k, "")
-            if isinstance(w, QPlainTextEdit):
-                w.setPlainText(str(v or "").replace("\\n", "\n"))
-            elif isinstance(w, QSpinBox):
-                w.setValue(int(v or 0))
-            elif isinstance(w, QDoubleSpinBox):
-                w.setValue(float(v or 17.6))
-            elif isinstance(w, QCheckBox):
-                w.setChecked(str(v) in ("1", "True", "true"))
-            else:
-                w.setText(str(v or ""))
-            w.blockSignals(False)
-        self.stil_cb.blockSignals(True)
-        self.frei = t.get("layout") or ""
-        i = self.stil_cb.findData("frei")
-        if self.frei and i < 0:
-            self.stil_cb.addItem("Eigenes Layout", "frei")
-        elif not self.frei and i >= 0:
-            self.stil_cb.removeItem(i)
-        i = self.stil_cb.findData(t.get("stil") or "klassisch")
-        self.stil_cb.setCurrentIndex(max(i, 0))
-        self.stil_cb.blockSignals(False)
-        self.sync_swatches()
-        self.preview()
-
-    def values(self):
-        out = {}
-        for k, w in self.f.items():
-            if isinstance(w, QPlainTextEdit):
-                out[k] = w.toPlainText().strip()
-            elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
-                out[k] = w.value()
-            elif isinstance(w, QCheckBox):
-                out[k] = "1" if w.isChecked() else "0"
-            else:
-                out[k] = w.text().strip()
-        out["stil"] = self.stil_cb.currentData() or "klassisch"
-        out["layout"] = self.frei
-        return out
-
-    def layout_bearbeiten(self):
-        """Freier Editor. Eine mitgelieferte Gestaltung wird dafür kopiert – die ursprüngliche Vorlage bleibt, wie sie ist."""
-        from . import freilayout as F
-        from .vorlageneditor import LayoutEditor
-        v, typ = self.values(), self.typ_cb.currentText()
-        if self.zum_editor:
-            self.zum_editor(typ, self.cur, v)
-            return
-        tpl = dict(self.db.default_template(typ), **v)
-        eigen = v["stil"] == "frei" and F.lesen(tpl)
-        el = F.lesen(tpl) if eigen else F.aus_stil(tpl)
-        name = v["name"] if eigen else f"{v['name']} (eigenes Layout)"
-        dlg = LayoutEditor(self.db, typ, tpl, el, name, self)
-        if not dlg.exec():
-            return
-        import json
-        v.update(stil="frei", layout=json.dumps(dlg.layout_, ensure_ascii=False), akzent=dlg.tpl["akzent"])
-        v.pop("name")
-        self._zeige(self.db.save_template(typ, name, v, self.cur if eigen else None))
-
-    def aus_rechnung(self):
-        fn, _ = QFileDialog.getOpenFileName(self, "Rechnung als Vorbild wählen", str(Path.home() / "Downloads"),
-                                            "Rechnungen (*.pdf *.jpg *.jpeg *.png *.heic *.webp)")
-        if not fn:
-            return
-        from .vorlagenimport import VorlageAusRechnung
-        typ = self.typ_cb.currentText()
-        try:
-            dlg = VorlageAusRechnung(self.db, typ, self.db.template(None, typ), fn, self)
-        except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, "Vorlage nicht erstellt", f"Aus dieser Datei konnte Quittly keine Vorlage machen.\n{e}")
-            return
-        if dlg.exec():
-            self._zeige(dlg.tid)
-
-    def _zeige(self, tid):
-        self.fill_list()
-        for r in range(self.list.count()):
-            if self.list.item(r).data(Qt.UserRole) == tid:
-                self.list.setCurrentRow(r)
-
-    def preview(self):
-        import tempfile
-        from .pdf_rechnung import render_pdf
-        v = self.values()
-        typ = self.typ_cb.currentText()
-        from datetime import date
-        today = date.today().isoformat()
-        from datetime import timedelta as _td
-        faellig = (date.today() + _td(days=int(v["tage"] or 0))).isoformat()
-        if typ == "Rechnung" and v["ohne_faellig"] == "1":
-            faellig = None
-        doc = dict(typ=typ, nummer="", datum=today, faellig=faellig, lieferdatum=today,
-                   empfaenger="Musterfirma GmbH\nMaria Muster\nHauptstraße 1\n4020 Linz\nÖsterreich",
-                   betreff="", anrede=v["anrede"], einleitung=v["einleitung"], schluss=v["schluss"],
-                   kundennummer="1001", _tpl=dict(self.db.default_template(typ), **v))
-        self._n += 1
-        path = Path(tempfile.gettempdir()) / f"fb_tpl_{id(self)}_{self._n % 2}.pdf"
-        try:
-            self.pdfdoc.close()
-            render_pdf(self.db, doc, self.SAMPLE, path)
-            load_pdf_copy(self.pdfdoc, path, self)
-        except Exception as e:
-            QMessageBox.warning(self, "Vorschau", str(e))
-
-    def set_tpl_color(self, col):
-        self.f["akzent"].setText(col)
-
-    def sync_swatches(self, txt=""):
-        cur = (self.f["akzent"].text() or "").strip().upper()
-        for b in self.tpl_swatches:
-            b.setChecked(b.property("farbe").upper() == cur)
-
-    def color_from_logo(self):
-        from PySide6.QtGui import QImage
-        path = self.db.resolve(self.f["logo_pfad"].text().strip()) or self.db.resolve(self.db.setting("logo_pfad"))
-        img = QImage(str(path)) if path else QImage()
-        if img.isNull():
-            QMessageBox.information(self, "Kein Logo", "Es ist noch kein Logo hinterlegt (Einstellungen → Firma).")
-            return
-        col = dominant_color(img)
-        if not col:
-            QMessageBox.information(self, "Keine Farbe gefunden", "Das Logo ist schwarz-weiß bzw. grau – wähle eine "
-                                    "Farbe aus den Farbfeldern oder „Graphit“.")
-            return
-        self.set_tpl_color(col)
-
-    def pick_color(self):
-        from PySide6.QtWidgets import QColorDialog
-        c = QColorDialog.getColor(QColor(self.f["akzent"].text() or "#E74011"), self, "Akzentfarbe")
-        if c.isValid():
-            self.f["akzent"].setText(c.name())
-
-    def pick_logo(self):
-        fn, _ = QFileDialog.getOpenFileName(self, "Logo wählen", "", "Bilder (*.png *.jpg *.jpeg)")
-        if fn:
-            from .imaging import ImageError, import_image
-            try:
-                self.f["logo_pfad"].setText(import_image(fn, self.db.data_dir / ("logo_" + Path(fn).stem)).name)
-            except ImageError as e:
-                QMessageBox.warning(self, "Bild nicht lesbar", str(e))
-
-    def save(self):
-        v = self.values()
-        name = v.pop("name") or "Vorlage"
-        self.cur = self.db.save_template(self.typ_cb.currentText(), name, v, self.cur)
-        row = self.list.currentRow()
-        self.fill_list()
-        self.list.setCurrentRow(max(row, 0))
-
-    def new(self):
-        typ = self.typ_cb.currentText()
-        self.cur = self.db.save_template(typ, f"Neue {typ}s-Vorlage", self.db.default_template(typ))
-        self.fill_list()
-        self.list.setCurrentRow(self.list.count() - 1)
-
-    def duplicate(self):
-        if not self.cur:
-            return
-        v = self.values()
-        name = v.pop("name") + " (Kopie)"
-        self.cur = self.db.save_template(self.typ_cb.currentText(), name, v)
-        self.fill_list()
-        self.list.setCurrentRow(self.list.count() - 1)
-
-    def make_default(self):
-        if self.cur:
-            self.db.run("UPDATE templates SET standard=(id=?) WHERE typ=?", (self.cur, self.typ_cb.currentText()))
-            self.fill_list()
-
-    def delete(self):
-        if not self.cur:
-            return
-        if self.list.count() <= 1:
-            QMessageBox.information(self, "Nicht möglich", "Die letzte Vorlage kann nicht gelöscht werden.")
-            return
-        if QMessageBox.question(self, "Löschen?", "Diese Vorlage löschen? Bestehende Dokumente behalten ihr PDF.") \
-                == QMessageBox.Yes:
-            self.db.run("UPDATE documents SET vorlage_id=NULL WHERE vorlage_id=?", (self.cur,))
-            self.db.run("DELETE FROM templates WHERE id=?", (self.cur,))
-            if not self.db.one("SELECT 1 FROM templates WHERE typ=? AND standard=1", (self.typ_cb.currentText(),)):
-                self.db.run("UPDATE templates SET standard=1 WHERE id=(SELECT MIN(id) FROM templates WHERE typ=?)",
-                            (self.typ_cb.currentText(),))
-            self.cur = None
-            self.fill_list()
-
-    def close_check(self):
-        self.accept()
+def __getattr__(name):            # D.TemplateEditor liegt in vorlagen.py und wird erst bei Bedarf geladen
+    if name == "TemplateEditor":
+        from .vorlagen import TemplateEditor
+        return TemplateEditor
+    raise AttributeError(name)
 
 
 # ------------------------------------------------------------------ Fahrt
@@ -4825,22 +4422,21 @@ class ListEditDialog(Einbettbar, QDialog):
         h.setObjectName("dlgSub")
         h.setWordWrap(True)
         lay.addWidget(h)
-        row = QHBoxLayout()
+        row = QVBoxLayout()
         self.lst = QListWidget()
         self.lst.setObjectName("packList")
         for v in db.liste(key):
             self._add(v)
         self.lst.itemChanged.connect(self._changed)
         row.addWidget(self.lst, 1)
-        col = QVBoxLayout()
-        for text, fn in (("+ Neu", self.new), ("Umbenennen", self.rename), ("▲ Nach oben", lambda: self.move(-1)),
-                         ("▼ Nach unten", lambda: self.move(1)), ("Entfernen", self.remove)):
+        col = QHBoxLayout()
+        for text, fn in (("+ Neu", self.new), ("Umbenennen", self.rename), ("↑", lambda: self.move(-1)),
+                         ("↓", lambda: self.move(1)), ("Entfernen", self.remove)):
             b = QPushButton(text)
             b.clicked.connect(fn)
             if text == "Entfernen":
                 b.setObjectName("danger")
             col.addWidget(b)
-        col.addStretch()
         from .core import BRANCHEN, LISTEN_STANDARD
         if key in LISTEN_STANDARD:
             b = QPushButton("Standard ergänzen")
@@ -4857,6 +4453,9 @@ class ListEditDialog(Einbettbar, QDialog):
                              lambda br=br: self.preset(br))
             b.setMenu(pm)
         col.addWidget(b)
+        col.addStretch()
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.lst, col)
         row.addLayout(col)
         lay.addLayout(row, 1)
         ft = dialog_footer([], "Speichern", self.save, "Abbrechen", self.reject)
@@ -5017,6 +4616,8 @@ class PackVorlagenDialog(Einbettbar, QDialog):
             b = QPushButton(text)
             b.clicked.connect(fn)
             br.addWidget(b)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.lst, br)
         left.addLayout(br)
         row.addLayout(left, 2)
         right = QVBoxLayout()
@@ -5405,6 +5006,8 @@ class RecurringDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.doubleClicked.connect(lambda *_: self.current() and self.edit(self.current()))
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.table, bar)
         lay.addWidget(self.table, 1)
         lay.addWidget(dialog_footer([], "Fertig", self.accept))
         self.fill()
@@ -5461,6 +5064,8 @@ class GlobalSearchDialog(QDialog):
         v.addWidget(self.edit)
         self.list = QListWidget()
         self.list.itemActivated.connect(lambda _it: self.open_current())
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.list, oeffnen=("Öffnen", self.open_current))
         v.addWidget(self.list, 1)
         self.info = QLabel("Tippen zum Suchen · ↑↓ auswählen · Enter öffnet")
         self.info.setObjectName("hint")

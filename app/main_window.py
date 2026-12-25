@@ -92,6 +92,7 @@ QPushButton:pressed { background: #f3f4f6; }
 QPushButton:disabled, QToolButton:disabled { color: #a3a8b1; background: #f3f4f6; border-color: #eceef2; }
 QPushButton#primary { background: #E74011; color: white; border: 1px solid #E74011; font-weight: 600; }
 QPushButton#primary:hover { background: #cf3a0f; }
+QPushButton#primary:disabled { background: #f3f4f6; color: #9ca3af; border-color: #e5e7eb; }
 QPushButton#primaryGreen { background: #16a34a; color: white; border: 1px solid #16a34a; font-weight: 600; }
 QPushButton#primaryGreen:hover { background: #15803d; }
 QPushButton#primaryRed { background: #dc2626; color: white; border: 1px solid #dc2626; font-weight: 600; }
@@ -974,6 +975,9 @@ def tidy_forms(w):
 class _ComboPolish(QObject):
     """Gibt allen Dropdown-Listen einen Delegate, damit Abstände/Hover aus dem Stylesheet greifen."""
     def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.ContextMenu and isinstance(obj, QWidget) and obj.objectName() == "qt_scrollarea_viewport":
+            from .rechtsklick import standard
+            return standard(obj, ev)
         if ev.type() == QEvent.Show and isinstance(obj, (QDialog, QMainWindow)):
             try:
                 tidy_forms(obj)

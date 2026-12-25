@@ -2,20 +2,23 @@
 echte PDF."""
 import copy
 import json
+import re
 import shutil
 import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFontComboBox, QFormLayout, QFrame,
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QKeySequence, QPainter, QPen, QPixmap, QShortcut, QSyntaxHighlighter,
+                           QTextCharFormat, QTextCursor)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-                               QScrollArea, QSplitter, QToolButton, QVBoxLayout, QWidget)
+                               QScrollArea, QSlider, QSplitter, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from . import freilayout as F
 from . import theme as T
 from .icons import icon
+from .menueband import Band, Groessenwahl, Schriftwahl, knopf
 
 SEITE_B, SEITE_H = 210.0, 297.0
 MUSTER = [dict(beschreibung="Leistung vor Ort", details="Dienstleistung gemäß Vereinbarung", menge=3, einheit="Std", preis=80.0),
@@ -77,6 +80,7 @@ class Blatt(QWidget):
     gewaehlt = Signal(object)
     bewegt = Signal(int, float, float, float, float, bool)      # Index, dx, dy, dw, dh, fertig
     doppel = Signal(int)
+    menue = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -145,13 +149,19 @@ class Blatt(QWidget):
         t = [(b[2] * b[3], -i, i) for i, b in self.boxen.items() if self.r(b).adjusted(-3, -3, 3, 3).contains(pos)]
         return min(t)[2] if t else None
 
+    def contextMenuEvent(self, e):
+        self.drag = None
+        self.menue.emit(e.globalPos())
+
     def mousePressEvent(self, e):
         pos = e.position()
         for k, g in self.griffe().items():
-            if (g - pos).manhattanLength() < 13:
+            if e.button() == Qt.LeftButton and (g - pos).manhattanLength() < 13:
                 self.drag = dict(art=k, von=pos, d=[0, 0, 0, 0], los=False)
                 return
         i = self.treffer(pos)
+        if e.button() == Qt.RightButton and self.akt is not None and self.akt in self.boxen and self.r(self.boxen[self.akt]).contains(pos):
+            return                                      # Auswahl behalten, auch wenn etwas Kleineres darüber liegt
         if i != self.akt:
             self.akt = i
             self.gewaehlt.emit(i)
@@ -231,6 +241,119 @@ class Blatt(QWidget):
         self.update()
 
 
+def lesbar(t):
+    """{nummer} → ‹Nummer›: so stehen die Angaben beim Schreiben im Text."""
+    for p, n in F.PLATZHALTER:
+        t = t.replace(p, f"‹{n}›")
+    return t
+
+
+def roh(t):
+    for p, n in F.PLATZHALTER:
+        t = t.replace(f"‹{n}›", p)
+    return t
+
+
+class _Angaben(QSyntaxHighlighter):
+    def highlightBlock(self, text):
+        f = QTextCharFormat()
+        f.setBackground(QColor(37, 99, 235, 45))
+        for m in re.finditer(r"‹[^›]*›", text):
+            self.setFormat(m.start(), m.end() - m.start(), f)
+
+
+class Schreibfeld(QPlainTextEdit):
+    """Liegt beim Schreiben genau über dem Text auf dem Blatt."""
+    geschrieben = Signal(str)
+    fertig = Signal()
+
+    def __init__(self, blatt):
+        super().__init__(blatt)
+        self.hide()
+        self.setFrameShape(QFrame.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(2)
+        self._hl = _Angaben(self.document())
+        self.textChanged.connect(self._text)
+        self._los, self.band = False, None
+
+    def auf(self, e, blatt, box, akzent, alles=False):
+        self._los = False
+        self.e, self.z, self.akzent = e, blatt.zoom, akzent
+        b = box or (e["x"], e["y"], e["w"], 8)
+        breit = max(e["w"], 45) if e.get("dreh") else e["w"]
+        self.setPlainText(lesbar(e["text"]))
+        self.stil()
+        self.setGeometry(int(b[0] * self.z) - 3, int(b[1] * self.z) - 3, int(breit * self.z) + 10, 30)
+        self._hoehe()
+        self.show()
+        self.raise_()
+        self.setFocus()
+        self.selectAll() if alles else self.moveCursor(QTextCursor.End)
+        self._los = True
+
+    def stil(self):
+        """Schrift und Farbe wie auf dem Blatt – auch wenn sie sich beim Schreiben ändern."""
+        from .pdf_rechnung import FAMILY
+        e = self.e
+        f = QFont(e.get("schrift") or FAMILY)
+        f.setPixelSize(max(int(round(float(e["size"]) * 25.4 / 72 * self.z)), 6))
+        f.setBold(bool(e.get("fett")))
+        f.setItalic(bool(e.get("kursiv")))
+        f.setUnderline(bool(e.get("unter")))
+        c = QColor(self.akzent if e["farbe"] == "akzent" else e["farbe"] or "#000000")
+        dunkel = c.lightness() > 170                        # helle Schrift braucht einen dunklen Grund
+        # Das Design von Quittly legt Schrift und Größe fest, deshalb hier ausdrücklich dagegen setzen
+        self.setStyleSheet(f"QPlainTextEdit {{ background: {'#4b5563' if dunkel else '#ffffff'}; color: {c.name()}; border: 1px dashed #2563eb; "
+                           f"border-radius: 0px; padding: 0px; font-family: '{f.family()}'; font-size: {f.pixelSize()}px; "
+                           f"font-weight: {700 if f.bold() else 400}; font-style: {'italic' if f.italic() else 'normal'}; "
+                           f"text-decoration: {'underline' if f.underline() else 'none'}; }}")
+        self.setFont(f)
+        o = self.document().defaultTextOption()
+        o.setAlignment({"rechts": Qt.AlignRight, "mitte": Qt.AlignHCenter}.get(e.get("ausr"), Qt.AlignLeft))
+        self.document().setDefaultTextOption(o)
+        self._hoehe()
+
+    def _hoehe(self):
+        n = sum(max(b.layout().lineCount(), 1) for b in self._bloecke())
+        self.setFixedHeight(int(max(n, 1) * QFontMetricsF(self.font()).lineSpacing() + 12))
+
+    def _bloecke(self):
+        b = self.document().firstBlock()
+        while b.isValid():
+            yield b
+            b = b.next()
+
+    def _text(self):
+        if self._los:
+            self._hoehe()
+            self.geschrieben.emit(self.toPlainText())
+
+    def schliessen(self):
+        if self._los:
+            self._los = False
+            self.hide()
+            self.fertig.emit()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.schliessen()
+            return
+        super().keyPressEvent(e)
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        if e.reason() not in (Qt.PopupFocusReason, Qt.ActiveWindowFocusReason):
+            QTimer.singleShot(0, self._pruefen)
+
+    def _pruefen(self):
+        """Wer oben im Band Schrift oder Größe wählt, schreibt danach weiter."""
+        w = QApplication.focusWidget()
+        if self._los and w is not self and not (w is not None and self.band.isAncestorOf(w)):
+            self.schliessen()
+
+
 class Farbknopf(QToolButton):
     gewaehlt = Signal(str)
 
@@ -300,26 +423,14 @@ class LayoutEditor(QDialog):
         lay.setContentsMargins(*((0, 0, 0, 0) if fest else (18, 12, 18, 12)))
         if not fest:
             lay.addWidget(DialogHeader("pinsel", "#7c3aed", f"Layout: {name}" if name else "Layout bearbeiten",
-                                       "Anklicken, ziehen, rechts einstellen – die Vorschau ist das echte PDF", hilfe="layout"))
+                                       "Wie in Word: oben einstellen und einfügen, direkt auf dem Blatt schreiben", hilfe="layout"))
+        self._band_bauen()
+        lay.addWidget(self.band)
         sp = QSplitter(Qt.Horizontal)
-        # links
-        li = QWidget()
-        ll = QVBoxLayout(li)
+        # Elementliste (wie der „Auswahlbereich“ in Word, normalerweise ausgeblendet)
+        self.links = QWidget()
+        ll = QVBoxLayout(self.links)
         ll.setContentsMargins(0, 0, 0, 0)
-        self.b_neu = QPushButton("+ Element")
-        self.b_neu.setObjectName("primary")
-        m = QMenu(self.b_neu)
-        for t in ("text", "flaeche", "linie", "logo", "bild", "qr"):
-            m.addAction(F.ARTEN[t], lambda t=t: self.dazu(F.neu(t, x=40, y=90)))
-        ang = m.addMenu("Angabe einfügen")
-        for p, n in F.PLATZHALTER:
-            ang.addAction(n, lambda p=p: self.dazu(F.neu("text", x=40, y=90, w=80, text=p)))
-        m.addSeparator()
-        self.m_fest = {t: m.addAction(F.ARTEN[t], lambda t=t: self.dazu(F.neu(t, **({"y": 145} if t == "tabelle" else {"y": 60}))))
-                       for t in ("daten",) + F.FLUSS}
-        m.aboutToShow.connect(lambda: [a.setEnabled(not any(e["t"] == t for e in self.el)) for t, a in self.m_fest.items()])
-        self.b_neu.setMenu(m)
-        ll.addWidget(self.b_neu)
         self.liste = QListWidget()
         self.liste.setDragDropMode(QListWidget.InternalMove)
         self.liste.model().rowsMoved.connect(lambda *_: QTimer.singleShot(0, self.umordnen))
@@ -328,46 +439,48 @@ class LayoutEditor(QDialog):
         h = QLabel("Unten in der Liste = vorne auf dem Blatt")
         h.setObjectName("hint")
         ll.addWidget(h)
-        sp.addWidget(li)
-        # Mitte
-        mi = QWidget()
-        ml = QVBoxLayout(mi)
-        ml.setContentsMargins(0, 0, 0, 0)
-        r = QHBoxLayout()
-        self.b_z, self.b_v = QPushButton("Rückgängig"), QPushButton("Wiederholen")
-        self.b_z.clicked.connect(self.zurueck)
-        self.b_v.clicked.connect(self.vor)
-        r.addWidget(self.b_z)
-        r.addWidget(self.b_v)
-        r.addStretch()
-        self.lang = QCheckBox("Mit vielen Positionen")
-        self.lang.setToolTip("Zeigt, wie die erste Seite aussieht, wenn die Rechnung über mehrere Seiten geht")
-        self.lang.toggled.connect(lambda *_: self.malen())
-        r.addWidget(self.lang)
-        for t, f in (("−", 0.85), ("+", 1.18)):
-            b = QPushButton(t)
-            b.setFixedWidth(36)
-            b.clicked.connect(lambda _=False, f=f: self.blatt.groesse(self.blatt.zoom * f))
-            r.addWidget(b)
-        ml.addLayout(r)
+        self.links.setVisible(False)
+        sp.addWidget(self.links)
+        # Blatt
         self.blatt = Blatt()
         self.blatt.gewaehlt.connect(self.waehlen)
         self.blatt.bewegt.connect(self.bewegt)
         self.blatt.doppel.connect(self._doppel)
+        self.blatt.menue.connect(self.rechtsklick)
+        self.liste.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.liste.customContextMenuRequested.connect(lambda p: (self.waehlen(self.liste.row(self.liste.itemAt(p)) if self.liste.itemAt(p) else None),
+                                                                 self.rechtsklick(self.liste.viewport().mapToGlobal(p))))
+        self.schreiber = Schreibfeld(self.blatt)
+        self.schreiber.geschrieben.connect(self._geschrieben)
+        self.schreiber.fertig.connect(self._schreiben_ende)
+        self.schreiber.band = self.band
         self.sc = QScrollArea()
         self.sc.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
         self.sc.setStyleSheet(f"QScrollArea {{ background: {T.d('#e5e7eb')}; }}")
         self.sc.setWidget(self.blatt)
         self.sc.viewport().installEventFilter(self)
-        ml.addWidget(self.sc, 1)
-        sp.addWidget(mi)
-        # rechts
-        self.re = QScrollArea()
-        self.re.setWidgetResizable(True)
-        self.re.setFrameShape(QFrame.NoFrame)
-        sp.addWidget(self.re)
-        sp.setSizes([210, 780, 370])
+        sp.addWidget(self.sc)
+        sp.setSizes([230, 1100])
+        sp.setStretchFactor(1, 1)
         lay.addWidget(sp, 1)
+        # Fußzeile: was man tun kann, rechts der Zoom (wie in Word)
+        r = QHBoxLayout()
+        self.tipp = QLabel()
+        self.tipp.setObjectName("hint")
+        r.addWidget(self.tipp, 1)
+        r.addWidget(knopf("−", tip="Verkleinern", fn=lambda: self.zoomen(self.blatt.zoom * 0.87)))
+        self.regler = QSlider(Qt.Horizontal)
+        self.regler.setRange(150, 900)
+        self.regler.setFixedWidth(130)
+        self.regler.setFocusPolicy(Qt.NoFocus)
+        self.regler.valueChanged.connect(lambda v: self.zoomen(v / 100))
+        r.addWidget(self.regler)
+        r.addWidget(knopf("+", tip="Vergrößern", fn=lambda: self.zoomen(self.blatt.zoom * 1.15)))
+        self.z_lbl = QLabel()
+        self.z_lbl.setObjectName("hint")
+        self.z_lbl.setMinimumWidth(42)
+        r.addWidget(self.z_lbl)
+        lay.addLayout(r)
         self.warn = QLabel()
         self.warn.setWordWrap(True)
         self.warn.setStyleSheet(f"color: {T.c('#c2410c')};")
@@ -393,9 +506,12 @@ class LayoutEditor(QDialog):
         self.neu_liste()
         self.waehlen(None)
         self.malen()
+        self.zoomen(self.blatt.zoom)
 
     # ------------------------------------------------------------ Zustand
     def merken(self):
+        if self.schreiber.isVisible():                 # das ganze Schreiben ist ein Schritt
+            return
         s = json.dumps(self.el)
         if not self.zurueck_ or self.zurueck_[-1] != s:
             self.zurueck_.append(s)
@@ -403,6 +519,7 @@ class LayoutEditor(QDialog):
         self.vor_.clear()
 
     def _springen(self, von, nach):
+        self.schreiber.schliessen()
         if not von:
             return
         nach.append(json.dumps(self.el))
@@ -448,7 +565,10 @@ class LayoutEditor(QDialog):
     # ------------------------------------------------------------ Liste
     def titel(self, e):
         if e["t"] == "text":
-            return (e["text"].replace("\n", " ").strip() or "Text")[:34]
+            t = e["text"].replace("\n", " ").strip()
+            for p, n in F.PLATZHALTER:               # „Bank, IBAN“ statt „{bank} {iban}“
+                t = t.replace(p, n)
+            return (t if len(t) < 35 else t[:33] + " …") or "Text"
         return F.ARTEN[e["t"]]
 
     def neu_liste(self):
@@ -481,12 +601,21 @@ class LayoutEditor(QDialog):
 
     def _doppel(self, i):
         self.waehlen(i)
-        w = self.re.widget().findChild(QPlainTextEdit) if self.re.widget() else None
-        if w:
-            w.setFocus()
-            w.selectAll()
+        t = self.el[i]["t"]
+        if t == "text":
+            self.schreiben()
+        elif t == "bild":
+            self.bild_waehlen()
+        elif t not in ("hinweis", "schluss", "logo"):
+            self.band.setCurrentIndex(2)
 
     def waehlen(self, i):
+        if self.schreiber.isVisible():
+            self.schreiber.schliessen()
+            if i is not None and i >= len(self.el):
+                i = None
+        neu = i != getattr(self, "_zuletzt", None)
+        self._zuletzt = i
         self.akt = i
         self.blatt.akt = i
         self.blatt.update()
@@ -494,6 +623,9 @@ class LayoutEditor(QDialog):
         self.liste.setCurrentRow(i if i is not None else -1)
         self.sperre = False
         self.eigenschaften()
+        if neu and i is not None:                      # wie in Word: bei Bildern und Formen gleich die passenden Einstellungen
+            self.band.setCurrentIndex(2 if self.el[i]["t"] in ("flaeche", "linie", "bild", "logo", "qr") else
+                                      0 if self.band.currentIndex() != 2 or self.el[i]["t"] == "text" else 2)
 
     # ------------------------------------------------------------ Ändern
     def dazu(self, e):
@@ -509,7 +641,46 @@ class LayoutEditor(QDialog):
         if e["t"] == "bild" and not e["pfad"]:
             self.bild_waehlen()
 
+    def rechtsklick(self, wo):
+        self.menue_bauen().exec(wo)
+
+    def menue_bauen(self):
+        m = QMenu(self)
+        if self.akt is not None:
+            t = self.el[self.akt]["t"]
+            if t == "text":
+                m.addAction("Text schreiben", lambda: self._doppel(self.akt))
+            if t == "bild":
+                m.addAction("Anderes Bild …", self.bild_waehlen)
+            if t not in F.FLUSS + ("daten",):
+                m.addAction("Duplizieren", self.verdoppeln)
+            m.addSeparator()
+            n = len(self.el)
+            for text, ziel in (("Ganz nach vorne", n - 1), ("Eins nach vorne", self.akt + 1), ("Eins nach hinten", self.akt - 1), ("Ganz nach hinten", 0)):
+                a = m.addAction(text, lambda z=ziel: self.ebene(z))
+                a.setEnabled(0 <= ziel < n and ziel != self.akt)
+            m.addSeparator()
+            m.addAction("Löschen", self.loeschen)
+            m.addSeparator()
+        m.addMenu(self.m_neu)
+        a = m.addAction("Rückgängig", self.zurueck)
+        a.setEnabled(bool(self.zurueck_))
+        return m
+
+    def ebene(self, ziel):
+        """Gewähltes Element vor bzw. hinter andere legen."""
+        self.schreiber.schliessen()
+        if self.akt is None or not 0 <= ziel < len(self.el):
+            return
+        self.merken()
+        self.el.insert(ziel, self.el.pop(self.akt))
+        self.akt = ziel
+        self.neu_liste()
+        self.waehlen(ziel)
+        self.malen()
+
     def loeschen(self):
+        self.schreiber.schliessen()
         if self.akt is None:
             return
         self.merken()
@@ -520,6 +691,7 @@ class LayoutEditor(QDialog):
         self.malen()
 
     def verdoppeln(self):
+        self.schreiber.schliessen()
         if self.akt is None or self.el[self.akt]["t"] in F.FLUSS + ("daten",):
             return
         e = copy.deepcopy(self.el[self.akt])
@@ -557,6 +729,9 @@ class LayoutEditor(QDialog):
             return
         self.merken()
         e[k] = v
+        if self.schreiber.isVisible():
+            self.schreiber.stil()
+            self.schreiber.setFocus()
         if k == "text" and e["t"] == "text":
             it = self.liste.item(self.akt)
             if it:
@@ -566,7 +741,7 @@ class LayoutEditor(QDialog):
     def eventFilter(self, o, e):
         if o is self.sc.viewport() and e.type() == QEvent.Resize and not getattr(self, "_gross", False):
             self._gross = True
-            QTimer.singleShot(0, lambda: self.blatt.groesse((self.sc.viewport().width() - 24) / SEITE_B))
+            QTimer.singleShot(0, lambda: self.zoomen(min((self.sc.viewport().width() - 24) / SEITE_B, 4.2)))
         if o is self.blatt and e.type() == QEvent.KeyPress and self.akt is not None:
             s = 5 if e.modifiers() & Qt.ShiftModifier else 0.5
             d = {Qt.Key_Left: (-s, 0), Qt.Key_Right: (s, 0), Qt.Key_Up: (0, -s), Qt.Key_Down: (0, s)}.get(e.key())
@@ -576,86 +751,299 @@ class LayoutEditor(QDialog):
             if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
                 self.loeschen()
                 return True
+            if e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_F2) and self.el[self.akt]["t"] == "text":
+                self.schreiben()
+                return True
             if e.key() == Qt.Key_D and e.modifiers() & Qt.ControlModifier:
                 self.verdoppeln()
                 return True
         return super().eventFilter(o, e)
 
-    # ------------------------------------------------------------ Eigenschaften rechts
+    # ------------------------------------------------------------ Menüband
+    def _band_bauen(self):
+        self.band = Band()
+        g_ = self.band.gruppe
+        # Start
+        h = self.band.seite("Start")
+        g = g_(h, "Bearbeiten")
+        self.b_z = knopf(ic="zurueck", tip="Rückgängig (Strg+Z)", fn=self.zurueck)
+        self.b_v = knopf(ic="vor", tip="Wiederholen (Strg+Y)", fn=self.vor)
+        self.b_dup = knopf(ic="kopieren", tip="Duplizieren (Strg+D)", fn=self.verdoppeln)
+        self.b_del = knopf(ic="papierkorb", tip="Löschen (Entf)", fn=self.loeschen)
+        for i, b in enumerate((self.b_z, self.b_v, self.b_dup, self.b_del)):
+            g.addWidget(b, i // 2, i % 2)
+        g = g_(h, "Schrift")
+        self.s_art, self.s_gr = Schriftwahl(), Groessenwahl()
+        self.s_art.gewaehlt.connect(lambda n: self.setze("schrift", n))
+        self.s_gr.gewaehlt.connect(lambda v: self.setze("size", v))
+        self.s_auf = knopf("A+", tip="Schrift größer", fn=lambda: self.s_gr.schritt(True))
+        self.s_ab = knopf("A−", tip="Schrift kleiner", fn=lambda: self.s_gr.schritt(False))
+        self.s_f, self.s_k, self.s_u = (knopf(t, tip=n, merk=True) for t, n in (("F", "Fett (Strg+B)"), ("K", "Kursiv (Strg+I)"), ("U", "Unterstrichen (Strg+U)")))
+        for b, was in ((self.s_f, "fett"), (self.s_k, "kursiv"), (self.s_u, "unter")):
+            f = b.font()
+            f.setPointSizeF(f.pointSizeF() + 1)
+            f.setBold(was == "fett")
+            f.setItalic(was == "kursiv")
+            f.setUnderline(was == "unter")
+            b.setFont(f)
+            b.toggled.connect(lambda an, w=was: self.setze(self._schluessel(w), an))
+        self.s_farbe = Farbknopf("#000000", self.akzent())
+        self.s_farbe.setToolTip("Schriftfarbe")
+        self.s_farbe.setFocusPolicy(Qt.NoFocus)
+        self.s_farbe.setFixedWidth(150)
+        self.s_farbe.gewaehlt.connect(lambda c: self.setze("farbe", c))
+        oben, unten = QHBoxLayout(), QHBoxLayout()
+        for x in (oben, unten):
+            x.setSpacing(3)
+        for w in (self.s_art, self.s_gr, self.s_auf, self.s_ab):
+            oben.addWidget(w)
+        for w in (self.s_f, self.s_k, self.s_u, self.s_farbe):
+            unten.addWidget(w)
+        oben.addStretch()
+        unten.addStretch()
+        g.addLayout(oben, 0, 0)
+        g.addLayout(unten, 1, 0)
+        g = g_(h, "Absatz")
+        self.s_aus = {}
+        for i, (k, n) in enumerate((("links", "Linksbündig"), ("mitte", "Zentriert"), ("rechts", "Rechtsbündig"))):
+            b = self.s_aus[k] = knopf(ic=k, tip=n, merk=True)
+            b.clicked.connect(lambda *_, k=k: (self.setze(self._schluessel("ausr"), k), self._band_zeigen()))
+            g.addWidget(b, 0, i)
+        self.s_zeile = QComboBox()
+        self.s_zeile.setToolTip("Zeilenabstand")
+        for v in (1.0, 1.15, 1.35, 1.5, 2.0):
+            self.s_zeile.addItem(icon("abstand", "#6b7280", 14), f"{v:g}".replace(".", ","), v)
+        self.s_zeile.activated.connect(lambda *_: self.setze("zeile", self.s_zeile.currentData()))
+        g.addWidget(self.s_zeile, 1, 0, 1, 3)
+        g = g_(h, "Anordnen")
+        self.b_vo = knopf("Nach vorne", "vorne", "Vor die anderen Elemente legen", lambda: self.ebene(len(self.el) - 1))
+        self.b_hi = knopf("Nach hinten", "hinten", "Hinter die anderen Elemente legen", lambda: self.ebene(0))
+        g.addWidget(self.b_vo, 0, 0, Qt.AlignLeft)
+        g.addWidget(self.b_hi, 1, 0, Qt.AlignLeft)
+        # Einfügen
+        h = self.band.seite("Einfügen")
+        self.m_neu = QMenu("Einfügen", self)
+        g = g_(h, "Elemente")
+        self.b_neu = {}
+        for i, (t, n, ic) in enumerate((("text", "Textfeld", "textfeld"), ("bild", "Bild", "bild"), ("logo", "Logo", "stern"),
+                                        ("flaeche", "Farbfläche", "flaeche"), ("linie", "Linie", "linie"), ("qr", "QR-Code", "qr"))):
+            self.b_neu[t] = knopf(n, ic, {"qr": "QR-Code zum Bezahlen", "bild": "Foto oder Grafik vom Computer (PNG ohne Hintergrund bleibt durchsichtig)"}
+                                  .get(t, ""), lambda t=t: self.einfuegen(t), gross=True)
+            g.addWidget(self.b_neu[t], 0, i, 2, 1)
+            self.m_neu.addAction(icon(ic, "#374151", 16), n, lambda t=t: self.einfuegen(t))
+        g = g_(h, "Wird auf jeder Rechnung ausgefüllt")
+        ang = self.m_ang = QMenu("Angabe", self)
+        for titel, ps in (("Rechnung", ("{titel}", "{nummer}", "{datum}", "{lieferdatum}", "{faellig}", "{betreff}", "{anrede}", "{einleitung}", "{seite}", "{seiten}")),
+                          ("Kunde", ("{empfaenger}", "{kundennr}")), ("Deine Firma", None)):
+            u = ang.addMenu(titel)
+            for p, n in F.PLATZHALTER:
+                if ps and p in ps or ps is None and not any(p in x for x in ("{titel}{nummer}{datum}{lieferdatum}{faellig}{betreff}{anrede}{einleitung}{seite}{seiten}{empfaenger}{kundennr}",)):
+                    u.addAction(n, lambda p=p: self.angabe(p))
+        g.addWidget(knopf("Angabe ▾", "feld", "Zum Beispiel Rechnungsnummer, Datum, Kunde oder IBAN. Kommt an die Schreibstelle, sonst in ein neues Textfeld",
+                          gross=True, menue=ang), 0, 0, 2, 1)
+        teile = QMenu("Rechnungsteil", self)
+        self.m_fest = {t: teile.addAction(F.ARTEN[t], lambda t=t: self.einfuegen(t)) for t in ("daten",) + F.FLUSS}
+        teile.aboutToShow.connect(lambda: [a.setEnabled(not any(e["t"] == t for e in self.el)) for t, a in self.m_fest.items()])
+        g.addWidget(knopf("Rechnungsteil ▾", "tabelle", "Positionen, Gesamtbetrag, Rechnungsdaten … – jedes gibt es einmal", gross=True, menue=teile), 0, 1, 2, 1)
+        self.m_neu.addSeparator()
+        self.m_neu.addMenu(ang)
+        self.m_neu.addMenu(teile)
+        # Element (wechselt mit der Auswahl) und Ansicht
+        self.h_el = self.band.seite("Element")
+        h = self.band.seite("Ansicht")
+        g = g_(h, "Vorlage")
+        self.v_farbe = Farbknopf(self.akzent(), self.akzent())
+        self.v_farbe.menu().actions()[0].setVisible(False)
+        self.v_farbe.gewaehlt.connect(self.vorlagenfarbe)
+        g.addWidget(QLabel("Farbe der Vorlage"), 0, 0)
+        g.addWidget(self.v_farbe, 1, 0)
+        g = g_(h, "Zeigen")
+        self.lang = QCheckBox("Mit vielen Positionen")
+        self.lang.setToolTip("Zeigt, wie die erste Seite aussieht, wenn die Rechnung über mehrere Seiten geht")
+        self.lang.toggled.connect(lambda *_: self.malen())
+        self.c_liste = QCheckBox("Liste aller Elemente")
+        self.c_liste.setToolTip("Hilft, wenn Elemente übereinander liegen")
+        self.c_liste.toggled.connect(lambda an: self.links.setVisible(an))
+        g.addWidget(self.lang, 0, 0)
+        g.addWidget(self.c_liste, 1, 0)
+        g = g_(h, "Zoom")
+        g.addWidget(knopf("Ganze Breite", fn=lambda: self.zoomen((self.sc.viewport().width() - 24) / SEITE_B)), 0, 0)
+        g.addWidget(knopf("Ganze Seite", fn=lambda: self.zoomen((self.sc.viewport().height() - 12) / SEITE_H)), 1, 0)
+        for k, was in (("Ctrl+B", self.s_f), ("Ctrl+I", self.s_k), ("Ctrl+U", self.s_u)):
+            QShortcut(QKeySequence(k), self, lambda b=was: b.isEnabled() and b.toggle(), context=Qt.WidgetWithChildrenShortcut)
+
+    def _schluessel(self, was):
+        """F und Ausrichtung heißen bei den Rechnungsdaten und der Tabelle anders."""
+        t = self.el[self.akt]["t"] if self.akt is not None else ""
+        return {("fett", "daten"): "wert_fett", ("ausr", "daten"): "wert_ausr", ("fett", "tabelle"): "kopf_fett"}.get((was, t), was)
+
+    IM_START = {"text", "schrift", "size", "fett", "kursiv", "unter", "farbe", "ausr", "zeile", "wert_fett", "wert_ausr", "kopf_fett"}
+
     def eigenschaften(self):
-        w = QWidget()
-        v = QVBoxLayout(w)
-        v.setContentsMargins(12, 0, 6, 0)
+        """Band auf das gewählte Element einstellen."""
+        self._band_zeigen()
+        self._element_seite()
+
+    def _band_zeigen(self):
+        from .pdf_rechnung import FAMILY
+        alt, self.sperre = self.sperre, True
+        e = self.el[self.akt] if self.akt is not None else {}
+        kann = {k for k, *_ in EIG[e["t"]]} | {"zeile"} & set(e) if e else set()
+        for w in (self.s_art, self.s_gr, self.s_auf, self.s_ab):
+            w.setEnabled("size" in kann)
+        self.s_art.zeig(e.get("schrift") or FAMILY)
+        self.s_gr.zeig(e.get("size") or 10)
+        for b, was in ((self.s_f, "fett"), (self.s_k, "kursiv"), (self.s_u, "unter")):
+            k = self._schluessel(was)
+            b.setEnabled(k in kann)
+            b.setChecked(bool(e.get(k)) if k in kann else False)
+        self.s_farbe.akzent = self.akzent()
+        self.s_farbe.setEnabled("farbe" in kann)
+        self.s_farbe.zeig(e.get("farbe") or "#000000")
+        for x, b in self.s_aus.items():
+            k = self._schluessel("ausr")
+            b.setEnabled(k in kann)
+            b.setChecked(k in kann and e.get(k) == x)
+        self.s_zeile.setEnabled(e.get("t") == "text")
+        if e.get("t") == "text":
+            i = min(range(self.s_zeile.count()), key=lambda i: abs(self.s_zeile.itemData(i) - float(e.get("zeile") or 1.35)))
+            self.s_zeile.setCurrentIndex(i)
+        self.b_dup.setEnabled(bool(e) and e["t"] not in F.FLUSS + ("daten",))
+        self.b_del.setEnabled(bool(e))
+        for b, z in ((self.b_vo, len(self.el) - 1), (self.b_hi, 0)):
+            b.setEnabled(bool(e) and self.akt != z)
+        self.v_farbe.akzent = self.akzent()
+        self.v_farbe.zeig(self.akzent())
+        self.tipp.setText({"": "Klick wählt ein Element aus. Doppelklick in einen Text: schreiben. Ziehen verschiebt.",
+                           "text": "Doppelklick zum Schreiben. Ziehen verschiebt, der Griff rechts ändert die Breite. Pfeiltasten schieben fein.",
+                           "hinweis": "Den Text selbst änderst du in der Vorlage unter „Texte“.",
+                           "schluss": "Die Texte selbst änderst du in der Vorlage unter „Zahlung“ und „Texte“."}.get(
+            e.get("t", ""), "Ziehen verschiebt, die Griffe ändern die Größe. Mehr unter „" + F.ARTEN.get(e.get("t"), "") + "“ im Menü oben."))
+        self.sperre = alt
+
+    def _element_seite(self):
+        """Dritter Reiter: alles, was es nur bei diesem Element gibt, dazu Platz und Größe."""
+        h = self.h_el
+        i = 2
+        self.band.leeren(h)
         if self.akt is None:
-            lb = QLabel("Klick ein Element auf dem Blatt an.\n\nZiehen verschiebt es, die weißen Griffe ändern die Größe. Pfeiltasten "
-                        "schieben fein (mit Umschalt grob), Entf löscht. Mit gedrückter Alt-Taste rastet nichts ein.")
-            lb.setWordWrap(True)
-            lb.setObjectName("hint")
-            v.addWidget(lb)
-            f = QFormLayout()
-            a = Farbknopf(self.akzent(), self.akzent())
-            a.menu().actions()[0].setVisible(False)
-            a.gewaehlt.connect(self.vorlagenfarbe)
-            f.addRow("Farbe der Vorlage", a)
-            v.addSpacing(12)
-            v.addLayout(f)
-            v.addStretch()
-            self.re.setWidget(w)
+            self.band.setTabText(i, "Element")
+            if self.band.currentIndex() == i:
+                self.band.setCurrentIndex(0)
+            self.band.setTabEnabled(i, False)
             return
         e = self.el[self.akt]
-        t = QLabel(f"<b>{F.ARTEN[e['t']]}</b>")
-        v.addWidget(t)
-        f = QFormLayout()
-        f.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        self.band.setTabEnabled(i, True)
+        self.band.setTabText(i, F.ARTEN[e["t"]].replace("&", "&&"))
         self.sperre = True
-        for k, bes, art, zus in EIG[e["t"]]:
-            f.addRow(bes, self.feld(e, k, art, zus))
-        masse = [("x", "Von links", -10, 205), ("w", "Breite", 2, 230)]
+        rest = [x for x in EIG[e["t"]] if x[0] not in self.IM_START or (x[0] == "farbe" and e["t"] in ("flaeche", "linie"))]
+        if rest:
+            g = self.band.gruppe(h, F.ARTEN[e["t"]])
+            for n, (k, bes, art, zus) in enumerate(rest):
+                w = self.feld(e, k, art, zus)
+                if art in ("felder", "spalten"):
+                    m = QMenu(self)
+                    a = QWidgetAction(m)
+                    w.setMinimumWidth(260)
+                    a.setDefaultWidget(w)
+                    m.addAction(a)
+                    w = knopf(bes + " ▾", tip="Haken = anzeigen, Doppelklick = umbenennen, Ziehen = Reihenfolge", menue=m)
+                    bes = ""
+                w.setMaximumWidth(170)
+                lb = QLabel(bes)
+                if bes:
+                    g.addWidget(lb, n % 2, n // 2 * 2)
+                    g.addWidget(w, n % 2, n // 2 * 2 + 1)
+                else:
+                    g.addWidget(w, n % 2, n // 2 * 2, 1, 2, Qt.AlignLeft)
+        g = self.band.gruppe(h, "Platz und Größe")
+        masse = [("x", "Links", -10, 205), ("w", "Breite", 2, 230)]
         if e["t"] not in F.FLUSS or e["t"] == "tabelle":
-            masse.insert(1, ("y", "Von oben", -10, 293))
+            masse.append(("y", "Oben", -10, 293))
         if e["t"] in ("flaeche", "logo", "bild"):
             masse.append(("h", "Höhe", 0.2, 310))
         for k, bes, a, b in masse:
-            f.addRow(bes, self.feld(e, k, "zahl", (a, b, " mm")))
-        v.addLayout(f)
-        r = QHBoxLayout()
-        if e["t"] not in F.FLUSS + ("daten",):
-            b = QPushButton("Verdoppeln")
-            b.clicked.connect(self.verdoppeln)
-            r.addWidget(b)
-        b = QPushButton("Löschen")
-        b.clicked.connect(self.loeschen)
-        r.addWidget(b)
-        r.addStretch()
-        v.addLayout(r)
-        if e["t"] in ("hinweis", "schluss"):
-            lb = QLabel("Den Text selbst änderst du in der Vorlage unter „Summen & Zahlung“ und „Schluss“.")
-            lb.setWordWrap(True)
-            lb.setObjectName("hint")
-            v.addWidget(lb)
-        v.addStretch()
+            z, sp = {"x": (0, 0), "y": (1, 0), "w": (0, 2), "h": (1, 2)}[k]
+            w = self.feld(e, k, "zahl", (a, b, " mm"))
+            w.setMaximumWidth(110)
+            g.addWidget(QLabel(bes), z, sp)
+            g.addWidget(w, z, sp + 1)
         self.sperre = False
-        self.re.setWidget(w)
+
+    # ------------------------------------------------------------ Einfügen und direkt schreiben
+    def _mitte(self, b, h):
+        """Freier Platz etwa in der Mitte dessen, was man gerade sieht (mm)."""
+        r, z = self.sc.viewport().rect(), self.blatt.zoom
+        p = self.blatt.mapFrom(self.sc.viewport(), r.center())
+        return round(max(5, min(p.x() / z - b / 2, 205 - b)), 1), round(max(5, min(p.y() / z - h / 2, 285 - h)), 1)
+
+    def einfuegen(self, t):
+        self.schreiber.schliessen()
+        if t in F.FLUSS + ("daten",):
+            if any(e["t"] == t for e in self.el):
+                return
+            self.dazu(F.neu(t, **({"y": 145} if t == "tabelle" else {"y": 60})))
+            return
+        s = F.STD[t]
+        x, y = self._mitte(s.get("w", 60), s.get("h", 8))
+        self.dazu(F.neu(t, x=x, y=y))
+        if t == "bild" and self.akt is not None and not self.el[self.akt].get("pfad"):       # Auswahl abgebrochen: kein leerer Rahmen
+            self.zurueck()
+            self.vor_.clear()
+            self.waehlen(None)
+        elif t == "text":
+            self.schreiben(alles=True)
+
+    def angabe(self, p):
+        """Platzhalter an die Schreibstelle, sonst als neues Textfeld."""
+        if self.schreiber.isVisible():
+            self.schreiber.insertPlainText(lesbar(p))
+            self.schreiber.setFocus()
+            return
+        x, y = self._mitte(80, 8)
+        self.dazu(F.neu("text", x=x, y=y, w=80, text=p))
+
+    def schreiben(self, alles=False):
+        if self.akt is None or self.el[self.akt]["t"] != "text":
+            return
+        self.merken()
+        self.timer.stop()
+        self.malen()                                      # Platz des neuen Textes muss bekannt sein
+        self._schreib_i = self.akt
+        self.schreiber.auf(self.el[self.akt], self.blatt, self.blatt.boxen.get(self.akt), self.akzent(), alles)
+
+    def _geschrieben(self, text):
+        i = getattr(self, "_schreib_i", None)
+        if i is None or i >= len(self.el) or self.el[i]["t"] != "text":
+            return
+        self.el[i]["text"] = roh(text)
+        it = self.liste.item(i)
+        if it:
+            it.setText(self.titel(self.el[i]))
+        self.timer.start()
+
+    def _schreiben_ende(self):
+        i, self._schreib_i = getattr(self, "_schreib_i", None), None
+        if i is not None and self.zurueck_ and self.zurueck_[-1] == json.dumps(self.el):
+            self.zurueck_.pop()                           # nichts geändert
+        if i is not None and i < len(self.el) and self.el[i]["t"] == "text" and not self.el[i]["text"].strip():
+            del self.el[i]                                # leeres Textfeld verschwindet wie in Word
+            self.akt = None
+            self.neu_liste()
+            self.waehlen(None)
+        self.malen()
+        self.blatt.setFocus()
+
+    def zoomen(self, z):
+        self.schreiber.schliessen()
+        self.blatt.groesse(z)
+        self.regler.blockSignals(True)
+        self.regler.setValue(int(self.blatt.zoom * 100))
+        self.regler.blockSignals(False)
+        self.z_lbl.setText(f"{self.blatt.zoom / (96 / 25.4) * 100:.0f} %")
 
     def feld(self, e, k, art, zus):
         s = lambda x: self.setze(k, x)
-        if art == "mehr":
-            box = QWidget()
-            l_ = QVBoxLayout(box)
-            l_.setContentsMargins(0, 0, 0, 0)
-            t = QPlainTextEdit(e[k])
-            t.setMinimumHeight(110)
-            t.textChanged.connect(lambda: s(t.toPlainText()))
-            l_.addWidget(t)
-            b = QToolButton()
-            b.setText("Angabe einfügen")
-            b.setPopupMode(QToolButton.InstantPopup)
-            m = QMenu(b)
-            for p, n in F.PLATZHALTER:
-                m.addAction(n, lambda p=p: t.insertPlainText(p))
-            b.setMenu(m)
-            l_.addWidget(b)
-            return box
         if art == "zeile":
             w = QLineEdit(str(e[k] or ""))
             w.textChanged.connect(s)
@@ -685,15 +1073,6 @@ class LayoutEditor(QDialog):
                 w.addItem(n, d)
             w.setCurrentIndex(max(w.findData(e[k]), 0))
             w.currentIndexChanged.connect(lambda *_: s(w.currentData()))
-            return w
-        if art == "schrift":
-            from .pdf_rechnung import FAMILY
-            w = QFontComboBox()
-            w.setEditable(False)
-            w.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            w.setMinimumContentsLength(8)
-            w.setCurrentFont(QFont(e[k] or FAMILY))
-            w.currentFontChanged.connect(lambda x: s(x.family()))
             return w
         if art == "datei":
             w = QPushButton(Path(e[k]).name if e[k] else "Bild wählen …")
@@ -790,11 +1169,16 @@ class EditorSeite(QWidget):
         self.c_tpl.setMinimumWidth(260)
         self.c_typ.activated.connect(lambda *_: self._wahl(True))
         self.c_tpl.activated.connect(lambda *_: self._wahl(False))
+        self.c_typ.hide()                       # welche Vorlage, entscheidet man in der Liste „Vorlagen“
+        self.c_tpl.hide()
         self.b_zur = QPushButton("← Zurück zu den Vorlagen")
         self.b_zur.clicked.connect(lambda *_: self.darf_weg() and self.zurueck.emit())
         r.addWidget(self.b_zur)
         r.addWidget(self.c_typ)
         r.addWidget(self.c_tpl)
+        self.name = QLabel()
+        self.name.setStyleSheet("font-size:16px; font-weight:600; margin-left:6px")
+        r.addWidget(self.name)
         self.hin = QLabel()
         self.hin.setObjectName("hint")
         r.addWidget(self.hin)
@@ -803,19 +1187,14 @@ class EditorSeite(QWidget):
         lay.addLayout(r)
         self.platz = QVBoxLayout()
         lay.addLayout(self.platz, 1)
-        foot = QFrame()
-        foot.setObjectName("dlgFoot")
-        f = QHBoxLayout(foot)
-        f.setContentsMargins(4, 10, 4, 6)
         self.st = QLabel()
-        f.addWidget(self.st, 1)
+        r.addWidget(self.st)
         self.b_weg, self.b_sav = QPushButton("Verwerfen"), QPushButton("Speichern")
         self.b_sav.setObjectName("primary")
         self.b_weg.clicked.connect(lambda *_: self.verwerfen())
         self.b_sav.clicked.connect(lambda *_: self.speichern())
-        f.addWidget(self.b_weg)
-        f.addWidget(self.b_sav)
-        lay.addWidget(foot)
+        r.addWidget(self.b_weg)
+        r.addWidget(self.b_sav)
 
     def _liste(self):
         self.c_typ.setCurrentText(self.typ)
@@ -855,7 +1234,8 @@ class EditorSeite(QWidget):
         self.ed.geaendert.connect(self._status)
         self.ed.show()
         self._liste()
-        self.hin.setText("" if self.eigen else "Mitgelieferte Gestaltung – beim Speichern entsteht eine Kopie")
+        self.name.setText((werte or {}).get("name") or tpl.get("name") or "")
+        self.hin.setText("" if self.eigen else "Fertiger Stil – beim Speichern entsteht eine Kopie mit eigenem Layout")
         self._status()
 
     def _ed_weg(self):

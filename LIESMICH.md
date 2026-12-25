@@ -22,6 +22,27 @@ Mahnungen, Equipment (AfA), Fahrtenbuch, Jahresabschluss.
 Gleicher Programmcode. Auf einem Mac Python 3.13 (python.org) installieren und im Terminal `bash build_mac.sh`
 ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffnen“ (nicht signiert).
 
+## Neu in Version 1.0.3
+
+### Layout bearbeiten wie in Word
+- Menüband oben: „Start“ für Schrift, Größe, Farbe und Ausrichtung, „Einfügen“ für Textfeld, Bild, Logo, Farbfläche, Linie und QR-Code
+- Doppelklick in einen Text: direkt auf dem Blatt schreiben. Die Felder rechts sind weg
+- Angaben wie Rechnungsnummer, Datum oder Kunde fügst du aus einem Menü ein, auch mitten im Text
+- Ein eigener Reiter zeigt die Einstellungen für das angeklickte Element, zum Beispiel die Spalten der Tabelle. Zoom unten rechts
+
+### Vorlagen übersichtlicher
+- Alle Vorlagen mit kleinem Vorschaubild, daneben „Aussehen“, „Texte“ und „Zahlung“, rechts die Vorschau
+- „+ Neu“ oben links: leere Vorlage, Kopie oder aus einer vorhandenen Rechnung. Speichern und Verwerfen oben rechts
+
+### Überall gleich zu bedienen
+- Rechtsklick geht in allen Listen, auch auf leeren Flächen, und zeigt alles, was dort möglich ist
+- „+ Neu“ und Filter stehen in allen Bereichen oben links, die Suche oben rechts
+- Equipment und Produkte haben eine Suche, Kontakte und Produkte eine Summenzeile
+
+### Behoben
+- Beim Wechseln der Vorlage gingen ungespeicherte Änderungen ohne Nachfrage verloren
+- Nach dem Speichern oder Anlegen einer Vorlage war die falsche Vorlage markiert
+
 ## Neu in Version 1.0.2
 
 ### Behoben

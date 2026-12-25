@@ -281,11 +281,24 @@ def selected_ids(table):
             if table.item(r, 0) and table.item(r, 0).data(Qt.UserRole) is not None]
 
 
+def such_feld(text, slot):
+    """Suchfeld – in jedem Bereich gleich breit und ganz rechts oben."""
+    s = QLineEdit()
+    s.setPlaceholderText(text)
+    search_icon(s)
+    s.setClearButtonEnabled(True)
+    s.setFixedWidth(270)
+    s.textChanged.connect(slot)
+    return s
+
+
 def new_button(items, primary_text="+ Neu"):
     """Einheitlicher Hauptknopf „+ Neu ▾“ (bei nur einer Art ein normaler Knopf). items = [(Text, Funktion)]."""
     from PySide6.QtWidgets import QToolButton, QMenu
-    if len(items) == 1:
-        return button(items[0][0], items[0][1], "primary")
+    if len(items) == 1:                           # überall derselbe Knopf an derselben Stelle; was angelegt wird, sagt der Hinweis
+        b = button(primary_text, items[0][1], "primary")
+        b.setToolTip(items[0][0])
+        return b
     tb = QToolButton()
     tb.setText(f"{primary_text} ▾")
     tb.setObjectName("primaryTool")
@@ -300,8 +313,9 @@ def new_button(items, primary_text="+ Neu"):
     return tb
 
 
-def row_menu(table, build):
+def row_menu(table, build, neu=()):
     """Rechtsklick-Menü für eine Liste. build(menu, ids) füllt es (ids = markierte Zeilen, ≥1).
+    neu = [(Text, Funktion)] für den Rechtsklick auf die leere Fläche.
     Ein Rechtsklick auf eine nicht markierte Zeile markiert zuerst nur diese."""
     from PySide6.QtWidgets import QMenu
     table.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -309,6 +323,7 @@ def row_menu(table, build):
     def show(pos):
         idx = table.indexAt(pos)
         if not idx.isValid():
+            leer_menue(table, pos, neu)
             return
         if idx.row() not in {i.row() for i in table.selectedIndexes()}:
             table.selectRow(idx.row())
@@ -317,9 +332,20 @@ def row_menu(table, build):
             return
         m = QMenu(table)
         build(m, ids)
+        from .rechtsklick import kopieren_anhaengen
+        kopieren_anhaengen(m, table, idx)
         if not m.isEmpty():
             m.exec(table.viewport().mapToGlobal(pos))
     table.customContextMenuRequested.connect(show)
+
+
+def leer_menue(table, pos, neu):
+    from PySide6.QtWidgets import QMenu
+    m = QMenu(table)
+    for text, fn in neu:
+        m.addAction(text, fn)
+    if not m.isEmpty():
+        m.exec(table.viewport().mapToGlobal(pos))
 
 
 def selected_id(table):
@@ -1127,13 +1153,7 @@ class BuchungenTab(QWidget):
             bar.addWidget(c)
             self.chips[key] = c
         bar.addStretch()
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Suchen …")
-        search_icon(self.search)
-        self.search.setClearButtonEnabled(True)
-        self.search.textChanged.connect(self.refresh)
-        self.search.setMinimumWidth(240)
-        self.search.setMaximumWidth(300)
+        self.search = such_feld("Suchen …", self.refresh)
         bar.addWidget(self.search)
         lay.addLayout(bar)
         from .listfilter import ListFilter
@@ -1159,7 +1179,8 @@ class BuchungenTab(QWidget):
         from .dnd import enable_row_drag
         enable_row_drag(self.table, "booking")
         self._hints = {}
-        row_menu(self.table, self.context)
+        row_menu(self.table, self.context, [("+ Einnahme", lambda: self.new("E")), ("+ Ausgabe", lambda: self.new("A")),
+                                            ("+ Wiederkehrende Buchung …", lambda: self.recurring_from(None))])
         self.table.setDragDropMode(QAbstractItemView.DragDrop)
         self.table.sortItems(0, Qt.DescendingOrder)
         lay.addWidget(self.table)
@@ -1658,14 +1679,14 @@ class EquipmentTab(QWidget):
         bar = QHBoxLayout()
         bar.addWidget(new_button([("Gerät (nur Inventar, ohne Ausgabe)", self.new),
                                   ("Ordner", lambda: self.new_group(self.current_group()))]))
-        bar.addStretch()
-        bar.addWidget(button("Alle aufklappen", lambda: self.set_all(True), "ghost"))
-        bar.addWidget(button("Alle zuklappen", lambda: self.set_all(False), "ghost"))
         self.show_old = QComboBox()
         self.show_old.addItems(["Aktuelles Equipment", "Inkl. verkauft/ausgeschieden", "Noch Garantie",
                                 "Garantie endet in 30 Tagen"])
         self.show_old.currentIndexChanged.connect(self.refresh)
         bar.addWidget(self.show_old)
+        bar.addStretch()
+        self.search = such_feld("Suchen (Name, Seriennummer, Notiz) …", self.refresh)
+        bar.addWidget(self.search)
         lay.addLayout(bar)
         t = _EquipTree(self)
         t.setColumnCount(len(self.COLS))
@@ -1745,8 +1766,11 @@ class EquipmentTab(QWidget):
         rows = [e for e in db.equipment() if not (e["ausgeschieden_am"] and fi != 1)]
         if fi >= 2:
             rows = [e for e in rows if e["garantie_bis"] and heute <= e["garantie_bis"] <= (bald if fi == 3 else "9999")]
-        groups = self.groups() if fi < 2 else []
-        collapsed = self._collapsed()
+        q = self.search.text().strip().lower()
+        if q:
+            rows = [e for e in rows if q in " ".join(str(e[k] or "") for k in ("name", "seriennummer", "notiz", "gruppe")).lower()]
+        groups = self.groups() if fi < 2 and not q else []
+        collapsed = self._collapsed() if not q else set()
         sel = {it.data(0, self.EID) for it in self.tree.selectedItems()}
         self._filling = True
         t = self.tree
@@ -1991,7 +2015,8 @@ class EquipmentTab(QWidget):
         m = QMenu(self)
         g = it.data(0, self.GROUP) if it else None
         if it is None:
-            m.addAction("+ Neuer Ordner", lambda: self.new_group(""))
+            m.addAction("+ Gerät", self.new)
+            m.addAction("+ Ordner", lambda: self.new_group(""))
         elif g is not None:
             m.addAction("+ Neuer Unterordner", lambda: self.new_group(g))
             if g:
@@ -2016,6 +2041,12 @@ class EquipmentTab(QWidget):
                               lambda p=path: self.move_items(self.tree.selectedItems(), p))
             m.addSeparator()
             m.addAction("Löschen …", self.delete)
+            from .rechtsklick import kopieren_anhaengen
+            kopieren_anhaengen(m, self.tree, self.tree.indexAt(pos))
+        if it is None or g is not None:
+            m.addSeparator()
+            m.addAction("Alle Ordner aufklappen", lambda: self.set_all(True))
+            m.addAction("Alle Ordner zuklappen", lambda: self.set_all(False))
         m.exec(self.tree.viewport().mapToGlobal(pos))
 
     # ------------------------------------------------------------ Aktionen
@@ -2093,8 +2124,9 @@ class DocumentsTab(QWidget):
         super().__init__()
         self.main = main
         outer = QVBoxLayout(self)
-        outer.addWidget(header("Angebote & Rechnungen", "Status direkt in der Liste ändern, Rechtsklick für alle "
-                                                        "Aktionen. Doppelklick öffnet."))
+        kopf = header("Angebote & Rechnungen", "Status direkt in der Liste ändern, Rechtsklick für alle "
+                                               "Aktionen. Doppelklick öffnet.")
+        outer.addWidget(kopf)
         self.inner = QTabWidget()
         outer.addWidget(self.inner, 1)
         pg = QWidget()
@@ -2112,15 +2144,11 @@ class DocumentsTab(QWidget):
                              status=["Entwurf", "Offen", "Überfällig", "Bezahlt", "teilweise bezahlt", "Gesendet",
                                      "Angenommen", "Abgelehnt", "Storniert"])
         self.lf.changed.connect(self.refresh)
-        bar.addWidget(self.lf, 1)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Suchen (Nummer, Kunde, Betreff) …")
-        search_icon(self.search)
-        self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(260)
-        self.search.textChanged.connect(self.refresh)
+        bar.addStretch()
+        self.search = such_feld("Suchen (Nummer, Kunde, Betreff) …", self.refresh)
         bar.addWidget(self.search)
         lay.addLayout(bar)
+        lay.addWidget(self.lf)
         self.table = make_table(self.COLS)
         self.table.horizontalHeaderItem(3).setText("Datum")
         self.table.horizontalHeaderItem(4).setText("Fällig / gültig")
@@ -2132,7 +2160,7 @@ class DocumentsTab(QWidget):
         self.table.doubleClicked.connect(self.double)
         from .dnd import enable_row_drag
         enable_row_drag(self.table, "doc")
-        row_menu(self.table, self.context)
+        row_menu(self.table, self.context, [("+ Rechnung", lambda: self.new("Rechnung")), ("+ Angebot", lambda: self.new("Angebot"))])
         self.table.sortItems(2, Qt.DescendingOrder)
         lay.addWidget(self.table)
         leg = QHBoxLayout()
@@ -2159,6 +2187,14 @@ class DocumentsTab(QWidget):
         self.ed_page = EditorSeite(main)
         self.ed_page.zurueck.connect(self._zur_liste)
         self.tpl_page.addWidget(self.ed_page)
+
+        def platz(*_):                                   # beim Layout zählt jeder Zentimeter Höhe
+            weg = self.inner.currentWidget() is self.tpl_page and self.tpl_page.currentWidget() is self.ed_page
+            kopf.setVisible(not weg)
+            self.inner.tabBar().setVisible(not weg)
+
+        self.tpl_page.currentChanged.connect(platz)
+        self.inner.currentChanged.connect(platz)
         self._letzter = 0
         self.inner.currentChanged.connect(self._tab_changed)
 
@@ -2183,7 +2219,8 @@ class DocumentsTab(QWidget):
         if self.ed_page.gespeichert:                     # Layout geändert → hier den neuen Stand zeigen
             typ, tid = self.ed_page.gespeichert
             self.ed_page.gespeichert = None
-            self._tpl.typ_cb.setCurrentText(typ)
+            self._tpl._stand = None                      # die Eingaben stecken schon im gespeicherten Layout
+            self._tpl.typ_cb.setCurrentIndex(self._tpl.typ_cb.findData(typ))
             self._tpl._zeige(tid)
         self.tpl_page.setCurrentWidget(self.tpl_liste)
 
@@ -2206,7 +2243,12 @@ class DocumentsTab(QWidget):
         self.tpl_page.setCurrentWidget(self.ed_page)
 
     def darf_weg(self):
-        return self.tpl_page.currentWidget() is not self.ed_page or self.ed_page.darf_weg()
+        if self.tpl_page.currentWidget() is self.ed_page:
+            if not self.ed_page.darf_weg():
+                return False
+            if self.ed_page.gespeichert:                 # Eingaben aus der Liste wurden mitgespeichert
+                return True
+        return self._tpl is None or self._tpl.darf_weg()
 
     def context(self, m, ids):
         db = self.main.db
@@ -2707,16 +2749,21 @@ class ProductsTab(QWidget):
         lay = QVBoxLayout(pg)
         lay.setContentsMargins(0, 8, 0, 0)
         bar = QHBoxLayout()
-        bar.addWidget(button("+ Neues Produkt", self.new, "primary"))
+        bar.addWidget(new_button([("Neues Produkt", self.new)]))
         bar.addStretch()
-        bar.addWidget(hint("In der Rechnung über „+ Aus Produkten“ einfügen · Rechtsklick für Aktionen"))
+        self.search = such_feld("Suchen (Name, Details) …", self.refresh)
+        bar.addWidget(self.search)
         lay.addLayout(bar)
         self.table = make_table(["Name", "Details (2. Zeile)", "Preisart", "Preis"])
         self.table.doubleClicked.connect(self.edit)
         row_menu(self.table, lambda m, ids: (m.addAction("Bearbeiten", self.edit), m.addSeparator(),
                                              m.addAction(f"Löschen ({len(ids)})" if len(ids) > 1 else "Löschen",
-                                                         self.delete)))
+                                                         self.delete)), [("+ Produkt", self.new)])
         lay.addWidget(self.table)
+        self.sum = QLabel()
+        self.sum.setAlignment(Qt.AlignRight)
+        self.sum.setObjectName("sumLabel")
+        lay.addWidget(self.sum)
         self.inner.addTab(pg, "Produkte")
         self.inner.currentChanged.connect(self._tab)
 
@@ -2735,8 +2782,11 @@ class ProductsTab(QWidget):
         from .kalkulation import grund_text
         if hasattr(self, "kalk"):
             self.kalk.refresh()
+        q = self.search.text().strip().lower()
+        ps = [p for p in self.main.db.products() if not q or q in f"{p['name']} {p['details']} {p['einheit']}".lower()]
+        self.sum.setText(f"{len(ps)} Produkt{'e' if len(ps) != 1 else ''} · in Rechnungen über „+ Aus Produkten“ einfügen")
         with Filling(self.table) as t:
-            for p in self.main.db.products():
+            for p in ps:
                 add_row(t, [cell(p["name"], data=p["id"], bold=True), cell(p["details"]), cell(p["einheit"]),
                             cell(grund_text(p["grund"], p["inkl"], p["preis"], p["einheit"]) if p["grund"] else
                                  eur(p["preis"]) + ("" if p["einheit"] == "Pauschal" else f" / {p['einheit']}"),
@@ -2782,17 +2832,12 @@ class ContactsTab(QWidget):
         lay.addWidget(header("Kontakte", "Kunden und Lieferanten. Deine eigenen Daten stehen immer ganz oben."))
         bar = QHBoxLayout()
         bar.addWidget(new_button([("Kunde", lambda: self.new("Kunde")), ("Lieferant", lambda: self.new("Lieferant"))]))
-        bar.addStretch()
         self.filter = QComboBox()
         self.filter.addItems(["Alle", "Kunden", "Lieferanten"])
         self.filter.currentIndexChanged.connect(self.refresh)
         bar.addWidget(self.filter)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Suchen (Name, Ort, E-Mail) …")
-        search_icon(self.search)
-        self.search.setClearButtonEnabled(True)
-        self.search.setMinimumWidth(240)
-        self.search.textChanged.connect(self.refresh)
+        bar.addStretch()
+        self.search = such_feld("Suchen (Name, Ort, E-Mail) …", self.refresh)
         bar.addWidget(self.search)
         lay.addLayout(bar)
         self.dup = QLabel()
@@ -2802,8 +2847,12 @@ class ContactsTab(QWidget):
         lay.addWidget(self.dup)
         self.table = make_table(["Typ", "Firma / Name", "Kd.-Nr.", "Adresse", "E-Mail", "Telefon", "Notiz"])
         self.table.doubleClicked.connect(self.edit)
-        row_menu(self.table, self.context)
+        row_menu(self.table, self.context, [("+ Kunde", lambda: self.new("Kunde")), ("+ Lieferant", lambda: self.new("Lieferant"))])
         lay.addWidget(self.table)
+        self.sum = QLabel()
+        self.sum.setAlignment(Qt.AlignRight)
+        self.sum.setObjectName("sumLabel")
+        lay.addWidget(self.sum)
 
     def refresh(self):
         db = self.main.db
@@ -2818,6 +2867,8 @@ class ContactsTab(QWidget):
         if q:
             rows = [r for r in rows if q in " ".join(str(r[k] or "") for k in ("firma", "name", "strasse", "plz", "ort", "email", "telefon",
                                                                               "kundennummer", "notiz")).lower()]
+        nk, nl = (sum(1 for r in rows if r["typ"] == x) for x in ("Kunde", "Lieferant"))
+        self.sum.setText(f"{nk} Kunde{'n' if nk != 1 else ''} · {nl} Lieferant{'en' if nl != 1 else ''}")
         with Filling(self.table) as t:
             for c in rows:
                 own = c["typ"] == "Eigene"
@@ -2902,14 +2953,9 @@ class TripsTab(QWidget):
                                             "0,50 €/km) zählt automatisch als Ausgabe (Reise- & Fahrtkosten, KZ 9160). "
                                             "Pro Fahrt: Datum, Strecke, Zweck und Kilometer.", "#0891b2"))
         bar = QHBoxLayout()
-        bar.addWidget(button("+ Neue Fahrt", self.new, "primaryCyan"))
+        bar.addWidget(new_button([("Neue Fahrt", self.new)]))
         bar.addStretch()
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Suchen (Zweck, Ort) …")
-        search_icon(self.search)
-        self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(260)
-        self.search.textChanged.connect(self.refresh)
+        self.search = such_feld("Suchen (Zweck, Ort) …", self.refresh)
         bar.addWidget(self.search)
         lay.addLayout(bar)
         from .listfilter import ListFilter
@@ -2920,7 +2966,7 @@ class TripsTab(QWidget):
         self.table.doubleClicked.connect(self.double)
         from .dnd import enable_row_drag
         enable_row_drag(self.table, "trip")
-        row_menu(self.table, self.context)
+        row_menu(self.table, self.context, [("+ Fahrt", self.new)])
         self.table.sortItems(0, Qt.DescendingOrder)
         lay.addWidget(self.table)
         self.sum = QLabel()
@@ -3448,6 +3494,8 @@ class SettingsTab(QWidget):
         cr.addWidget(button("Kategorie löschen", self.del_cat, "danger"))
         cr.addStretch()
         l4.addLayout(cr)
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(self.cats, cr)
         pl.addWidget(g4)
         g5 = InfoBox("Automatische Kategorie-Regeln", "regeln")
         l5 = QVBoxLayout(g5)
@@ -3465,6 +3513,7 @@ class SettingsTab(QWidget):
         rr.addStretch()
         rr.addWidget(button("blitz|Jetzt auf nicht zugeordnete anwenden", self.apply_rules, "primary"))
         l5.addLayout(rr)
+        aus_knoepfen(self.rules, rr)
         pl.addWidget(g5)
 
         # --- Bank & Fahrten (gleiche Seite „Buchhaltung“)

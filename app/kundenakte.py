@@ -67,6 +67,8 @@ class ContactOverview(QWidget):
         t.setMinimumHeight(96)
         t.doubleClicked.connect(lambda *_: self.open(kind, TB.selected_id(t)))
         t.setToolTip("Doppelklick öffnet")
+        from .rechtsklick import aus_knoepfen
+        aus_knoepfen(t, oeffnen=("Öffnen", lambda: self.open(kind, TB.selected_id(t))))
         hh = t.horizontalHeader()
         hh.setStretchLastSection(False)
         for c in range(len(cols)):
