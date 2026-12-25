@@ -22,6 +22,21 @@ Mahnungen, Equipment (AfA), Fahrtenbuch, Jahresabschluss.
 Gleicher Programmcode. Auf einem Mac Python 3.13 (python.org) installieren und im Terminal `bash build_mac.sh`
 ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffnen“ (nicht signiert).
 
+## Neu in Version 1.0.4
+
+### KI liest im Hintergrund
+- Neue Handy-Belege liest die KI von selbst vor, sobald sie im Ordner liegen. Beim Importieren ist der Vorschlag zu jedem Foto schon da
+- Eingetragen wird dabei nichts. Ausschalten: Einstellungen → KI-Erkennung
+- Was die KI schon gelesen hat, merkt sie sich auf diesem Computer und liest es nicht noch einmal
+
+### Kontoauszug besser lesbar
+- Neue Spalte „KI-Vorschlag“: Aus „BILLA DANKT 0004711 LINZ“ wird „Billa“, dazu eine passende Kategorie
+- Übernommen wird nur, was du anhakst. Der Banktext bleibt in der Notiz, und deine eigenen Regeln gelten immer zuerst
+
+### Nicht mehr warten
+- Importieren und das Laden der KI haben einen Knopf „Im Hintergrund weiter“. Das Fenster geht zu, du arbeitest weiter
+- Der Fortschritt steht oben in Quittly, mit einem Klick bist du zurück
+
 ## Neu in Version 1.0.3
 
 ### Layout bearbeiten wie in Word

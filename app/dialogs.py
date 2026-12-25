@@ -4,16 +4,17 @@ import hashlib
 import html
 import io
 import re
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QEvent, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QDate, QEvent, QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QScrollArea, QRadioButton, QApplication, QTabWidget, QCheckBox, QComboBox, QDateEdit, QDialog,
                                QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
                                QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-                               QPlainTextEdit, QPushButton, QSpinBox, QTableWidget,
+                               QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QTableWidget,
                                QTableWidgetItem, QToolButton, QVBoxLayout, QWidget, QMenu)
 
 from .tablekit import SORT as _SORT, SortItem  # Zahlen/Datum richtig sortieren
@@ -1874,6 +1875,11 @@ class DocumentDialog(QDialog):
 
 # ------------------------------------------------------------------ Datum abfragen
 # ------------------------------------------------------------------ Bank-Import (CSV / JSON)
+class _KiSig(QObject):
+    stand = Signal(int, object)
+    ende = Signal(int, object)
+
+
 class CsvImportDialog(QDialog):
     """Kontoumsätze einlesen → Vorschau mit Häkchen → nur Ausgewähltes übernehmen."""
 
@@ -1883,6 +1889,7 @@ class CsvImportDialog(QDialog):
         self.raw = []          # CSV-Rohzeilen
         self.rows = []         # einheitliche Umsätze: dict(datum, betrag, text, zusatz, ref)
         self.imported = self.verknuepft = 0
+        self.ki_v, self.ki_an, self.ki_nr, self.ki_lauf = {}, set(), 0, False      # Vorschläge der KI, was davon angehakt ist
         self.als_neu = set()   # Umsätze, die trotz passender Buchung neu gebucht werden sollen
         self.setWindowTitle("Kontoumsätze importieren")
         self.resize(1100, 680)
@@ -1924,13 +1931,43 @@ class CsvImportDialog(QDialog):
             bt.clicked.connect(lambda _=False, m=mode: self.check_all(m))
             sel.addWidget(bt)
         lay.addLayout(sel)
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["", "Datum", "Betrag", "Text", "Zusatz / Verwendungszweck", "Status"])
+        from . import ki as KI
+        self.ki_box = QFrame()
+        self.ki_box.setObjectName("infoCard")
+        kl = QHBoxLayout(self.ki_box)
+        kl.setContentsMargins(14, 8, 14, 8)
+        self.ki_lbl = QLabel()
+        self.ki_lbl.setWordWrap(True)
+        self.ki_bar = QProgressBar()
+        self.ki_bar.setTextVisible(False)
+        self.ki_bar.setFixedWidth(180)
+        self.ki_alle = QPushButton("Alle Vorschläge anhaken")
+        self.ki_alle.clicked.connect(self.ki_alle_an)
+        self.ki_stop = QPushButton("Ohne KI weiter")
+        self.ki_stop.clicked.connect(self.ki_aus)
+        kl.addWidget(self.ki_lbl, 1)
+        for x in (self.ki_bar, self.ki_alle, self.ki_stop):
+            kl.addWidget(x)
+        self.ki_box.hide()
+        lay.addWidget(self.ki_box)
+        self.ki_uhr = QTimer(self)                 # erst wenn die Spalten feststehen
+        self.ki_uhr.setSingleShot(True)
+        self.ki_uhr.setInterval(500)
+        self.ki_uhr.timeout.connect(self.ki_start)
+        self.ki_sig = _KiSig(self)
+        self.ki_sig.stand.connect(self._ki_stand)
+        self.ki_sig.ende.connect(self._ki_ende)
+        self.mit_ki = KI.aktiv()
+        self.table = QTableWidget(0, 7 if self.mit_ki else 6)
+        self.table.setHorizontalHeaderLabels(["", "Datum", "Betrag", "Text", "Zusatz / Verwendungszweck", "Status", "KI-Vorschlag"][
+            :self.table.columnCount()])
+        if self.mit_ki:
+            self.table.horizontalHeader().moveSection(6, 5)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
-        self.table.itemChanged.connect(self.update_summary)
+        self.table.itemChanged.connect(self._haken)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.menue)
         lay.addWidget(self.table, 1)
@@ -2064,8 +2101,142 @@ class CsvImportDialog(QDialog):
                 if c == 5 and status == "neu":
                     it.setForeground(QColor("#15803d"))
                 t.setItem(r, c, it)
+            self._ki_zelle(r)
         t.blockSignals(False)
         self.update_summary()
+        self.ki_uhr.start()
+
+    # -- KI: macht den Banktext lesbar und schlägt eine Kategorie vor. Übernommen wird nur, was angehakt ist.
+    @staticmethod
+    def _ki_u(row):
+        return "E" if row["betrag"] > 0 else "A", row["text"], row["zusatz"]
+
+    def _ki_vorschlag(self, row):
+        """(Name oder "", Kategorie-ID oder None, Kategoriename) – nur was sich dadurch wirklich ändert."""
+        name, kat = self.ki_v.get(self._ki_u(row), ("", ""))
+        art = "E" if row["betrag"] > 0 else "A"
+        if kat and self.db.rule_for(art, f"{row['text']} {row['zusatz']}"):          # deine Regeln gelten immer zuerst
+            kat = ""
+        c = self.db.one("SELECT id FROM categories WHERE art=? AND name=?", (art, kat)) if kat else None
+        return ("" if name == row["text"] else name), c["id"] if c else None, kat if c else ""
+
+    def _ki_zelle(self, r):
+        if not self.mit_ki:
+            return
+        row, st = self.table.item(r, 0).data(Qt.UserRole), self.table.item(r, 0).data(Qt.UserRole + 1)
+        name, kid, kat = self._ki_vorschlag(row) if st == "neu" else ("", None, "")
+        it = SortItem(" · ".join(x for x in (name, kat) if x))
+        if name or kid:
+            it.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            it.setCheckState(Qt.Checked if row["ref"] in self.ki_an else Qt.Unchecked)
+            it.setForeground(QColor(T.c("#7c3aed")))
+            it.setToolTip("Anhaken, wenn es passt." + (f"\nBezeichnung: {name} (der Banktext bleibt in der Notiz)" if name else "") +
+                          (f"\nKategorie: {kat}" if kat else ""))
+        else:
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        self.table.setItem(r, 6, it)
+
+    def _haken(self, it):
+        if it.column() == 6 and it.flags() & Qt.ItemIsUserCheckable:
+            ref = self.table.item(it.row(), 0).data(Qt.UserRole)["ref"]
+            (self.ki_an.add if it.checkState() == Qt.Checked else self.ki_an.discard)(ref)
+        self.update_summary()
+
+    def _ki_zeilen(self):
+        return [r for r in range(self.table.rowCount()) if self.table.item(r, 0).data(Qt.UserRole + 1) == "neu"]
+
+    def ki_start(self):
+        from . import ki as KI
+        if not self.mit_ki or not KI.aktiv() or self.ki_nr < 0:
+            return
+        us = [self._ki_u(self.table.item(r, 0).data(Qt.UserRole)) for r in self._ki_zeilen()]
+        us = [u for u in dict.fromkeys(us) if u not in self.ki_v and u[1].strip()]
+        if not us:
+            if not self.ki_lauf:
+                self._ki_ende(self.ki_nr, None)
+            return
+        self.ki_nr += 1
+        nr, ktx = self.ki_nr, KI.bank_kontext(self.db)
+        self.ki_lauf = True
+
+        def lauf():
+            e = None
+            try:
+                KI.bank_lesen(us, ktx, lambda *a: self.ki_sig.stand.emit(nr, a), lambda: nr == self.ki_nr)
+            except Exception as x:  # noqa: BLE001
+                e = x
+            try:
+                self.ki_sig.ende.emit(nr, e)
+            except RuntimeError:
+                pass
+        threading.Thread(target=lauf, daemon=True).start()
+        self.ki_lbl.setText("Die KI wird gestartet und liest die Umsätze … Du kannst inzwischen schon anhaken.")
+        self.ki_bar.setRange(0, 0)
+        self.ki_bar.show()
+        self.ki_stop.show()
+        self.ki_alle.hide()
+        self.ki_box.show()
+
+    def _ki_stand(self, nr, a):
+        if nr != self.ki_nr:
+            return
+        fertig, ges, neu = a
+        self.ki_v.update(neu)
+        self._ki_malen()
+        if fertig:
+            self.ki_bar.setRange(0, ges)
+            self.ki_bar.setValue(fertig)
+            self.ki_lbl.setText(f"Die KI liest die Umsätze: {fertig} von {ges} fertig. Du kannst inzwischen schon anhaken.")
+
+    def _ki_malen(self):
+        self.table.blockSignals(True)
+        for r in range(self.table.rowCount()):
+            self._ki_zelle(r)
+        self.table.blockSignals(False)
+
+    def _ki_offen(self):
+        return [r for r in self._ki_zeilen() if self.mit_ki and self.table.item(r, 6).flags() & Qt.ItemIsUserCheckable]
+
+    def _ki_ende(self, nr, e):
+        if nr != self.ki_nr:
+            return
+        self.ki_lauf = False
+        self.ki_bar.hide()
+        self.ki_stop.hide()
+        n = len(self._ki_offen())
+        t = f"Die KI hat bei {n} Umsätzen einen Vorschlag. Übernommen wird nur, was du in der Spalte „KI-Vorschlag“ anhakst." if n > 1 else \
+            "Die KI hat bei einem Umsatz einen Vorschlag. Übernommen wird er nur, wenn du ihn anhakst." if n else ""
+        if isinstance(e, Exception):
+            t = f"KI hat nicht geklappt: {e} Du kannst ganz normal importieren. " + t
+        self.ki_lbl.setText(t)
+        self.ki_alle.setVisible(n > 0)
+        self._ki_knopf()
+        self.ki_box.setVisible(bool(t))
+
+    def _ki_knopf(self):
+        zs = self._ki_offen()
+        alle = bool(zs) and all(self.table.item(r, 6).checkState() == Qt.Checked for r in zs)
+        self.ki_alle.setText("Keine Vorschläge" if alle else "Alle Vorschläge anhaken")
+
+    def ki_alle_an(self):
+        zs = self._ki_offen()
+        an = not all(self.table.item(r, 6).checkState() == Qt.Checked for r in zs)
+        for r in zs:
+            self.table.item(r, 6).setCheckState(Qt.Checked if an else Qt.Unchecked)
+
+    def ki_aus(self):
+        from . import ki as KI
+        self.ki_nr += 1
+        KI.stoppen()
+        self._ki_ende(self.ki_nr, None)
+
+    def done(self, r):
+        self.ki_uhr.stop()
+        if self.ki_lauf:
+            from . import ki as KI
+            KI.stoppen()
+        self.ki_lauf, self.ki_nr = False, -1
+        super().done(r)
 
     def _von_hand(self):
         """{ref: Buchung}: Umsätze, die schon von Hand erfasst wurden (gleicher Betrag, wenige Tage Abstand, noch ohne Bankbezug)."""
@@ -2101,12 +2272,16 @@ class CsvImportDialog(QDialog):
         chk = self.table.item(it.row(), 0)
         row = chk.data(Qt.UserRole)
         m = QMenu(self)
+        ki = self.table.item(it.row(), 6)
+        if ki is not None and ki.flags() & Qt.ItemIsUserCheckable:
+            an = ki.checkState() != Qt.Checked
+            m.addAction("KI-Vorschlag nehmen" if an else "KI-Vorschlag nicht nehmen", lambda: ki.setCheckState(Qt.Checked if an else Qt.Unchecked))
         if chk.data(Qt.UserRole + 1) == "gebucht":
             m.addAction("Doch als eigene Buchung importieren", lambda: (self.als_neu.add(row["ref"]), self.show_rows()))
         elif row["ref"] in self.als_neu:
             m.addAction("Mit der vorhandenen Buchung verknüpfen", lambda: (self.als_neu.discard(row["ref"]), self.show_rows()))
-        else:
-            return
+        from .rechtsklick import kopieren_anhaengen
+        kopieren_anhaengen(m, self.table, self.table.indexAt(pos))
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     def check_all(self, mode):
@@ -2134,6 +2309,7 @@ class CsvImportDialog(QDialog):
                              f"{stats.get('0 € – nur Info der Bank', 0)} Infozeilen   →   <b>{n} angehakt</b>")
         self.btn_import.setEnabled(n > 0)
         self.btn_import.setText(f"{n} Umsätze importieren")
+        self._ki_knopf()
 
     def do_import(self):
         from .importer import import_bank_rows
@@ -2143,7 +2319,12 @@ class CsvImportDialog(QDialog):
             if r.get("buchung"):
                 self.db.run("UPDATE bookings SET bank_ref=? WHERE id=? AND COALESCE(bank_ref,'')=''", (r["ref"], r["buchung"]))
                 self.verknuepft += 1
-        new, dup = import_bank_rows(self.db, [r for r in rows if not r.get("buchung")], ids)
+        neu = []
+        for r in rows:
+            if not r.get("buchung"):
+                name, kid, _k = self._ki_vorschlag(r) if r["ref"] in self.ki_an else ("", None, "")
+                neu.append(dict(r, ki_name=name, ki_kat=kid))
+        new, dup = import_bank_rows(self.db, neu, ids)
         self.imported = new
         self.accept()
         if ids:

@@ -119,7 +119,8 @@ HILFE = {
         "KI-Erkennung", "Freiwillig. Eine kleine KI auf deinem Computer liest Belege genauer, vor allem schlechte Fotos und fremde "
         "Rechnungen. Ohne KI liest Quittly Belege auch, aber einfacher.",
         "Wenn dir die normale Erkennung zu oft danebenliegt und dein Computer genug Leistung und rund 9 GB Platz hat. Die Belege "
-        "bleiben auf deinem Computer. Die KI schlägt nur vor.", "Zerknitterter Kassenbon als Foto: Die KI findet Händler, Datum und "
+        "bleiben auf deinem Computer. Die KI schlägt nur vor. Handy-Belege liest sie im Hintergrund vor, und beim Kontoauszug macht sie "
+        "aus dem Banktext lesbare Namen mit Kategorie.", "Zerknitterter Kassenbon als Foto: Die KI findet Händler, Datum und "
         "Betrag, du bestätigst."),
     "handybelege": _h(
         "Handy-Belege", "Du scannst oder fotografierst Belege in einen Ordner deiner Cloud, zum Beispiel OneDrive, iCloud, Google "

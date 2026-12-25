@@ -453,7 +453,15 @@ class MainWindow(QMainWindow):
         hl.setContentsMargins(0, 0, 0, 0)
         hl.setSpacing(0)
         hl.addWidget(side)
-        hl.addWidget(self.tabs.stack, 1)
+        rechts = QVBoxLayout()
+        rechts.setContentsMargins(0, 0, 0, 0)
+        rechts.setSpacing(0)
+        from .kiarbeit import HandyLeser, KiLeiste
+        self.ki_leiste = KiLeiste()              # was die KI gerade im Hintergrund tut
+        self.ki_dialog = self.import_mini = None
+        rechts.addWidget(self.ki_leiste)
+        rechts.addWidget(self.tabs.stack, 1)
+        hl.addLayout(rechts, 1)
         self.setCentralWidget(central)
         self.statusBar().showMessage(f"Daten: {self.db.data_dir}")
         from .timer import StatusTimer
@@ -461,6 +469,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.timer_widget)
 
         from .handybelege import Waechter
+        self.handy_leser = HandyLeser(self)
         self.handy = Waechter(self)              # neue Belege vom Handy (Einstellungen → Buchhaltung)
         self.handy.geaendert.connect(lambda *_: self.tabs.currentWidget() is self.overview and self.overview.refresh())
         self.apply_branding()
@@ -709,7 +718,16 @@ class MainWindow(QMainWindow):
 
     def import_any(self, files=None):
         from .importfenster import ImportDialog
+        if self.import_mini:                     # wartet noch im Hintergrund: dort weitermachen
+            self.import_mini.zeig_wieder(files)
+            return
         ImportDialog(self, files).exec()
+
+    def ki_geaendert(self):
+        """KI ein- oder ausgeschaltet, fertig geladen …"""
+        self.handy_leser.pruefen()
+        if self.tabs.currentWidget() is self.settings:
+            self.settings.ki_stand()
 
     def nav_color(self, key):
         """Farbe eines Bereichs: eigene Wahl aus der config, sonst Standard (Orange = Akzentfarbe)."""
@@ -796,18 +814,33 @@ class MainWindow(QMainWindow):
             if not all(s.darf_weg() for s in offen):
                 ev.ignore()
                 return
+        if not getattr(self, "_final_done", False) and self.import_mini and self.import_mini.zeilen:
+            n = len(self.import_mini.zeilen)
+            box = QMessageBox(QMessageBox.Question, "Import noch offen", f"Im Hintergrund wartet noch ein Import mit {n} "
+                              f"Datei{'en' if n > 1 else ''}. Davon ist noch nichts übernommen.", parent=self)
+            weg = box.addButton("Trotzdem beenden", QMessageBox.DestructiveRole)
+            box.setDefaultButton(box.addButton("Import öffnen", QMessageBox.RejectRole))
+            box.exec()
+            if box.clickedButton() is not weg:
+                ev.ignore()
+                QTimer.singleShot(0, self.import_any)
+                return
         if not getattr(self, "_final_done", False):
             from .timer import schliessen_nachfrage
             if not schliessen_nachfrage(self.db, self):
                 ev.ignore()
                 return
+        self.handy_leser.schluss()
+        if self.import_mini:
+            self.import_mini.done(0)
+        if self.ki_dialog:
+            self.ki_dialog.stop_ = True              # das Geladene bleibt für den nächsten Versuch
         self.statusBar().showMessage("Sicherung wird erstellt …")
         QApplication.setOverrideCursor(Qt.WaitCursor)
         QApplication.processEvents()
         self.final_backup()
         QApplication.restoreOverrideCursor()
         # alle Uhren anhalten, bevor die Datenbank zugeht (sonst „closed database“ beim Beenden)
-        from PySide6.QtCore import QTimer
         for w in [self] + QApplication.topLevelWidgets():
             for t in w.findChildren(QTimer):
                 t.stop()

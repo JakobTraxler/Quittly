@@ -32,6 +32,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Ein Importfenster für alles: Kontoauszug (CSV/Excel), Rechnungen, Belege, Fotos und Scans, auch gemischt. Quittly liest
   die Dateien, erkennt doppelte Belege und macht Vorschläge, gespeichert wird erst nach deiner Bestätigung
 - Optional: KI-Erkennung für Belege, läuft nur auf dem eigenen Computer (einmaliger Download, ein Knopf)
+- Die KI liest Handy-Belege im Hintergrund vor und macht Banktexte im Kontoauszug lesbar, übernommen wird nur Angehaktes
 - Automatische Kategorie-Regeln, Zahlungen mit Rechnungen abgleichen – auch Sammel- und Teilzahlungen
 - Abschreibung (AfA), geringwertige Wirtschaftsgüter, Privatanteile, wiederkehrende Buchungen
 - Handy-Belege: am Handy in einen Cloud-Ordner scannen (PDF, JPG, PNG, HEIC), am PC zuordnen

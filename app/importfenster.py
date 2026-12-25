@@ -289,8 +289,13 @@ class ImportDialog(QDialog):
         self.ki_aus = QPushButton("Ohne KI weiter")
         self.ki_aus.setToolTip("Die restlichen Belege bleiben so, wie Quittly sie ohne KI gelesen hat")
         self.ki_aus.clicked.connect(self.ohne_ki)
+        self.ki_mini = QPushButton("Im Hintergrund weiter")
+        self.ki_mini.setToolTip("Das Fenster geht zu, die KI liest weiter. Den Fortschritt siehst du oben in Quittly, dort kommst du auch zurück.")
+        self.ki_mini.clicked.connect(self.minimieren)
+        self.mini = False
         kl.addWidget(self.ki_lbl)
         kl.addWidget(self.ki_bar, 1)
+        kl.addWidget(self.ki_mini)
         kl.addWidget(self.ki_aus)
         self.ki_box.hide()
         lay.addWidget(self.ki_box)
@@ -356,7 +361,8 @@ class ImportDialog(QDialog):
         cfg = self.main.config
         n = len(HB.neue_belege(cfg))
         self.b_handy.setText("  Handy-Belege\n  " + (f"{n} warte{'t' if n == 1 else 'n'}" if HB.ordner(cfg) else "Ordner einrichten …"))
-        self.b_ki.setText("  KI-Erkennung\n  " + ("eingeschaltet" if KI.aktiv() else "aus" if KI.eingerichtet() else "freiwillig einrichten …"))
+        kd = getattr(self.main, "ki_dialog", None)
+        self.b_ki.setText("  KI-Erkennung\n  " + ("wird gerade geladen …" if kd is not None and kd.faden else "eingeschaltet" if KI.aktiv() else "aus" if KI.eingerichtet() else "freiwillig einrichten …"))
         st = self.main.backup.import_staende()
         self.b_undo.setVisible(bool(st))
         if st:
@@ -422,7 +428,7 @@ class ImportDialog(QDialog):
         self.start_seite()
 
     def ki_fenster(self):
-        KI.KiDialog(self.db, self).exec()
+        KI.fenster(self.db, self)
         self.start_seite()
 
     # ------------------------------------------------------------ Hintergrund
@@ -453,7 +459,7 @@ class ImportDialog(QDialog):
             except RuntimeError:
                 return
             try:
-                e = KI.fragen(z.g, self.ktx)
+                e = KI.fragen(z.g, self.ktx, lambda: not self.zu and z.stand == "ki" and nr == z.nr)
             except Exception as x:  # noqa: BLE001
                 e = x
             try:
@@ -498,6 +504,10 @@ class ImportDialog(QDialog):
         if not warten or self.zu:
             self.uhr.stop()
             self.ki_box.hide()
+            if self.mini and not self.zu:
+                n = sum(z.kind == "doc" for z in self.zeilen)
+                self.main.ki_leiste.setze("import", f"Import: {n} Beleg{'e sind' if n > 1 else ' ist'} fertig gelesen. Übernommen ist noch nichts.",
+                                          1.0, ("Vorschläge ansehen", self.zeig_wieder), fertig=True)
             return
         self.ki_ges = max(self.ki_ges, self.ki_n + warten)
         self.ki_bar.setRange(0, self.ki_ges)
@@ -508,6 +518,39 @@ class ImportDialog(QDialog):
                  f"{t}: {self.ki_z.dateien[0].name[:34]}") + f" · {int(time.time() - self.ki_seit)} s"
         self.ki_lbl.setText(t)
         self.ki_box.show()
+        if self.mini:
+            self.main.ki_leiste.setze("import", "Import: " + t, self.ki_n / self.ki_ges, ("Öffnen", self.zeig_wieder))
+
+    def minimieren(self):
+        """Fenster zu, die KI liest weiter. Der Stand steht oben im Hauptfenster."""
+        self.mini, self.main.import_mini = True, self
+        self.view.release()
+        self._zeigt = None
+        self.hide()                              # beendet nur das Anzeigen – Liste und Fäden bleiben
+        self._ki_anzeige()
+
+    def zeig_wieder(self, files=None, handy=False):
+        if self.zu:
+            return
+        self.mini, self.main.import_mini = False, None
+        self.main.ki_leiste.weg("import")
+        self._vorh = None
+        for z in self.zeilen:                    # inzwischen kann sich in Quittly etwas geändert haben
+            if z.kind == "doc" and z.r and z.stand == "bereit":
+                an = z.haken
+                if z.buchung and not self.db.one("SELECT 1 FROM bookings WHERE id=?", (z.buchung,)):
+                    z.hand -= {"buchung", "aktion"}
+                self.vorschlagen(z)
+                z.haken = z.haken and an
+        self.ktx = KI.kontext(self.db)
+        self.start_seite()
+        self.anzeigen()
+        self.gewaehlt()
+        if handy:
+            self.handy_dazu(still=True)
+        if files:
+            QTimer.singleShot(0, lambda: self.dazu(files))
+        self.exec()
 
     def ohne_ki(self):
         """Nicht länger warten: Es bleibt bei dem, was Quittly ohne KI gelesen hat."""
@@ -1224,8 +1267,13 @@ class ImportDialog(QDialog):
         super().reject()
 
     def done(self, r):
+        if self.zu:
+            return
         self.zu = True
         self.uhr.stop()
+        if self.main.import_mini is self:
+            self.main.import_mini = None
+            self.main.ki_leiste.weg("import")
         if any(z.stand == "ki" for z in self.zeilen):
             KI.stoppen()
         self.q1.put(None)

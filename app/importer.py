@@ -563,6 +563,9 @@ def parse_bank_json(path):
     return out
 
 
+BANKTEXT = "Banktext: "
+
+
 def import_bank_rows(db, rows, ids_out=None):
     """Importiert Bankumsätze. Bekannte Zahler/Empfänger werden automatisch dem Kontakt zugeordnet.
     ids_out (Liste) bekommt die IDs der neuen Buchungen."""
@@ -574,9 +577,15 @@ def import_bank_rows(db, rows, ids_out=None):
         art = "E" if r["betrag"] > 0 else "A"
         kat = db.rule_for(art, f"{r['text']} {r['zusatz']}") or db.unassigned_category(art)
         c = db.find_contact(name=r["text"]) if r["text"] else None
-        bid = db.save_booking(dict(art=art, datum=r["datum"], betrag=abs(r["betrag"]), beschreibung=r["text"],
+        name, notiz = r["text"], r["zusatz"]
+        if r.get("ki_kat") and db.one("SELECT 1 FROM categories WHERE id=? AND art=?", (r["ki_kat"], art)):   # vom Menschen angehakt
+            kat = r["ki_kat"]
+        if r.get("ki_name"):                                # der Banktext bleibt in der Notiz erhalten
+            c = c or db.find_contact(name=r["ki_name"])
+            name, notiz = r["ki_name"], BANKTEXT + " ".join(x for x in (r["text"], r["zusatz"]) if x)
+        bid = db.save_booking(dict(art=art, datum=r["datum"], betrag=abs(r["betrag"]), beschreibung=name,
                                    kategorie_id=kat, contact_id=c["id"] if c else None, zahlungsart="Bank",
-                                   privatanteil=0, notiz=r["zusatz"], invoice_id=None, bank_ref=r["ref"]))
+                                   privatanteil=0, notiz=notiz, invoice_id=None, bank_ref=r["ref"]))
         if ids_out is not None:
             ids_out.append(bid)
         new += 1
@@ -606,7 +615,9 @@ def bank_followups(db, booking_ids):
     unassigned = [b for b in db.bookings("A") if (b["kat_name"] or "Nicht zugeordnet") == "Nicht zugeordnet"]
     groups = {}
     for b in unassigned:
-        key = (b["beschreibung"] or "").split("*")[0].strip()
+        text = b["notiz"][len(BANKTEXT):] if (b["notiz"] or "").startswith(BANKTEXT) and (b["beschreibung"] or "").lower() not in \
+            b["notiz"].lower() else b["beschreibung"]          # Regeln suchen im Banktext, auch wenn die Buchung schöner heißt
+        key = (text or "").split("*")[0].strip()
         key = re.sub(r"\s+\d[\d./-]*$", "", key)[:40].strip()
         if len(key) >= 3:
             groups.setdefault(key, []).append(b["id"])

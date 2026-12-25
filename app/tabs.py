@@ -1005,8 +1005,18 @@ class OverviewTab(QWidget):
             from .handybelege import neue_belege
             n_handy = len(neue_belege(self.main.config))
             if n_handy:
-                items.insert(0, (n_handy, "neue Handy-Belege – zuordnen" if n_handy > 1 else "neuer Handy-Beleg – zuordnen",
-                                 "handy", "#0f766e"))
+                from .kiarbeit import handy_vorschlaege
+                vor = handy_vorschlaege(self.main)
+                t_ = "neue Handy-Belege" if n_handy > 1 else "neuer Handy-Beleg"
+                if vor and n_handy == 1:
+                    d_ = vor[0][1]
+                    b_ = d_.get("gesamtbetrag_brutto")
+                    was = ", ".join(x for x in (str(d_.get("aussteller") or "")[:34], eur(b_) if isinstance(b_, (int, float)) and b_ and str(
+                        d_.get("waehrung") or "EUR").upper() in ("EUR", "€") else "") if x)
+                    t_ += f": {was}" if was else ", Vorschlag liegt bereit"
+                elif vor:
+                    t_ += ", Vorschläge liegen bereit" if len(vor) == n_handy else f", {len(vor)} davon schon gelesen"
+                items.insert(0, (n_handy, t_ + " – zuordnen", "handy", "#0f766e"))
             offen_gut = db.q("SELECT id FROM bookings WHERE art='E' AND gutschrift_zu IS NULL AND gutschrift_kat IS NULL AND "
                              "kategorie_id IN (SELECT id FROM categories WHERE art='E' AND name LIKE 'Storno%')" + db._priv())
             if offen_gut:
@@ -4480,8 +4490,8 @@ class SettingsTab(QWidget):
         self.ki_btn.setText("Öffnen …" if da else "Einrichten …")
 
     def ki_fenster(self):
-        from .ki import KiDialog
-        KiDialog(self.main.db, self).exec()
+        from .ki import fenster
+        fenster(self.main.db, self)
         self.ki_stand()
 
     def choose_handy(self):

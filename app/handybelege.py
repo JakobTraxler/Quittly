@@ -285,6 +285,7 @@ class Waechter(QObject):
 
     def pruefen(self):
         n = len(neue_belege(self.main.config))
+        self.main.handy_leser.pruefen()
         if n != self.n:
             alt, self.n = self.n, n
             self.geaendert.emit(n)
@@ -328,6 +329,10 @@ def oeffnen(main, parent=None):
     if not bereit(main, parent):
         return False
     from .importfenster import ImportDialog
+    main.ki_leiste.weg("handy") if not main.handy_leser.faden else None
+    if main.import_mini:
+        main.import_mini.zeig_wieder(handy=True)
+        return True
     ImportDialog(main, handy=True).exec()
     return True
 

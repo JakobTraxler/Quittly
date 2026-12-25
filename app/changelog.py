@@ -3,6 +3,21 @@ Neue Version: oben einen Eintrag ergänzen und core.VERSION anpassen."""
 import html
 
 VERSIONEN = [
+    ("1.0.4", "Dezember 2026", "KI arbeitet im Hintergrund, Kontoauszug lesbar", {
+        "KI liest im Hintergrund": [
+            'Neue Handy-Belege liest die KI von selbst vor, sobald sie im Ordner liegen. Beim Importieren ist der Vorschlag zu jedem Foto schon da',
+            'Eingetragen wird dabei nichts. Ausschalten: Einstellungen → KI-Erkennung',
+            'Was die KI schon gelesen hat, merkt sie sich auf diesem Computer und liest es nicht noch einmal',
+        ],
+        "Kontoauszug besser lesbar": [
+            'Neue Spalte „KI-Vorschlag“: Aus „BILLA DANKT 0004711 LINZ“ wird „Billa“, dazu eine passende Kategorie',
+            'Übernommen wird nur, was du anhakst. Der Banktext bleibt in der Notiz, und deine eigenen Regeln gelten immer zuerst',
+        ],
+        "Nicht mehr warten": [
+            'Importieren und das Laden der KI haben einen Knopf „Im Hintergrund weiter“. Das Fenster geht zu, du arbeitest weiter',
+            'Der Fortschritt steht oben in Quittly, mit einem Klick bist du zurück',
+        ],
+    }),
     ("1.0.3", "Dezember 2026", "Layout bearbeiten wie in Word, Rechtsklick überall", {
         "Layout bearbeiten wie in Word": [
             'Menüband oben: „Start“ für Schrift, Größe, Farbe und Ausrichtung, „Einfügen“ für Textfeld, Bild, Logo, Farbfläche, Linie und QR-Code',
