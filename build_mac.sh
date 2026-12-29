@@ -45,6 +45,7 @@ pyinstaller --noconfirm --windowed --name Quittly --collect-data pdfminer \
   --osx-bundle-identifier at.quittly.app \
   --add-data "app/assets/fonts:app/assets/fonts" \
   --add-data "app/assets/leaflet:app/assets/leaflet" \
+  --add-data "app/assets/anleitung:app/assets/anleitung" \
   --add-data "app/assets/qtbase_de.qm:app/assets" \
   --add-data "app/assets/icon.png:app/assets" \
   --add-data "app/assets/adler.png:app/assets" \
@@ -56,8 +57,17 @@ pyinstaller --noconfirm --windowed --name Quittly --collect-data pdfminer \
 /usr/libexec/PlistBuddy -c "Add :CFBundleDevelopmentRegion string de" dist/Quittly.app/Contents/Info.plist 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" dist/Quittly.app/Contents/Info.plist 2>/dev/null || true
 
+# Teile entfernen, die Quittly nicht braucht (vor dem Signieren!)
+python3 verschlanken.py dist/Quittly.app
+
 # Ad-hoc signieren (sonst meldet macOS auf Apple-Silicon-Macs „App ist beschädigt“)
 codesign --force --deep --sign - dist/Quittly.app
+
+# Beim automatischen Bau: Läuft die verschlankte App noch? Sonst abbrechen.
+if [ -n "$CI" ]; then
+  dist/Quittly.app/Contents/MacOS/Quittly --bautest "$PWD/bautest.txt" || { cat bautest.txt; exit 1; }
+  cat bautest.txt
+fi
 
 # DMG zum Weitergeben (mit Verknüpfung zum Programme-Ordner)
 rm -rf build/dmg && mkdir -p build/dmg

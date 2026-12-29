@@ -371,6 +371,10 @@ class JobsTab(QWidget):
             m.addAction(icon("ordner", "#6b7280", 16), "Ordner öffnen", lambda: self.open_job_folders(jid))
             if j and j["contact_id"]:
                 m.addAction("Kunde öffnen", lambda: self.main.open_item("contact", j["contact_id"], self))
+            from . import docops
+            c = db.one("SELECT * FROM contacts WHERE id=?", (j["contact_id"],)) if j and j["contact_id"] else None
+            m.addAction(icon("mail", "#6b7280", 16), "E-Mail an den Kunden …",
+                        lambda: docops.contact_mail(db, c, self, j, "termin" if not docops.anlass_fehlt("termin", j) else "frei"))
             m.addSeparator()
         sm = m.addMenu("Status setzen")
         for st in db.job_statuses():
@@ -1764,11 +1768,15 @@ class JobDialog(QDialog):
     def send_fragebogen(self):
         if not self.ensure_saved():
             return
-        from .docops import open_mail, fragebogen_text
+        from .docops import fragebogen_text
         j = self.db.job(self.jid)
         c = self.db.one("SELECT * FROM contacts WHERE id=?", (j["contact_id"],)) if j["contact_id"] else None
         betreff, text = fragebogen_text(self.db, j, c)
-        how = open_mail(c["email"] if c else "", betreff, text)
+        from .mailfenster import MailFenster
+        f = MailFenster(self.db, self, contact=c, betreff=betreff, text=text, titel="Fragebogen")
+        if not f.exec():
+            return
+        how = f.weg
         self.window().statusBar().showMessage(f"Fragebogen als Entwurf geöffnet ({how})", 6000) \
             if hasattr(self.window(), "statusBar") else None
 
@@ -2002,15 +2010,12 @@ class JobDialog(QDialog):
         if not link:
             QMessageBox.information(self, "Galerie", "Bitte zuerst den Galerie-Link eintragen.")
             return
+        if not self.ensure_saved():
+            return
         cid = self.kunde.currentData()
         c = self.db.one("SELECT * FROM contacts WHERE id=?", (cid,)) if cid else None
-        own = self.db.own_contact()
-        body = (f"Hallo{(' ' + (c['name'] or '').split()[0]) if c and (c['name'] or '').strip() else ''},\n\n"
-                f"eure Bilder sind fertig! Hier geht es zur Galerie:\n{link}\n"
-                + (f"Passwort: {pw}\n" if pw else "") +
-                f"\nViel Freude damit!\n\nLiebe Grüße\n{own['name'] or ''}")
-        from .docops import open_mail
-        open_mail(c["email"] if c else "", "Eure Galerie – " + self.titel.text().strip(), body)
+        from .docops import contact_mail
+        contact_mail(self.db, c, self, self.db.job(self.jid), "galerie")
 
     def verl_update(self, *_):
         s = self.verl_std.value() * self.verl_satz.value()

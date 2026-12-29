@@ -370,11 +370,9 @@ class MainWindow(QMainWindow):
         self.hotkeys.apply()
         self.brand_sub = QLabel()
         self.brand_sub.setObjectName("brandSub")
-        from .hilfe import InfoKnopf
         bs = QHBoxLayout()
         bs.setContentsMargins(0, 0, 6, 0)
         bs.addWidget(self.brand_sub, 1)
-        bs.addWidget(InfoKnopf("privatmodus"))
         sl.addLayout(bs)
         yl = QHBoxLayout()
         yl.setContentsMargins(6, 0, 6, 8)
@@ -445,6 +443,8 @@ class MainWindow(QMainWindow):
             self.tabs.addTab(w, name, self.nav_icon(key), self.nav_color(key))
         self._pages = pages
         self.apply_nav_colors()
+        self.tabs.nav.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tabs.nav.customContextMenuRequested.connect(self._nav_menue)
         self.tabs.currentChanged.connect(lambda _: self.refresh())
         self.tabs.wache = self._darf_weg
 
@@ -597,6 +597,14 @@ class MainWindow(QMainWindow):
                 self.update_save_tip()
         except Exception as e:
             self.statusBar().showMessage(f"Sicherung fehlgeschlagen: {e}", 15000)
+
+    def _nav_menue(self, pos):
+        r = self.tabs.nav.indexAt(pos).row()
+        i = self.tabs.rows[r] if 0 <= r < len(self.tabs.rows) else None
+        if i is None:
+            return
+        from .tutorial import menue
+        menue(self, NAV[i][0]).exec(self.tabs.nav.viewport().mapToGlobal(pos))
 
     def go(self, key, art=None):
         """Zu einem Bereich springen (art = Filter in Buchungen, z. B. 'E', 'A', 'offen', 'ohne_beleg')."""

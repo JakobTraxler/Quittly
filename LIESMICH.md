@@ -22,6 +22,26 @@ Mahnungen, Equipment (AfA), Fahrtenbuch, Jahresabschluss.
 Gleicher Programmcode. Auf einem Mac Python 3.13 (python.org) installieren und im Terminal `bash build_mac.sh`
 ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffnen“ (nicht signiert).
 
+## Neu in Version 1.0.5
+
+### Anleitungen und häufige Fragen
+- Neu in den Einstellungen: „Anleitungen“ erklärt alle Funktionen Schritt für Schritt, mit Bildern und Suche
+- Zum Beispiel: alle Wege zu einer Buchung, Vorlage erstellen, Sicherung wiederherstellen, auf einen neuen Computer umziehen
+- Rechtsklick auf einen Punkt im Menü oder ein Klick auf „Anleitung“ neben der Überschrift öffnet die passende Anleitung. Sie bleibt offen, während du arbeitest
+
+### E-Mails
+- Ein Fenster für alle E-Mails: Angebot, Rechnung, Zahlungserinnerung, Terminbestätigung, Galerie, Dankeschön und freie Mail
+- Die KI schreibt auf Knopfdruck einen Vorschlag, mit Du oder Sie und in deinem Stil. Beträge, Nummern und Termine setzt Quittly selbst ein, und dein Text ändert sich erst mit „Übernehmen“
+- „Kopie an mich“ schickt dir dieselbe Mail als Blindkopie
+- Jede Mail erscheint jetzt zuerst in diesem Fenster. Abschalten: Einstellungen → Mail
+
+### Schlanker und schneller
+- Quittly braucht über ein Drittel weniger Platz auf der Festplatte
+- Lange Listen öffnen schneller und brauchen deutlich weniger Arbeitsspeicher
+
+### Kleinigkeiten
+- Das kleine i beim Logo ist weg. Der Klick auf das Logo schaltet weiterhin den Privatmodus
+
 ## Neu in Version 1.0.4
 
 ### KI liest im Hintergrund

@@ -656,65 +656,10 @@ def job_combo(db, current=None):
 
 
 # ------------------------------------------------------------------ E-Mail
-class MailDialog(QDialog):
-    """E-Mail vor dem Senden in Quittly anpassen (z. B. bei Angeboten)."""
-
-    def __init__(self, db, d, attachment=None, reminder=False, parent=None):
-        super().__init__(parent)
-        from . import docops
-        self.db, self.d, self.reminder = db, d, reminder
-        self.kind = docops.mail_kind(d, reminder)
-        self.attachment = attachment
-        name = {"rechnung": "Rechnung", "angebot": "Angebot", "mahnung": "Zahlungserinnerung"}[self.kind]
-        self.setWindowTitle(f"E-Mail – {name} {d['nummer'] or ''}")
-        self.resize(720, 560)
-        f = QFormLayout(self)
-        self.to = QLineEdit(docops.customer_email(db, d))
-        self.to.setPlaceholderText("E-Mail-Adresse des Kunden")
-        betreff, text = docops.mail_texts(db, d, reminder)
-        self.betreff = QLineEdit(betreff)
-        self.text = QPlainTextEdit(text)
-        f.addRow("An", self.to)
-        f.addRow("Betreff", self.betreff)
-        f.addRow("Text", self.text)
-        att = Path(attachment) if attachment else docops.pdf_target(db, d)
-        f.addRow("Anhang", QLabel(rich("clip", att.name)))
-        self.save_c = QCheckBox("Diesen Text als neue Vorlage für " + {"rechnung": "Rechnungen", "angebot": "Angebote",
-                                                                       "mahnung": "Zahlungserinnerungen"}[self.kind]
-                                + " speichern")
-        self.save_c.setToolTip("Namen, Nummer und Betrag werden dabei wieder zu Platzhaltern.")
-        f.addRow("", self.save_c)
-        bb = QDialogButtonBox(QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
-        # zwei Wege – der zuletzt benutzte ist hervorgehoben
-        for weg, name, ic in (("programm", "Im Mailprogramm öffnen", "mail"), ("browser", "Im Browser rechts öffnen", "system")):
-            haupt = weg == docops.mail_weg()
-            b = bb.addButton(name, QDialogButtonBox.ActionRole)
-            b.setIcon(icon(ic, "#ffffff" if haupt else "#374151", 16))
-            b.setToolTip("Outlook, Apple Mail oder dein Standard-Mailprogramm" if weg == "programm" else
-                         "Dein Webmail in Quittly – kein Mailprogramm nötig")
-            if haupt:
-                b.setObjectName("primary")
-                b.setDefault(True)
-            b.clicked.connect(lambda _=0, w=weg: self.go(w))
-        bb.rejected.connect(self.reject)
-        f.addRow(bb)
-
-    def go(self, weg):
-        from . import docops
-        docops.set_mail_weg(weg)
-        if self.save_c.isChecked():
-            vals = docops.mail_values(self.db, self.d, self.reminder)
-            tpl, betr = self.text.toPlainText(), self.betreff.text()
-            for k in ("{anrede}", "{betrag}", "{nummer}", "{faellig}", "{datum}", "{kunde}", "{firma}", "{name}"):
-                v = vals.get(k, "")
-                if v:
-                    tpl, betr = tpl.replace(v, k), betr.replace(v, k)
-            self.db.set_setting(f"mail_text_{self.kind}", tpl)
-            self.db.set_setting(f"mail_betreff_{self.kind}", betr)
-        docops.send_mail(self.db, self.d, attachment=self.attachment, reminder=self.reminder,
-                         to=self.to.text().strip(), betreff=self.betreff.text(), text=self.text.toPlainText(), weg=weg)
-        self.accept()
+def MailDialog(db, d, attachment=None, reminder=False, parent=None):
+    """E-Mail vor dem Senden in Quittly anpassen."""
+    from .mailfenster import MailFenster
+    return MailFenster(db, parent, doc=d, attachment=attachment, reminder=reminder)
 
 
 def send_document_mail(db, d, parent, attachment=None, reminder=False):
@@ -2921,6 +2866,7 @@ class RestoreDialog(QDialog):
         aus_knoepfen(self.list, oeffnen=("Diesen Stand wiederherstellen …", self.go))
         lay.addWidget(self.list, 1)
         bb = QDialogButtonBox(QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
         other = bb.addButton("Andere ZIP-Datei …", QDialogButtonBox.ActionRole)
         other.clicked.connect(self.pick_file)
         bb.addButton("Wiederherstellen", QDialogButtonBox.AcceptRole)

@@ -47,7 +47,8 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Nummernformat zum Zusammenklicken, Kleinunternehmer-Hinweis
 - Fertige Rechnungen sind gesperrt: Änderungen nur über Storno oder Korrektur
 - Fälligkeitsdatum oder „sofort fällig“, Zahlungstext pro Rechnung änderbar
-- QR-Code zum Bezahlen (EPC/SEPA), Mahnungen, Storno/Korrektur, E-Mail-Versand
+- QR-Code zum Bezahlen (EPC/SEPA), Mahnungen, Storno/Korrektur
+- E-Mails an Kunden aus einem Fenster, auf Wunsch mit Textvorschlag der KI und Kopie an dich selbst
 - Angebot → Anzahlung → Schlussrechnung mit einem Klick
 
 **Aufträge**
@@ -69,6 +70,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Kilometergeld, Fahrten als Rechnungsposition übernehmen
 
 **Komfort**
+- Eingebaute Anleitungen mit Bildern und Suche: jede Funktion Schritt für Schritt, per Rechtsklick im Menü erreichbar
 - Überall suchen (Strg+K), frei belegbare Tastenkürzel, helles & dunkles Design, eigene Farben und Symbole
 - Filter nach Monat, Quartal, Kunde, Status und Kategorie – mit Summen und Gruppierung nach Monaten
 - Vorschläge mit einem Klick (Kategorie, Auftrag, Ansprechpartner, letzte Ziele …) – nichts wird ungefragt ausgefüllt

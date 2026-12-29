@@ -104,6 +104,91 @@ def export_copy(db, d, target):
     return target
 
 
+# ---------------------------------------------------------------- Anlässe für E-Mails
+ANLAESSE = [("angebot", "Angebot"), ("rechnung", "Rechnung"), ("mahnung", "Zahlungserinnerung"), ("termin", "Terminbestätigung"),
+            ("galerie", "Galerie ist fertig"), ("danke", "Dankeschön"), ("frei", "Freie Mail")]
+PFLICHT = {"angebot": ("{nummer}", "{betrag}", "{faellig}"), "rechnung": ("{nummer}", "{betrag}", "{faellig}"),
+           "termin": ("{termin}", "{uhrzeit}", "{ort}"), "galerie": ("{galerie}", "{passwort}")}      # muss im Vorschlag der KI vorkommen
+
+
+def kopie_adresse(db):
+    return (db.setting("mail_kopie_an", "") or db.own_contact()["email"] or "").strip()
+
+
+def kopie(db):
+    """Adresse für die Blindkopie, wenn „Kopie an mich“ eingeschaltet ist."""
+    return kopie_adresse(db) if db.setting("mail_kopie", "0") == "1" else ""
+
+
+def anlass_fehlt(k, job):
+    if job is None:
+        return "nur aus einem Auftrag"
+    if k == "termin" and not job["datum"]:
+        return "der Auftrag hat kein Datum"
+    if k == "galerie" and not (job["galerie"] or "").strip():
+        return "noch kein Galerie-Link"
+    return ""
+
+
+def _extra(job):
+    import json
+    try:
+        return json.loads(job["extra"] or "{}") or {}
+    except (ValueError, TypeError, IndexError, KeyError):
+        return {}
+
+
+def anlass_werte(db, d=None, c=None, job=None, reminder=False):
+    """Alles, was Quittly selbst einsetzt: Namen, Beträge, Termine und Links."""
+    if d:
+        return mail_values(db, d, reminder)
+    v = _namen(db, c, (c["name"] if c else "") or "")
+    if job is not None:
+        v.update({"{auftrag}": job["titel"] or "", "{termin}": iso_to_de(job["datum"]) if job["datum"] else "", "{uhrzeit}": (job["zeit"] or "").strip(),
+                  "{ort}": (job["ort"] or "").strip(), "{galerie}": (job["galerie"] or "").strip(),
+                  "{passwort}": str(_extra(job).get("galerie_pw") or "").strip()})
+    return v
+
+
+def anlass_info(d, job):
+    """Worum es geht, für die KI (ohne Beträge und Nummern)."""
+    if d:
+        return (d["betreff"] or "").strip()
+    return " ".join(x for x in ((job["titel"] or "") if job is not None else "", f"({job['art']})" if job is not None and job["art"] else "") if x)
+
+
+def anlass_text(db, k, w, d=None):
+    """Betreff und Text aus der Vorlage. Zeilen, deren Angabe fehlt (Uhrzeit, Ort, Passwort), fallen weg."""
+    t = (db.setting(f"mail_text_{k}") or "").replace("\\n", "\n")
+    if d and not d["faellig"]:
+        t = _ohne_datum(t)
+    t = "\n".join(z for z in t.split("\n") if not any(p in z and not w.get(p) for p in ("{uhrzeit}", "{ort}", "{passwort}", "{termin}", "{galerie}")))
+    b = _replace(db.setting(f"mail_betreff_{k}") or "", w)
+    return re.sub(r"\s+–\s*$", "", b), _replace(t, w).replace("Hallo ,", "Hallo,")
+
+
+def mail_ton(db, c):
+    """(„sie“/„du“/„ihr“, „kurz“/„normal“/„herzlich“) – pro Kunde gemerkt."""
+    t = str(db.setting(f"mail_ton_{c['id']}", "") if c else "") or db.setting("mail_ton", "") or "sie,normal"
+    a, _, b = t.partition(",")
+    return a, b or "normal"
+
+
+def set_mail_ton(db, c, du, ton):
+    db.set_setting(f"mail_ton_{c['id']}" if c else "mail_ton", f"{du},{ton}")
+
+
+def mail_rahmen(db, c, w, text, du, ton):
+    """Anrede und Gruß setzt Quittly, die KI schreibt nur die Sätze dazwischen."""
+    vor = w.get("{kunde_vorname}", "") if c is None or c["name"] else ""
+    if du == "sie":
+        anrede, gruss = w["{anrede}"], "Mit freundlichen Grüßen" if ton != "herzlich" else "Herzliche Grüße"
+    else:
+        anrede, gruss = f"Hallo {vor}," if vor else "Hallo,", "Liebe Grüße"
+    unten = [gruss] + list(dict.fromkeys(x for x in (w["{name}"], w["{firma}"] if du == "sie" else "") if x))
+    return f"{anrede}\n\n{text.strip()}\n\n" + "\n".join(unten)
+
+
 def customer_email(db, d):
     if d["contact_id"]:
         c = db.one("SELECT email FROM contacts WHERE id=?", (d["contact_id"],))
@@ -125,24 +210,29 @@ def _customer(db, d):
 
 
 def mail_values(db, d, reminder=False):
-    own = db.own_contact()
     c = _customer(db, d)
     person = (c["name"] if c else "") or ""
     if not c:
         first = (d["empfaenger"] or "").split("\n")[0].strip()
         person = first if first and not re.search(r"GmbH|KG|OG|e\.U\.|AG|Verein", first) else ""
+    vals = _namen(db, c, person)
+    vals.update({"{nummer}": d["nummer"] or "", "{betrag}": eur(db.document_total(d["id"])),
+                 "{datum}": iso_to_de(d["datum"]) if d["datum"] else "",
+                 "{faellig}": iso_to_de(d["faellig"]) if d["faellig"] else "",
+                 "{betreff}": d["betreff"] or "",
+                 "{dokument}": ("die Rechnung" if d["typ"] == "Rechnung" else "das Angebot")})
+    return vals
+
+
+def _namen(db, c, person):
+    own = db.own_contact()
     words = [w for w in person.replace(",", " ").split() if w.lower().strip(".") + "." not in _TITEL
              and w.lower() not in _TITEL]
     vorname = words[0] if words else ""
     kunde = person or ((c["firma"] if c else "") or "")
     anrede_tpl = db.setting("mail_anrede_person") if person else db.setting("mail_anrede_firma")
     vals = {"{kunde}": kunde, "{kunde_vorname}": vorname or kunde,
-            "{nummer}": d["nummer"] or "", "{betrag}": eur(db.document_total(d["id"])),
-            "{datum}": iso_to_de(d["datum"]) if d["datum"] else "",
-            "{faellig}": iso_to_de(d["faellig"]) if d["faellig"] else "",
-            "{betreff}": d["betreff"] or "",
-            "{name}": own["name"] or "", "{firma}": db.setting("firmenname") or own["firma"] or own["name"] or "",
-            "{dokument}": ("die Rechnung" if d["typ"] == "Rechnung" else "das Angebot")}
+            "{name}": own["name"] or "", "{firma}": db.setting("firmenname") or own["firma"] or own["name"] or ""}
     vals["{anrede}"] = _replace(anrede_tpl, vals)
     return vals
 
@@ -178,14 +268,14 @@ def mail_edit_first(db, d, reminder=False):
     return db.setting(f"mail_bearbeiten_{mail_kind(d, reminder)}", "0") == "1"
 
 
-def send_mail(db, d, attachment=None, reminder=False, to=None, betreff=None, text=None, weg=None):
+def send_mail(db, d, attachment=None, reminder=False, to=None, betreff=None, text=None, weg=None, bcc=None):
     """Öffnet einen fertigen E-Mail-Entwurf mit PDF im Anhang. Gibt eine Beschreibung zurück."""
     f = Path(attachment) if attachment else pdf_file(db, d)
     to = customer_email(db, d) if to is None else to
     b0, t0 = mail_texts(db, d, reminder)
     betreff = b0 if betreff is None else betreff
     text = t0 if text is None else text
-    return open_mail(to, betreff, text, f, d["nummer"] or "Entwurf", weg)
+    return open_mail(to, betreff, text, f, d["nummer"] or "Entwurf", weg, bcc=kopie(db) if bcc is None else bcc)
 
 
 def mail_weg():
@@ -199,7 +289,7 @@ def set_mail_weg(weg):
     QSettings("Quittly", "Quittly").setValue("mail/weg", weg)
 
 
-def open_mail(to, betreff, text, attachment=None, name="Quittly", weg=None):
+def open_mail(to, betreff, text, attachment=None, name="Quittly", weg=None, bcc=""):
     """Der eine Weg für alle E-Mails aus Quittly (Rechnungen, Kontakte, Galerie, Fragebogen, Auftragsmappe):
     Entwurf in Outlook → Apple Mail → Standard-Mailprogramm oder im Browser rechts in Quittly (weg „browser“).
     Gibt den Namen des Programms zurück."""
@@ -210,12 +300,14 @@ def open_mail(to, betreff, text, attachment=None, name="Quittly", weg=None):
         from .kundenakte import main_window
         main = main_window()
         if main is not None:
-            return "Browser" if mailpanel.compose(main, to, betreff, text, f) else "abgebrochen"
+            return "Browser" if mailpanel.compose(main, to, betreff, text, f, bcc) else "abgebrochen"
     if sys.platform == "win32":             # klassisches Outlook (falls installiert)
         try:
             import win32com.client  # pywin32
             m = win32com.client.Dispatch("Outlook.Application").CreateItem(0)
             m.To, m.Subject, m.Body = to, betreff, text
+            if bcc:
+                m.BCC = bcc
             if f:
                 m.Attachments.Add(str(f))
             m.Display()
@@ -233,6 +325,8 @@ def open_mail(to, betreff, text, attachment=None, name="Quittly", weg=None):
                       f'{{subject:{q(betreff)}, content:{body}, visible:true}}\n'
                       + (f'  tell m to make new to recipient at end of to recipients with properties '
                          f'{{address:{q(to)}}}\n' if to else "")
+                      + (f'  tell m to make new bcc recipient at end of bcc recipients with properties '
+                         f'{{address:{q(bcc)}}}\n' if bcc else "")
                       + (f'  tell content of m to make new attachment with properties {{file name:(POSIX file '
                          f'{q(str(f))}) as alias}} at after the last paragraph\n' if f else "")
                       + '  activate\nend tell')
@@ -244,10 +338,12 @@ def open_mail(to, betreff, text, attachment=None, name="Quittly", weg=None):
     from PySide6.QtGui import QDesktopServices
     if not f:
         from urllib.parse import quote
-        QDesktopServices.openUrl(QUrl(f"mailto:{quote(to)}?subject={quote(betreff)}&body={quote(text)}"))
+        QDesktopServices.openUrl(QUrl(f"mailto:{quote(to)}?subject={quote(betreff)}&body={quote(text)}" + (f"&bcc={quote(bcc)}" if bcc else "")))
         return "Mailprogramm"
     msg = EmailMessage()                    # mit Anhang: Entwurf als .eml
     msg["To"] = to
+    if bcc:
+        msg["Bcc"] = bcc
     msg["Subject"] = betreff
     msg["X-Unsent"] = "1"
     msg.set_content(text)
@@ -258,16 +354,11 @@ def open_mail(to, betreff, text, attachment=None, name="Quittly", weg=None):
     return "Mailprogramm"
 
 
-def contact_mail(db, c):
-    """Leerer Entwurf an einen Kontakt – mit der Anrede aus den Einstellungen und deinem Namen."""
-    own = db.own_contact()
-    person = (c["name"] or "").strip()
-    firma = db.setting("firmenname") or own["firma"] or ""
-    vorname = person.split()[0] if person else (c["firma"] or "")
-    anrede = _replace(db.setting("mail_anrede_person") if person else db.setting("mail_anrede_firma"),
-                      {"{kunde}": person or c["firma"] or "", "{kunde_vorname}": vorname})
-    gruss = "\n".join(x for x in dict.fromkeys((own["name"] or "", firma)) if x)
-    return open_mail(c["email"], "", f"{anrede}\n\n\n\nMit freundlichen Grüßen\n{gruss}")
+def contact_mail(db, c, parent=None, job=None, art="frei"):
+    """E-Mail-Fenster für einen Kontakt (oder einen Auftrag). Gibt den Weg zurück, „“ = abgebrochen."""
+    from .mailfenster import MailFenster
+    f = MailFenster(db, parent, art, contact=c, job=job)
+    return f.weg if f.exec() else ""
 
 
 # ---------------------------------------------------------------- Mahnungen

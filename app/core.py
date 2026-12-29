@@ -11,7 +11,7 @@ from pathlib import Path
 APP_NAME = "Quittly"
 APP_TITLE = "Quittly"
 OLD_APP_NAMES = ("Belegwerk", "FotoBuchhaltung")
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 
 
 # ---------------------------------------------------------------- Hilfen
@@ -44,9 +44,14 @@ def uhrzeit(t):
     return f"{h:02d}:{mi:02d}" if h < 24 and mi < 60 or (h == 24 and mi == 0) else t
 
 
+_MM = {f"{m:02d}" for m in range(1, 13)}
+
+
 def iso_to_de(s):
     if not s:
         return ""
+    if len(s) >= 10 and s[4] == s[7] == "-" and s[:4].isdigit() and s[5:7] in _MM and s[8:10].isdigit() and "01" <= s[8:10] <= "28":
+        return f"{s[8:10]}.{s[5:7]}.{s[:4]}"                    # der Normalfall, viel schneller
     try:
         return datetime.strptime(s[:10], "%Y-%m-%d").strftime("%d.%m.%Y")
     except ValueError:
@@ -266,7 +271,21 @@ DEFAULT_SETTINGS = {
     "mail_text_mahnung": "{anrede}\n\nanbei sende ich Ihnen eine Zahlungserinnerung zu meiner Rechnung {nummer} über "
                          "{betrag}. Falls Sie inzwischen bezahlt haben, betrachten Sie diese Nachricht bitte als "
                          "gegenstandslos.\n\nMit freundlichen Grüßen\n{name}\n{firma}",
-    "mail_bearbeiten_rechnung": "0",
+    "mail_betreff_termin": "Terminbestätigung: {auftrag} am {termin}",
+    "mail_text_termin": "{anrede}\n\nhiermit bestätige ich unseren Termin:\n\n{auftrag}\nDatum: {termin}\nUhrzeit: {uhrzeit}\nOrt: {ort}\n\n"
+                        "Falls sich etwas ändert, melden Sie sich gerne jederzeit.\n\nMit freundlichen Grüßen\n{name}\n{firma}",
+    "mail_betreff_galerie": "Eure Galerie – {auftrag}",
+    "mail_text_galerie": "Hallo {kunde_vorname},\n\neure Bilder sind fertig! Hier geht es zur Galerie:\n{galerie}\nPasswort: {passwort}\n\n"
+                         "Viel Freude damit!\n\nLiebe Grüße\n{name}",
+    "mail_betreff_danke": "Vielen Dank – {firma}",
+    "mail_text_danke": "{anrede}\n\nvielen Dank für die angenehme Zusammenarbeit und Ihr Vertrauen! Ich würde mich freuen, wenn Sie mich "
+                       "weiterempfehlen oder mir eine kurze Rückmeldung geben.\n\nMit freundlichen Grüßen\n{name}\n{firma}",
+    "mail_betreff_frei": "",
+    "mail_text_frei": "{anrede}\n\n\n\nMit freundlichen Grüßen\n{name}\n{firma}",
+    "mail_kopie": "0",
+    "mail_kopie_an": "",
+    "mail_beispiele": "",
+    "mail_bearbeiten_rechnung": "1",
     "mail_bearbeiten_angebot": "1",
     "mail_bearbeiten_mahnung": "0",
     "app_name": "Quittly",
@@ -604,6 +623,10 @@ class Database:
             c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('payments_migrated','1')")
         for k, v in DEFAULT_SETTINGS.items():
             c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
+        # ab 1.0.5 zeigt Quittly jede Mail zuerst im E-Mail-Fenster (abschaltbar in den Einstellungen)
+        if not c.execute("SELECT 1 FROM settings WHERE key='mail_fenster_105'").fetchone():
+            c.execute("UPDATE settings SET value='1' WHERE key IN ('mail_bearbeiten_rechnung','mail_bearbeiten_angebot','mail_bearbeiten_mahnung')")
+            c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('mail_fenster_105','1')")
         c.execute("INSERT OR IGNORE INTO years(year) VALUES(?)", (date.today().year,))
         c.commit()
         self._seed_templates()

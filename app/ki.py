@@ -497,9 +497,9 @@ def fragen(g, ktx, gilt=lambda: True, hinten=False, frisch=False):
         return d
 
 
-def _chat(nachricht, schema, laenge=1800):
+def _chat(nachricht, schema, laenge=1800, **opt):
     a = dienst.ruf("/api/chat", dict(model=modell(), messages=[nachricht], stream=False, format=schema,
-                                     options=dict(temperature=0, num_ctx=8192, num_predict=laenge)), 420)
+                                     options=dict(dict(temperature=0, num_ctx=8192, num_predict=laenge), **opt)), 420)
     try:
         d = json.loads((a.get("message") or {}).get("content") or "")
         if not isinstance(d, dict):
@@ -595,6 +595,85 @@ def _bank_fragen(art, teil, ktx):
         if isinstance(z, dict) and isinstance(z.get("nr"), int) and 1 <= z["nr"] <= len(teil):
             out.setdefault(z["nr"], z)
     return out
+
+
+# ------------------------------------------------------------------ E-Mail-Vorschlag
+_ZIEL = {"angebot": "Du schickst dem Kunden ein Angebot als PDF im Anhang.", "rechnung": "Du schickst dem Kunden die Rechnung als PDF im Anhang.",
+         "termin": "Du bestätigst dem Kunden einen Termin.", "galerie": "Du sagst dem Kunden, dass seine Bilder fertig sind und wo er sie findet.",
+         "danke": "Du bedankst dich nach einem Auftrag beim Kunden.", "frei": "Du schreibst dem Kunden eine kurze Nachricht."}
+_NAME = {"{nummer}": "die Nummer", "{betrag}": "der Betrag", "{faellig}": "das Datum, bis zu dem bezahlt wird oder das Angebot gilt",
+         "{termin}": "das Datum des Termins", "{uhrzeit}": "die Uhrzeit", "{ort}": "der Ort", "{galerie}": "der Link zur Galerie",
+         "{passwort}": "das Passwort"}
+
+
+def mail_fehler(text, a):
+    """Darf dieser Vorschlag gezeigt werden? → "" oder der Grund. Angaben müssen als Platzhalter dastehen, Zahlen aus dem Wunsch kommen."""
+    if len(text) < 25 or len(text) > 2500:
+        return "Länge"
+    da = re.findall(r"\{[^}]*\}", text)
+    if set(da) - set(a["muss"]) or "{" in re.sub(r"\{[^}]*\}", "", text):
+        return "unbekannter Platzhalter"
+    if fehlt := [p for p in a["muss"] if p not in da]:
+        return "Angabe fehlt: " + ", ".join(fehlt)
+    erlaubt = set(re.findall(r"\d+", a["wunsch"] + " " + a["was"]))
+    if set(re.findall(r"\d+", re.sub(r"\{[^}]*\}", "", text))) - erlaubt:
+        return "erfundene Zahl"
+    if re.search(r"https?://|www\.|@", text) and not re.search(r"https?://|www\.|@", a["wunsch"]):
+        return "erfundener Link"
+    if a["du"] == "sie" and re.search(r"\b(du|dir|dich|dein\w*|euch|euer\w*|eure\w*)\b", text, re.I):
+        return "falsche Anrede"
+    if a["du"] != "sie" and re.search(r"\b(Ihnen|Ihre?[mnrs]?)\b|(?<=[a-zäöüß,] )Sie\b", text):
+        return "falsche Anrede"
+    return ""
+
+
+def _mail_putzen(text):
+    """Anrede und Gruß der KI weg, die setzt Quittly."""
+    z = [x.rstrip() for x in str(text or "").replace("\r", "").strip().split("\n")]
+    while z and (not z[0].strip() or re.match(r"^\s*(hallo|hi|liebe[r]?|sehr geehrte\w*|guten (tag|morgen|abend)|servus|grüß)\b.{0,60}[,!]?\s*$", z[0], re.I)):
+        z.pop(0)
+    for i, x in enumerate(z):
+        if i and re.match(r"^\s*((mit )?(freundliche|liebe|herzliche|beste|schöne|viele)\w* grü(ß|ss)e\w*|lg|mfg)\b", x, re.I):
+            z = z[:i]
+            break
+    t = "\n".join(z).strip()
+    return re.sub(r"\n{3,}", "\n\n", t)
+
+
+def mail_schreiben(a, gilt=lambda: True):
+    """a: art, du, ton, wunsch, muss, was, beispiele, anders → Text zwischen Anrede und Gruß, Angaben noch als Platzhalter."""
+    import random
+    anrede = {"sie": "Sprich den Kunden mit „Sie“ an, nie mit „du“.", "du": "Sprich den Kunden mit „du“ an, nie mit „Sie“.",
+              "ihr": "Sprich die Kunden mit „ihr“ und „euch“ an, nie mit „Sie“."}[a["du"]]
+    ton = {"kurz": "Höchstens zwei kurze Sätze.", "normal": "Drei bis vier Sätze, freundlich und sachlich.",
+           "herzlich": "Vier bis fünf Sätze, warm und persönlich, aber nicht kitschig."}[a["ton"]]
+    t = ("Schreib den Mittelteil einer E-Mail auf Deutsch, aus der Sicht eines österreichischen Einzelunternehmers. " + _ZIEL.get(a["art"], _ZIEL["frei"]) +
+         f" {anrede} {ton} Ohne Anrede am Anfang und ohne Gruß am Ende. ")
+    if a["was"]:
+        t += f"Thema: {a['was'][:160]}. "
+    if a["muss"]:
+        t += ("Diese Platzhalter müssen genau so, mit den geschweiften Klammern, je einmal im Text stehen, Quittly setzt dort die Angaben ein: " +
+              "; ".join(f"{p} = {_NAME[p]}" for p in a["muss"]) + ". Andere Platzhalter gibt es nicht. ")
+    t += "Erfinde nichts: keine Zahlen, Preise, Daten, Namen, Links oder Zusagen, die hier nicht stehen. "
+    if a["wunsch"]:
+        t += f"\nDas soll unbedingt vorkommen, gut formuliert: {a['wunsch'][:600]}\n"
+    if a["beispiele"].strip():
+        t += ("\nSo schreibt der Absender sonst. Übernimm nur den Stil, keine Inhalte, Namen oder Zahlen daraus:\n---\n" + a["beispiele"].strip()[:2000] +
+              "\n---\n")
+    schema = {"type": "object", "properties": {"text": _S}, "required": ["text"]}
+    grund = ""
+    with _An(False):
+        for versuch in range(3):
+            if not gilt():
+                raise Abbruch()
+            dienst.start()
+            d = _chat(dict(role="user", content=t + (f"\nDer letzte Versuch war nicht brauchbar ({grund}). Halte dich genau an die Regeln." if grund else "")),
+                      schema, 700, temperature=0.8 if a["anders"] else 0.3 + 0.2 * versuch, seed=random.randrange(1, 10 ** 6))
+            text = _mail_putzen(d.get("text"))
+            grund = mail_fehler(text, a)
+            if not grund:
+                return text
+    raise KiFehler("Diesmal kam kein brauchbarer Vorschlag heraus. Versuch es noch einmal oder schreib kurz dazu, was rein soll.")
 
 
 def _fragen(g, ktx):

@@ -96,9 +96,22 @@ def svg_text(name, color="#6b7280", width=1.8):
             f'stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round">{PATHS[name]}</svg>')
 
 
+_fertig = {}                    # (Name, Farbe, Größe) → Icon: in langen Listen steht dasselbe Icon tausendfach
+
+
 def icon(name, color="#6b7280", size=20):
     from . import theme
-    svg = svg_text(name, theme.d(color))
+    k = (name, theme.d(color), size)
+    ic = _fertig.get(k)
+    if ic is None:
+        if len(_fertig) > 600:
+            _fertig.clear()
+        ic = _fertig[k] = _zeichnen(*k)
+    return QIcon(ic)
+
+
+def _zeichnen(name, color, size):
+    svg = svg_text(name, color)
     r = QSvgRenderer(QByteArray(svg.encode()))
     pm = QPixmap(size * 2, size * 2)
     pm.fill(Qt.transparent)

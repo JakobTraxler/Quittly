@@ -6,5 +6,8 @@ if __name__ == "__main__":
         from app.handybelege import selbsttest
         selbsttest(sys.argv[2])
         sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--bautest":
+        from app.bautest import lauf
+        lauf(sys.argv[2])
     from app.main_window import run
     sys.exit(run())

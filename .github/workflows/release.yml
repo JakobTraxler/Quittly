@@ -44,8 +44,15 @@ jobs:
         run: >
           pyinstaller --noconfirm --windowed --name Quittly --icon app\assets\icon.ico
           --add-data "app\assets\fonts;app\assets\fonts" --add-data "app\assets\icon.png;app\assets" --add-data "app\assets\adler.png;app\assets"
-          --add-data "app\assets\icon.ico;app\assets" --add-data "app\assets\qtbase_de.qm;app\assets" --add-data "app\assets\leaflet;app\assets\leaflet" --add-data "LICENSE;."
+          --add-data "app\assets\icon.ico;app\assets" --add-data "app\assets\qtbase_de.qm;app\assets" --add-data "app\assets\leaflet;app\assets\leaflet" --add-data "app\assets\anleitung;app\assets\anleitung" --add-data "LICENSE;."
           --collect-data pdfminer --collect-all pi_heif --hidden-import _pi_heif main.py
+      - name: Verschlanken und prüfen, ob noch alles läuft
+        shell: pwsh
+        run: |
+          python verschlanken.py dist\Quittly
+          $p = Start-Process -FilePath dist\Quittly\Quittly.exe -ArgumentList '--bautest','bautest.txt' -Wait -PassThru
+          Get-Content bautest.txt -Encoding UTF8
+          if ($p.ExitCode -ne 0) { exit 1 }
       - name: Selbsttest (iPhone-Fotos im fertigen Programm)
         shell: pwsh
         continue-on-error: true

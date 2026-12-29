@@ -127,7 +127,7 @@ _MENU = {"Back": "Zurück", "Forward": "Vor", "Reload": "Neu laden", "Stop": "St
          "View page source": "Seitenquelltext anzeigen"}
 
 
-def compose_url(konto, to, betreff, text):
+def compose_url(konto, to, betreff, text, bcc=""):
     """Adresse, mit der das Webmail eine fertig ausgefüllte neue Mail öffnet (None = Anbieter kann das nicht)."""
     from urllib.parse import quote, urlsplit
     host = (urlsplit(konto).hostname or "").lower()
@@ -140,6 +140,8 @@ def compose_url(konto, to, betreff, text):
         u = "https://mail.google.com/mail/?view=cm&fs=1&to={}&su={}&body={}"
     else:
         return None
+    if bcc and "mail.google.com" in u:
+        return u.format(*q) + "&bcc=" + quote(bcc, safe="")
     return u.format(*q)
 
 
@@ -265,6 +267,11 @@ class _ComposeBar(QFrame):
             b.setToolTip(f"{name} kopieren")
             b.clicked.connect(lambda _=0, k=key, n=name: self.copy(k, n))
             row.addWidget(b)
+            if key == "to":
+                self.b_bcc = QPushButton("Kopie (BCC)")
+                self.b_bcc.setToolTip("Deine Adresse für die Kopie. In der Mail ins Feld „Bcc“ einfügen.")
+                self.b_bcc.clicked.connect(lambda _=0: self.copy("bcc", "Adresse für die Kopie"))
+                row.addWidget(self.b_bcc)
         row.addStretch()
         lay.addLayout(row)
         self.b_an = QPushButton("PDF anhängen")
@@ -392,6 +399,11 @@ class _ComposeBar(QFrame):
         t = f"<b>E-Mail an {html.escape(mail['to'] or '…')}</b><br>"
         t += ("Empfänger, Betreff und Text sollten schon eingetragen sein. " if fertig else
               "Bitte eine neue Mail öffnen und Empfänger, Betreff und Text mit den Knöpfen kopieren. ")
+        bcc = mail.get("bcc") or ""
+        self.b_bcc.setVisible(bool(bcc))
+        if bcc:
+            t += ("Die Kopie an dich ist als Bcc eingetragen. " if mail.get("bcc_da") else
+                  f"<b>Kopie an dich:</b> Bitte {html.escape(bcc)} ins Feld „Bcc“ einfügen (Knopf „Kopie (BCC)“). ")
         self.pdf.clear()
         self.pdf.setVisible(bool(mail["pdf"]))
         if mail["pdf"]:
@@ -696,7 +708,7 @@ class MailPanel(QWidget):
         w.deleteLater()
 
     # ------------------------------------------------------------ Mail aus Quittly
-    def compose(self, to, betreff, text, pdf=None):
+    def compose(self, to, betreff, text, pdf=None, bcc=""):
         """Neue Mail im Webmail vorbereiten. False, wenn kein Postfach eingerichtet wurde."""
         if not accounts():
             self.add_account()
@@ -708,7 +720,7 @@ class MailPanel(QWidget):
             i = int(_st().value("mail/letztes", 0) or 0)
         i = i if 0 <= i < len(acc) else 0
         _st().setValue("mail/letztes", i)
-        url = compose_url(acc[i]["url"], to, betreff, text)
+        url = compose_url(acc[i]["url"], to, betreff, text, bcc)
         if url:
             v = self.new_tab()
             v.setUrl(QUrl.fromEncoded(url.encode()))
@@ -716,7 +728,7 @@ class MailPanel(QWidget):
             self.tabs.setCurrentIndex(i)
             v = self.tabs.widget(i)
         self.compose_view = v
-        self.cbar.start(dict(to=to or "", betreff=betreff or "", text=text or "", pdf=pdf), bool(url))
+        self.cbar.start(dict(to=to or "", betreff=betreff or "", text=text or "", pdf=pdf, bcc=bcc, bcc_da=bool(url and "&bcc=" in url)), bool(url))
         return True
 
     def _focus_addr(self):
@@ -837,13 +849,13 @@ class MailPanel(QWidget):
         open_file(p)
 
 
-def compose(main, to, betreff, text, pdf=None):
+def compose(main, to, betreff, text, pdf=None, bcc=""):
     """E-Mail im Browser rechts vorbereiten (öffnet bzw. klappt ihn bei Bedarf auf)."""
     dock = getattr(main, "_mail_dock", None)
     if dock is None or not dock.isVisible() or dock.widget().zu:
         toggle(main)
         dock = getattr(main, "_mail_dock", None)
-    if dock is None or not dock.widget().compose(to, betreff, text, pdf):
+    if dock is None or not dock.widget().compose(to, betreff, text, pdf, bcc):
         return False
 
     def offen():               # solange ein Fenster davor offen ist, ist der Browser gesperrt

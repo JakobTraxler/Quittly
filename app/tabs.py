@@ -49,10 +49,17 @@ def cell(text, right=False, data=None, sort=None, color=None, bold=False, ic=Non
             c = "#f87171"
         it.setForeground(QColor(c))
     if bold:
-        f = it.font()
-        f.setBold(True)
-        it.setFont(f)
+        it.setFont(_fett())
     return it
+
+
+def _fett(_f=[]):
+    """Eine fette Schrift für alle Zellen (spart Speicher in langen Listen)."""
+    if not _f:
+        f = SortItem("").font()
+        f.setBold(True)
+        _f.append(f)
+    return _f[0]
 
 
 def _settings():
@@ -382,7 +389,17 @@ def header(title, subtitle="", color=None):
     v.setSpacing(0)
     t = QLabel(title)
     t.setObjectName("pageTitle")
-    v.addWidget(t)
+    from .tutorial import knopf
+    k = knopf(title)
+    if k is None:
+        v.addWidget(t)
+    else:
+        z = QHBoxLayout()
+        z.setSpacing(10)
+        z.addWidget(t)
+        z.addWidget(k, 0, Qt.AlignVCenter)
+        z.addStretch()
+        v.addLayout(z)
     if subtitle:
         s = QLabel(subtitle)
         s.setObjectName("pageSub")
@@ -1345,9 +1362,9 @@ class BuchungenTab(QWidget):
         if b["privat"]:
             items[2].setIcon(icon("brille", "#7c3aed", 16))
             items[2].setToolTip("Privat – nur im Privatmodus sichtbar, nie in Steuer-Exporten")
-        for c, it in enumerate(items):
-            if c != 9:
-                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+        fest = items[0].flags() & ~Qt.ItemIsEditable
+        for it in items[:9]:
+            it.setFlags(fest)
         add_row(t, items)
 
     def _after_fill(self, db, year, jahr, out, n_offen, saldo):
@@ -2911,8 +2928,8 @@ class ContactsTab(QWidget):
                 m.addAction("+ Auftrag für diesen Kunden", lambda: self.new_for(c["id"], "job"))
                 m.addAction("+ Angebot", lambda: self.new_for(c["id"], "Angebot"))
                 m.addAction("+ Rechnung", lambda: self.new_for(c["id"], "Rechnung"))
-            if c and c["email"]:
-                m.addAction(icon("mail", "#6b7280", 16), "E-Mail schreiben", lambda: docops.contact_mail(db, c))
+            if c:
+                m.addAction(icon("mail", "#6b7280", 16), "E-Mail schreiben …", lambda: docops.contact_mail(db, c, self))
             m.addSeparator()
         m.addAction(f"Löschen ({len(ids)}) …" if len(ids) > 1 else "Löschen …", self.delete)
 
@@ -3324,7 +3341,7 @@ class SettingsTab(QWidget):
         pl.addWidget(gi)
         gx = QGroupBox("Erklärungen")
         fx = QFormLayout(gx)
-        self.hilfe_i = QCheckBox("Kleines i mit Erklärungen neben Feldern und Überschriften anzeigen")
+        self.hilfe_i = QCheckBox("Kleines i neben Feldern und „Anleitung“ neben Überschriften anzeigen")
         fx.addRow("", self.hilfe_i)
         pl.addWidget(gx)
         pl.addStretch()
@@ -3379,13 +3396,24 @@ class SettingsTab(QWidget):
                            "verwendet."))
         for w in (self.anr_person, self.anr_firma):
             w.textChanged.connect(self.mail_preview)
+        kz = QHBoxLayout()
+        self.mail_kopie = QCheckBox("Bei jeder Mail anhaken, an")
+        self.mail_kopie_an = QLineEdit()
+        self.mail_kopie_an.setPlaceholderText("leer = E-Mail aus deinen Firmendaten")
+        kz.addWidget(self.mail_kopie)
+        kz.addWidget(self.mail_kopie_an, 1)
+        fa.addRow("Kopie an mich", kz)
+        self.mail_bsp = QPlainTextEdit()
+        self.mail_bsp.setMaximumHeight(90)
+        self.mail_bsp.setPlaceholderText("Zwei, drei eigene Mails hineinkopieren (ohne Kundendaten). Daran orientiert sich die KI bei ihren Vorschlägen.")
+        fa.addRow("So schreibe ich", self.mail_bsp)
         l_ma.addWidget(ga)
         gm = QGroupBox("E-Mail: Betreff && Text")
         gm.setMinimumHeight(470)
         ml = QHBoxLayout(gm)
         left = QVBoxLayout()
         self.mail_kind = QComboBox()
-        for key, label in (("rechnung", "Rechnung"), ("angebot", "Angebot"), ("mahnung", "Zahlungserinnerung / Mahnung")):
+        for key, label in docops.ANLAESSE:
             self.mail_kind.addItem(label, key)
         self.mail_kind.currentIndexChanged.connect(self.mail_kind_changed)
         left.addWidget(self.mail_kind)
@@ -3706,6 +3734,9 @@ class SettingsTab(QWidget):
         self.versions.setMinimumHeight(560)
         pl.addWidget(self.versions, 1)
         self.tabs.addTab(pg, "Versionen")
+        from .tutorial import TutorialAnsicht
+        self.anleitungen = TutorialAnsicht(self.main)
+        self.tabs.addTab(self.anleitungen, icon("wiki", "#6b7280", 16), "Anleitungen")
         self._leiste_bauen(lay)
 
     def _unter(self, name):
@@ -3794,6 +3825,8 @@ class SettingsTab(QWidget):
                   "branche": (self.branche.currentText, self.branche.setCurrentText),
                   "branche_extra": (lambda: tuple(b for b, c in self.br_extra.items() if c.isChecked()), setze_extra),
                   "mail_weg": wahl(self.mail_weg), "anr_person": zeile(self.anr_person), "anr_firma": zeile(self.anr_firma),
+                  "mail_kopie": haken(self.mail_kopie), "mail_kopie_an": zeile(self.mail_kopie_an),
+                  "mail_bsp": (self.mail_bsp.toPlainText, self.mail_bsp.setPlainText),
                   "mail": (lambda: (self._mail_store(), dict(self._mail_buf))[1], setze_mail),
                   "agb_on": haken(self.agb_on), "agb_titel": zeile(self.agb_titel), "agb_text": text(self.agb_text),
                   "fragen": text(self.fragen), "prefill": haken(self.prefill), "nachkalk": haken(self.nachkalk),
@@ -3864,6 +3897,9 @@ class SettingsTab(QWidget):
             self.save_invoice()
         if "mail_weg" in ch:
             docops.set_mail_weg(w["mail_weg"])
+        if ch & {"mail_kopie", "mail_kopie_an", "mail_bsp"}:
+            for k_, v_ in (("mail_kopie", "1" if w["mail_kopie"] else "0"), ("mail_kopie_an", w["mail_kopie_an"].strip()), ("mail_beispiele", w["mail_bsp"].strip())):
+                self.main.db.set_setting(k_, v_)
         if ch & {"mail", "anr_person", "anr_firma"}:
             self.save_mail()
         if ch & {"agb_on", "agb_titel", "agb_text"}:
@@ -4428,10 +4464,13 @@ class SettingsTab(QWidget):
         db = self.main.db
         self._mail_buf = {k: (db.setting(f"mail_betreff_{k}"),
                               (db.setting(f"mail_text_{k}") or "").replace("\\n", "\n"),
-                              db.setting(f"mail_bearbeiten_{k}", "0") == "1") for k in ("rechnung", "angebot", "mahnung")}
+                              db.setting(f"mail_bearbeiten_{k}", "0") == "1") for k, _n in docops.ANLAESSE}
         self.mail_weg.setCurrentIndex(max(self.mail_weg.findData(docops.mail_weg()), 0))
         self.anr_person.setText(db.setting("mail_anrede_person"))
         self.anr_firma.setText(db.setting("mail_anrede_firma"))
+        self.mail_kopie.setChecked(db.setting("mail_kopie", "0") == "1")
+        self.mail_kopie_an.setText(db.setting("mail_kopie_an", ""))
+        self.mail_bsp.setPlainText(db.setting("mail_beispiele", ""))
         self._mail_cur = None
         self.mail_kind_changed()
 
@@ -4443,6 +4482,7 @@ class SettingsTab(QWidget):
         self.mail_betreff.setText(b)
         self.mail_text.setPlainText(t)
         self.mail_edit.setChecked(e)
+        self.mail_edit.setVisible(k in ("rechnung", "angebot", "mahnung"))        # die anderen kommen immer ins Fenster
         self._mail_cur = k
         self.mail_preview()
 
@@ -4450,6 +4490,15 @@ class SettingsTab(QWidget):
         from . import docops
         db = self.main.db
         k = self.mail_kind.currentData()
+        if k not in ("rechnung", "angebot", "mahnung"):
+            c = db.one("SELECT * FROM contacts WHERE typ='Kunde' AND name<>'' ORDER BY id DESC")
+            vals = docops.anlass_werte(db, None, c)
+            vals["{anrede}"] = docops._replace(self.anr_person.text() if c else self.anr_firma.text(), vals)
+            vals.update({"{auftrag}": "Hochzeit Beispiel", "{termin}": "12.06.2027", "{uhrzeit}": "14:00", "{ort}": "Linz",
+                         "{galerie}": "https://galerie.example/hochzeit", "{passwort}": "geheim"})
+            self.mail_prev.setText("<b>Beispiel</b><br><b>Betreff:</b> " + html.escape(docops._replace(self.mail_betreff.text(), vals)) + "<hr>" +
+                                   html.escape(docops._replace(self.mail_text.toPlainText(), vals)).replace("\n", "<br>"))
+            return
         typ = "Angebot" if k == "angebot" else "Rechnung"
         d = db.one("SELECT * FROM documents WHERE typ=? AND nummer IS NOT NULL ORDER BY datum DESC, id DESC", (typ,))
         if not d:
@@ -4471,7 +4520,8 @@ class SettingsTab(QWidget):
         for k, (b, t, e) in self._mail_buf.items():
             db.set_setting(f"mail_betreff_{k}", b.strip())
             db.set_setting(f"mail_text_{k}", t.strip())
-            db.set_setting(f"mail_bearbeiten_{k}", "1" if e else "0")
+            if k in ("rechnung", "angebot", "mahnung"):
+                db.set_setting(f"mail_bearbeiten_{k}", "1" if e else "0")
         db.set_setting("mail_anrede_person", self.anr_person.text().strip())
         db.set_setting("mail_anrede_firma", self.anr_firma.text().strip())
         self.main.statusBar().showMessage("E-Mail-Texte gespeichert", 5000)
