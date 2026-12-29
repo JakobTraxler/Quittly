@@ -11,7 +11,7 @@ from pathlib import Path
 APP_NAME = "Quittly"
 APP_TITLE = "Quittly"
 OLD_APP_NAMES = ("Belegwerk", "FotoBuchhaltung")
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 
 
 # ---------------------------------------------------------------- Hilfen

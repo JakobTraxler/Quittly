@@ -120,7 +120,7 @@ class TutorialAnsicht(QWidget):
         super().__init__()
         self.main, self.im_fenster = main, im_fenster
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 10 if not im_fenster else 0, 0, 0)
+        lay.setContentsMargins(0, 0, 0, 0)
         bar = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Was möchtest du tun? z. B. Sicherung, Beleg, Mahnung …")
@@ -134,15 +134,20 @@ class TutorialAnsicht(QWidget):
         self.b_ziel.setObjectName("primary")
         self.b_ziel.setAutoDefault(False)
         self.b_ziel.clicked.connect(self._ziel)
-        bar.addWidget(self.search)
-        bar.addWidget(self.count)
-        bar.addStretch(1)
-        if not im_fenster:
+        if im_fenster:
+            bar.addWidget(self.search)
+            bar.addWidget(self.count)
+            bar.addStretch(1)
+            bar.addWidget(self.b_ziel)
+        else:                                    # im Reiter wie überall: Suche rechts oben
             b = QPushButton("In eigenem Fenster")
             b.setToolTip("Bleibt offen, während du in Quittly weiterarbeitest")
             b.clicked.connect(lambda: zeigen(main, self.current_id()))
+            bar.addWidget(self.b_ziel)
             bar.addWidget(b)
-        bar.addWidget(self.b_ziel)
+            bar.addStretch(1)
+            bar.addWidget(self.count)
+            bar.addWidget(self.search)
         lay.addLayout(bar)
         sp = QSplitter(Qt.Horizontal)
         self.list = QListWidget()
@@ -242,6 +247,18 @@ class TutorialAnsicht(QWidget):
             QDesktopServices.openUrl(QUrl(url))
 
 
+class TutorialTab(QWidget):
+    """Eigener Bereich im Menü, aufgebaut wie das Steuer-Wiki."""
+
+    def __init__(self, main):
+        super().__init__()
+        from .tabs import header
+        lay = QVBoxLayout(self)
+        lay.addWidget(header("Anleitungen", "So geht's in Quittly: jede Funktion Schritt für Schritt, dazu Antworten auf häufige Fragen.", "#0f766e"))
+        self.ansicht = TutorialAnsicht(main)
+        lay.addWidget(self.ansicht, 1)
+
+
 class TutorialFenster(QDialog):
     """Bleibt neben Quittly offen, damit man die Schritte gleich mitmachen kann."""
 
@@ -276,7 +293,7 @@ def knopf(titel):
     b = QToolButton()
     b.setObjectName("anleitungKnopf")
     b.setText("Anleitung")
-    b.setIcon(icon("wiki", "#9ca3af", 14))
+    b.setIcon(icon("anleitungen", "#9ca3af", 14))
     b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
     b.setCursor(Qt.PointingHandCursor)
     b.setFocusPolicy(Qt.NoFocus)
@@ -300,6 +317,6 @@ def menue(main, key):
     from PySide6.QtWidgets import QMenu
     m = QMenu(main)
     if key in ZU:
-        m.addAction(icon("wiki", "#6b7280", 16), f"Anleitung: {finde(ZU[key])['titel'].replace('&', '&&')}", lambda: zeigen(main, ZU[key]))
-    m.addAction("Alle Anleitungen", lambda: (main.go("einstellungen"), main.settings.zeige("Anleitungen")))
+        m.addAction(icon("anleitungen", "#6b7280", 16), f"Anleitung: {finde(ZU[key])['titel'].replace('&', '&&')}", lambda: zeigen(main, ZU[key]))
+    m.addAction("Alle Anleitungen", lambda: main.go("anleitungen"))
     return m

@@ -22,6 +22,11 @@ Mahnungen, Equipment (AfA), Fahrtenbuch, Jahresabschluss.
 Gleicher Programmcode. Auf einem Mac Python 3.13 (python.org) installieren und im Terminal `bash build_mac.sh`
 ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffnen“ (nicht signiert).
 
+## Neu in Version 1.0.6
+
+### Anleitungen
+- Die Anleitungen haben jetzt einen eigenen Punkt im Menü, direkt unter dem Steuer-Wiki. In den Einstellungen sind sie dafür weg
+
 ## Neu in Version 1.0.5
 
 ### Anleitungen und häufige Fragen

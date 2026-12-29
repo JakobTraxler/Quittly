@@ -1,4 +1,4 @@
-"""Inhalt der Anleitungen (Einstellungen → Anleitungen). Je Anleitung immer gleich aufgebaut:
+"""Inhalt der Anleitungen (eigener Bereich im Menü). Je Anleitung immer gleich aufgebaut:
 wofuer (ein, zwei Sätze), wege = [(Überschrift oder "", [Schritte])], bild (Datei in assets/anleitung), tipps = [(Frage, Antwort)],
 ziel = (Knopftext, wohin). „wohin“ versteht tutorial.springen(). mehr = verwandte Anleitungen.
 Knöpfe und Menüpunkte stehen genau so da, wie sie in Quittly heißen."""

@@ -231,6 +231,7 @@ NAV = [("uebersicht", "Übersicht", "#E74011"), ("auftraege", "Aufträge", "#db2
        ("equipment", "Equipment", "#7c3aed"),
        ("produkte", "Kalkulation & Produkte", "#E74011"),
        ("dokumente", "Dokumente", "#0f766e"), ("wiki", "Steuer-Wiki", "#0f766e"),
+       ("anleitungen", "Anleitungen", "#0f766e"),
        ("einstellungen", "Einstellungen", "#6b7280")]
 # Gruppen im Menü (nach Arbeitsablauf): Überschrift vor dem jeweiligen Bereich
 NAV_GRUPPEN = {"uebersicht": "ARBEIT", "buchungen": "GELD", "produkte": "PREISE", "dokumente": "ABLAGE",
@@ -281,7 +282,7 @@ class NavTabs(QWidget):
             if self._normal is None:
                 self._normal = sum(self.nav.sizeHintForRow(i) for i in range(self.nav.count())) + 4
             fehlt = self._normal - hoehe
-            p = 7 if fehlt <= 0 else max(2, 7 - -(-fehlt // (2 * self.stack.count())))
+            p = 7 if fehlt <= 0 else max(0, 7 - -(-fehlt // (2 * self.stack.count())))
             if p != self._pad:
                 self._pad = p
                 self.nav.setStyleSheet("" if p == 7 else f"#nav::item {{ padding: {p}px 10px; margin: {1 if p > 4 else 0}px 6px; }}")
@@ -430,10 +431,13 @@ class MainWindow(QMainWindow):
         self.contacts = ContactsTab(self)
         from .wiki import WikiTab
         self.wiki = WikiTab(self)
+        from .tutorial import TutorialTab
+        self.anleitungen = TutorialTab(self)
         self.settings = SettingsTab(self)
         by_key = {"uebersicht": self.overview, "auftraege": self.jobs, "rechnung": self.docs,
                   "kontakte": self.contacts, "produkte": self.products, "buchungen": self.buchungen,
                   "fahrten": self.trips, "equipment": self.equipment, "dokumente": self.files, "wiki": self.wiki,
+                  "anleitungen": self.anleitungen,
                   "einstellungen": self.settings}
         pages = [by_key[k] for k, _n, _c in NAV]
         for w, (key, name, color) in zip(pages, NAV):

@@ -3734,9 +3734,6 @@ class SettingsTab(QWidget):
         self.versions.setMinimumHeight(560)
         pl.addWidget(self.versions, 1)
         self.tabs.addTab(pg, "Versionen")
-        from .tutorial import TutorialAnsicht
-        self.anleitungen = TutorialAnsicht(self.main)
-        self.tabs.addTab(self.anleitungen, icon("wiki", "#6b7280", 16), "Anleitungen")
         self._leiste_bauen(lay)
 
     def _unter(self, name):

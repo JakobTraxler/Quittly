@@ -3,6 +3,11 @@ Neue Version: oben einen Eintrag ergänzen und core.VERSION anpassen."""
 import html
 
 VERSIONEN = [
+    ("1.0.6", "Dezember 2026", "Anleitungen im Menü", {
+        "Anleitungen": [
+            'Die Anleitungen haben jetzt einen eigenen Punkt im Menü, direkt unter dem Steuer-Wiki. In den Einstellungen sind sie dafür weg',
+        ],
+    }),
     ("1.0.5", "Dezember 2026", "Anleitungen, Mail-Vorschläge und schlanker", {
         "Anleitungen und häufige Fragen": [
             'Neu in den Einstellungen: „Anleitungen“ erklärt alle Funktionen Schritt für Schritt, mit Bildern und Suche',
