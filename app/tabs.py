@@ -2642,9 +2642,10 @@ class DocumentsTab(QWidget):
                                 f"{d['nummer']} durch die neue Rechnung ersetzt wird." + zahlung) != QMessageBox.Yes:
             return
         nd = {k: d[k] for k in ("typ", "datum", "faellig", "contact_id", "empfaenger", "betreff", "einleitung",
-                                "schluss", "lieferdatum", "anrede", "kundennummer", "vorlage_id", "zahlungstext")}
+                                "schluss", "lieferdatum", "anrede", "kundennummer", "vorlage_id", "zahlungstext", "job_id", "rechnungsart")}
         new_id = db.save_document(nd, [dict(it) for it in db.document_items(d["id"])])
-        db.run("UPDATE documents SET korrektur_von=? WHERE id=?", (d["id"], new_id))
+        db.run("UPDATE documents SET korrektur_von=?, aus_angebot=?, kalk_id=?, kalk_plan=? WHERE id=?",
+               (d["id"], d["aus_angebot"], d["kalk_id"], d["kalk_plan"], new_id))
         db.run("UPDATE trips SET rechnung_id=? WHERE rechnung_id=?", (new_id, d["id"]))
         db.move_doc_payments(d["id"], new_id)
         db.run("UPDATE documents SET status='Storniert', bezahlt_am=NULL WHERE id=?", (d["id"],))
@@ -2681,7 +2682,9 @@ class DocumentsTab(QWidget):
             return
         nd = {k: d[k] for k in ("typ", "contact_id", "empfaenger", "betreff", "einleitung", "schluss", "anrede",
                                 "kundennummer", "vorlage_id")}
-        nd.update(datum=heute_iso(), lieferdatum=heute_iso(),
+        if d["status"] == "Storniert":               # Ersatz für eine stornierte Rechnung: gehört zum selben Auftrag
+            nd.update(job_id=d["job_id"], rechnungsart=d["rechnungsart"])
+        nd.update(db.kundendaten(d), datum=heute_iso(), lieferdatum=heute_iso(),
                   faellig=db.default_due(d["typ"], heute_iso(), d["contact_id"], d["vorlage_id"]))
         db.save_document(nd, [dict(it) for it in db.document_items(d["id"])])
         self.main.changed()
@@ -4507,7 +4510,7 @@ class SettingsTab(QWidget):
             vals["{anrede}"] = docops._replace(self.anr_person.text() if c else self.anr_firma.text(), vals)
             vals.update({"{auftrag}": "Hochzeit Beispiel", "{termin}": "12.06.2027", "{uhrzeit}": "14:00", "{ort}": "Linz",
                          "{galerie}": "https://galerie.example/hochzeit", "{passwort}": "geheim"})
-            self.mail_prev.setText("<b>Beispiel</b><br><b>Betreff:</b> " + html.escape(docops._replace(self.mail_betreff.text(), vals)) + "<hr>" +
+            self.mail_prev.setText("<b>Beispiel</b><br><b>Betreff:</b> " + html.escape(docops.betreff_text(self.mail_betreff.text(), vals)) + "<hr>" +
                                    html.escape(docops._replace(self.mail_text.toPlainText(), vals)).replace("\n", "<br>"))
             return
         typ = "Angebot" if k == "angebot" else "Rechnung"
@@ -4519,7 +4522,7 @@ class SettingsTab(QWidget):
         c = db.one("SELECT * FROM contacts WHERE id=?", (d["contact_id"],)) if d["contact_id"] else None
         tpl = self.anr_person.text() if (c and c["name"]) or not c else self.anr_firma.text()
         vals["{anrede}"] = docops._replace(tpl, vals)
-        betr = docops._replace(self.mail_betreff.text(), vals)
+        betr = docops.betreff_text(self.mail_betreff.text(), vals)
         text = docops._replace(self.mail_text.toPlainText(), vals)
         self.mail_prev.setText(f"<b>An:</b> {html.escape(docops.customer_email(db, d) or '—')}<br>"
                                f"<b>Betreff:</b> {html.escape(betr)}<hr>"

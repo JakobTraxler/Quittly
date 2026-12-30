@@ -11,7 +11,7 @@ from pathlib import Path
 MODULE = ("abgleich auswahllisten backup bildlesen bildvorlage changelog core datefield dialogs dnd docops erkennung export files_tab "
           "folder_browser freilayout handybelege hilfe hotkeys icons imaging importer importfenster jobcal jobs kalkulation ki kiarbeit "
           "kontostand kundenakte listfilter mailfenster mailpanel main_window menueband nummern nummernformat pdf_rechnung preview "
-          "rechtsklick routemap sevdesk spalten tablekit tabs testkopie theme timer tutorial tutorial_daten updater vault vorlagen vorlageneditor vorlagenimport "
+          "rechtsklick routemap sevdesk rechtschreibung spalten tablekit tabs testkopie theme timer tutorial tutorial_daten updater vault vorlagen vorlageneditor vorlagenimport "
           "wiki wiki_daten").split()
 
 
@@ -50,7 +50,10 @@ def lauf(ausgabe):
     def pakete():
         for m in ("openpyxl", "pypdf", "pdfminer.high_level", "segno", "cryptography.fernet"):
             importlib.import_module(m)
-        return "openpyxl, pypdf, pdfminer, segno, cryptography"
+        from . import rechtschreibung as R
+        assert R.buch.laden() and R.buch.kennt("Hochzeitsreportage") and not R.buch.kennt("Rechnugn"), "Wörterbuch"
+        assert (R.ORDNER / "de-AT.bdic").is_file()
+        return "openpyxl, pypdf, pdfminer, segno, cryptography, Wörterbuch"
 
     def rechnung():
         """Rechnung als PDF erzeugen, wieder lesen und als Bild zeichnen."""

@@ -11,7 +11,7 @@ from pathlib import Path
 APP_NAME = "Quittly"
 APP_TITLE = "Quittly"
 OLD_APP_NAMES = ("Belegwerk", "FotoBuchhaltung")
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 
 
 # ---------------------------------------------------------------- Hilfen
@@ -256,9 +256,9 @@ DEFAULT_SETTINGS = {
     "zahlungsbedingungen": "Zahlungsbedingungen: Zahlung innerhalb von {tage} Tagen ab Rechnungseingang ohne Abzüge.",
     "zahlungshinweis": "Bitte überweisen Sie den Rechnungsbetrag unter Angabe der Rechnungsnummer auf das unten angegebene Konto.\nDer Rechnungsbetrag ist bis zum {faellig} fällig.",
     "gruss": "Mit freundlichen Grüßen",
-    "mail_betreff_rechnung": "Rechnung {nummer} – {firma}",
-    "mail_betreff_angebot": "Angebot {nummer} – {firma}",
-    "mail_betreff_mahnung": "Zahlungserinnerung zu Rechnung {nummer} – {firma}",
+    "mail_betreff_rechnung": "Rechnung {nummer} – {auftrag} – {firma}",
+    "mail_betreff_angebot": "Angebot {nummer} – {auftrag} – {firma}",
+    "mail_betreff_mahnung": "Zahlungserinnerung zu Rechnung {nummer} – {auftrag} – {firma}",
     "mail_text": "Sehr geehrte Damen und Herren,\n\nim Anhang finden Sie {dokument} {nummer}.\n\nBei Fragen melden Sie sich gerne jederzeit.\n\nMit freundlichen Grüßen\n{name}\n{firma}",
     "mail_anrede_person": "Guten Tag {kunde},",
     "mail_anrede_firma": "Sehr geehrte Damen und Herren,",
@@ -627,6 +627,18 @@ class Database:
         if not c.execute("SELECT 1 FROM settings WHERE key='mail_fenster_105'").fetchone():
             c.execute("UPDATE settings SET value='1' WHERE key IN ('mail_bearbeiten_rechnung','mail_bearbeiten_angebot','mail_bearbeiten_mahnung')")
             c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('mail_fenster_105','1')")
+        # ab 1.0.8 steht der Auftrag im Betreff, auch bei schon angepassten Vorlagen (danach frei änderbar)
+        if not c.execute("SELECT 1 FROM settings WHERE key='mail_auftrag_108'").fetchone():
+            for k in ("rechnung", "angebot", "mahnung"):
+                b = c.execute("SELECT value FROM settings WHERE key=?", (f"mail_betreff_{k}",)).fetchone()[0] or ""
+                if b and "{auftrag}" not in b:
+                    b = b.replace("{nummer}", "{nummer} – {auftrag}", 1) if "{nummer}" in b else b + " – {auftrag}"
+                    c.execute("UPDATE settings SET value=? WHERE key=?", (b, f"mail_betreff_{k}"))
+            # Korrigierte Rechnungen haben früher den Auftrag verloren: vom stornierten Original zurückholen
+            for _ in range(5):                       # auch Korrektur einer Korrektur
+                c.execute("UPDATE documents SET job_id=(SELECT o.job_id FROM documents o WHERE o.id=documents.korrektur_von) "
+                          "WHERE job_id IS NULL AND korrektur_von IS NOT NULL")
+            c.execute("INSERT INTO settings(key,value) VALUES('mail_auftrag_108','1')")
         c.execute("INSERT OR IGNORE INTO years(year) VALUES(?)", (date.today().year,))
         c.commit()
         self._seed_templates()
@@ -822,6 +834,19 @@ class Database:
         if r["land"] and r["land"] != "Österreich":
             lines.append(r["land"])
         return "\n".join(l for l in lines if l and l.strip())
+
+    @staticmethod
+    def rechnungsadresse(c):
+        """Adresse, wie sie auf Rechnungen und Angebote kommt."""
+        block = Database.address_block(c)
+        return block + "\nÖsterreich" if c is not None and c["land"] == "Österreich" else block
+
+    def kundendaten(self, d):
+        """Aktuelle Adresse und Kundennummer für eine Kopie von d. Hat der Kunde keine Adresse, bleibt, was auf d steht."""
+        c = self.one("SELECT * FROM contacts WHERE id=?", (d["contact_id"],)) if d["contact_id"] else None
+        if c is None or not ((c["strasse"] or "").strip() or (c["ort"] or "").strip()):
+            return dict(empfaenger=d["empfaenger"], kundennummer=d["kundennummer"])
+        return dict(empfaenger=self.rechnungsadresse(c), kundennummer=(c["kundennummer"] or "").strip() or d["kundennummer"])
 
     # -- Kategorien
     def categories(self, art):
@@ -1339,7 +1364,7 @@ class Database:
                     if src:
                         nd = {k: src[k] for k in ("typ", "contact_id", "empfaenger", "betreff", "einleitung",
                                                   "schluss", "anrede", "kundennummer", "vorlage_id")}
-                        nd.update(typ="Rechnung", datum=nxt, lieferdatum=nxt,
+                        nd.update(self.kundendaten(src), typ="Rechnung", datum=nxt, lieferdatum=nxt,
                                   faellig=self.default_due("Rechnung", nxt, src["contact_id"], src["vorlage_id"]))
                         items = [dict(beschreibung=i["beschreibung"], details=i["details"], menge=i["menge"],
                                       einheit=i["einheit"], preis=i["preis"], rabatt=i["rabatt"]) for i in self.document_items(src["id"])]

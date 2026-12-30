@@ -660,6 +660,7 @@ def offer_to_invoice(db, offer_id, parent):
               einleitung=tpl.get("einleitung", ""), schluss=tpl.get("schluss", ""), lieferdatum=db.leistungstag(jid),
               anrede=d["anrede"], kundennummer=d["kundennummer"], vorlage_id=tpl.get("id"), job_id=jid,
               rechnungsart=art)
+    nd.update(db.kundendaten(d))
     new_id = db.save_document(nd, items)
     db.run("UPDATE documents SET aus_angebot=? WHERE id=?", (offer_id, new_id))
     if not d["nummer"]:

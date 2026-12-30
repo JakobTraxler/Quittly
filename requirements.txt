@@ -3,6 +3,7 @@ openpyxl>=3.1
 pypdf>=4.0
 pdfminer.six>=20240706
 segno>=1.5
+spylls>=0.1.7
 cryptography>=42
 pywin32; sys_platform == "win32"
 pi-heif>=1.0; sys_platform == "win32"

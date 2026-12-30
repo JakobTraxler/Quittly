@@ -3,6 +3,19 @@ Neue Version: oben einen Eintrag ergänzen und core.VERSION anpassen."""
 import html
 
 VERSIONEN = [
+    ("1.0.8", "Dezember 2026", "Rechtschreibprüfung für E-Mails", {
+        "E-Mails": [
+            'Rechtschreibprüfung im E-Mail-Fenster: Unbekannte Wörter sind rot unterringelt, Rechtsklick zeigt Vorschläge. Eigene Wörter lassen sich aufnehmen, Namen von Kunden kennt Quittly schon',
+            'Auch im Browser rechts wird beim Schreiben geprüft',
+            '„Mit KI korrekturlesen“ prüft Rechtschreibung, Grammatik und Beistriche und zeigt die Änderungen gelb. Dein Text ändert sich erst mit „Übernehmen“',
+            'Ist ein Auftrag verknüpft, steht sein Name im Betreff. Ändern: Einstellungen → Mail, Platzhalter {auftrag}',
+        ],
+        "Rechnungen": [
+            'Beim Korrigieren einer Rechnung bleibt der Auftrag verknüpft. Im Auftrag stehen dann die stornierte und die neue Rechnung. Schon korrigierte Rechnungen werden beim ersten Start nachträglich verknüpft',
+            'Weicht ein Entwurf von den Kundendaten ab, weil du den Kunden inzwischen geändert hast, steht das unter dem Empfänger. „Übernehmen“ holt die aktuelle Adresse und Kundennummer',
+            'Beim Duplizieren, bei wiederkehrenden Rechnungen und wenn aus einem Angebot eine Rechnung wird, nimmt Quittly gleich die aktuellen Kundendaten',
+        ],
+    }),
     ("1.0.7", "Dezember 2026", "Listen selbst zusammenstellen", {
         "Listen": [
             'Jede Liste lässt sich selbst zusammenstellen: Klick neben dem Suchfeld auf „Spalten“ und hak an, was du sehen willst. Bei Rechnungen zum Beispiel Lieferdatum, Betreff, Noch offen oder Positionen',

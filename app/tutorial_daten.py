@@ -141,10 +141,12 @@ ANLEITUNGEN = [
               "Hak <b>Kopie an mich</b> an, wenn du die Mail selbst auch bekommen willst. Der Kunde sieht das nicht.",
               "Mit eingerichteter KI: Schreib dazu, was noch rein soll, und klick auf <b>Vorschlag schreiben</b>. Dein Text ändert sich erst, wenn du auf "
               "<b>Übernehmen</b> klickst.",
+              "Rot unterringelte Wörter kennt das Wörterbuch nicht: Rechtsklick zeigt Vorschläge oder nimmt das Wort auf.",
+              "Mit eingerichteter KI: <b>Mit KI korrekturlesen</b> prüft auch Grammatik und Beistriche. Änderungen sind gelb markiert.",
               "Öffne die Mail mit <b>Im Mailprogramm öffnen</b> oder <b>Im Browser rechts öffnen</b> und schick sie dort ab."])],
        "mail", [("Texte dauerhaft ändern?", "Im Fenster „Diesen Text als neue Vorlage speichern“ anhaken, oder in den Einstellungen unter „Mail“."),
                 ("Schreibt die KI falsche Beträge?", "Nein. Beträge, Nummern, Termine und Links setzt Quittly selbst ein.")],
-       ("Mail-Einstellungen", "einstellungen:Mail"), ["rechnung", "ki"], "Email versenden Outlook Gmail Webmail BCC Kopie Vorschlag Text"),
+       ("Mail-Einstellungen", "einstellungen:Mail"), ["rechnung", "ki"], "Email versenden Outlook Gmail Webmail BCC Kopie Vorschlag Text Rechtschreibung Rechtschreibprüfung Korrektur Korrekturlesen Tippfehler"),
     # ------------------------------------------------------------ Aufträge
     _a("auftrag", "Aufträge & Kunden", "Auftrag von der Anfrage bis zum Abschluss",
        "Ein Auftrag hält alles zusammen: Kunde, Termin, Angebot, Rechnung, Fahrten, Zeiten und Dateien.",

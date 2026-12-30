@@ -495,6 +495,14 @@ def _web_classes():
             m = self.createStandardContextMenu()
             for a in m.actions():
                 a.setText(_MENU.get(a.text().replace("&", ""), a.text()))
+            r = self.lastContextMenuRequest()
+            if r is not None and r.misspelledWord():             # Rechtschreibung: Vorschläge ganz oben
+                erste = m.actions()[0] if m.actions() else None
+                for s in list(r.spellCheckerSuggestions())[:5] or [""]:
+                    a = m.addAction(s or "Kein Vorschlag", lambda s=s: self.page().replaceMisspelledWord(s))
+                    a.setEnabled(bool(s))
+                    m.insertAction(erste, a)
+                m.insertSeparator(erste)
             m.setAttribute(Qt.WA_DeleteOnClose)
             m.popup(e.globalPos())
     return MailPage, WebView
@@ -538,6 +546,8 @@ class MailPanel(QWidget):
         st = self.profile.settings()
         st.setAttribute(QWebEngineSettings.JavascriptCanOpenWindows, True)
         st.setAttribute(QWebEngineSettings.LocalStorageEnabled, True)
+        self.profile.setSpellCheckLanguages(["de-AT"])
+        self.profile.setSpellCheckEnabled(self.main.db.setting("rechtschreibung", "1") == "1")
         self.profile.downloadRequested.connect(self.on_download)
         self.Page, self.View = _web_classes()
         outer = QHBoxLayout(self)

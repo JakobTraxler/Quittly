@@ -48,7 +48,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Fertige Rechnungen sind gesperrt: Änderungen nur über Storno oder Korrektur
 - Fälligkeitsdatum oder „sofort fällig“, Zahlungstext pro Rechnung änderbar
 - QR-Code zum Bezahlen (EPC/SEPA), Mahnungen, Storno/Korrektur
-- E-Mails an Kunden aus einem Fenster, auf Wunsch mit Textvorschlag der KI und Kopie an dich selbst
+- E-Mails an Kunden aus einem Fenster mit Rechtschreibprüfung, auf Wunsch mit Textvorschlag und Korrektur der KI und Kopie an dich selbst
 - Angebot → Anzahlung → Schlussrechnung mit einem Klick
 
 **Aufträge**
@@ -150,4 +150,4 @@ Quittly ist ein **Hobbyprojekt**, der Code ist großteils mit Hilfe von KI entst
 eine geänderte Version weiter, muss auch ihr Code unter dieser Lizenz offen sein.
 
 Enthaltene Teile anderer: Schrift „Jost“ (SIL Open Font License, `app/assets/fonts/OFL-Jost.txt`) und Leaflet
-(`app/assets/leaflet/LICENSE.txt`).
+(`app/assets/leaflet/LICENSE.txt`), Wörterbuch igerman98 (GPL 2 oder 3, `app/assets/woerterbuch/LIZENZ.txt`).

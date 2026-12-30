@@ -163,8 +163,7 @@ def anlass_text(db, k, w, d=None):
     if d and not d["faellig"]:
         t = _ohne_datum(t)
     t = "\n".join(z for z in t.split("\n") if not any(p in z and not w.get(p) for p in ("{uhrzeit}", "{ort}", "{passwort}", "{termin}", "{galerie}")))
-    b = _replace(db.setting(f"mail_betreff_{k}") or "", w)
-    return re.sub(r"\s+–\s*$", "", b), _replace(t, w).replace("Hallo ,", "Hallo,")
+    return betreff_text(db.setting(f"mail_betreff_{k}"), w), _replace(t, w).replace("Hallo ,", "Hallo,")
 
 
 def mail_ton(db, c):
@@ -201,6 +200,7 @@ MAIL_PLATZHALTER = [("{anrede}", "Anrede (je nach Kunde, siehe oben)"), ("{kunde
                     ("{kunde_vorname}", "Vorname des Kunden"), ("{nummer}", "Rechnungs-/Angebotsnummer"),
                     ("{betrag}", "Gesamtbetrag"), ("{datum}", "Datum des Dokuments"),
                     ("{faellig}", "fällig am / gültig bis"), ("{betreff}", "Betreff des Dokuments"),
+                    ("{auftrag}", "Name des Auftrags (fällt weg, wenn keiner verknüpft ist)"),
                     ("{name}", "dein Name"), ("{firma}", "dein Firmenname")]
 _TITEL = ("dr.", "mag.", "ing.", "di", "dipl.-ing.", "prof.", "bsc", "msc", "ba", "ma", "herr", "frau")
 
@@ -220,6 +220,7 @@ def mail_values(db, d, reminder=False):
                  "{datum}": iso_to_de(d["datum"]) if d["datum"] else "",
                  "{faellig}": iso_to_de(d["faellig"]) if d["faellig"] else "",
                  "{betreff}": d["betreff"] or "",
+                 "{auftrag}": ((db.job(d["job_id"]) or {"titel": ""})["titel"] or "").strip() if d["job_id"] else "",
                  "{dokument}": ("die Rechnung" if d["typ"] == "Rechnung" else "das Angebot")})
     return vals
 
@@ -235,6 +236,16 @@ def _namen(db, c, person):
             "{name}": own["name"] or "", "{firma}": db.setting("firmenname") or own["firma"] or own["name"] or ""}
     vals["{anrede}"] = _replace(anrede_tpl, vals)
     return vals
+
+
+def betreff_text(tpl, vals):
+    """Betreff aus der Vorlage. Fehlt eine Angabe (z. B. kein Auftrag), bleibt kein loser Strich stehen."""
+    tpl = tpl or ""
+    for k in ("{auftrag}", "{betreff}", "{firma}", "{nummer}"):
+        if k in tpl and not vals.get(k):
+            tpl = re.sub(r"\s*[–|:,-]\s*" + re.escape(k), "", tpl).replace(k, "")
+    b = re.sub(r"\s+", " ", _replace(tpl, vals)).strip()
+    return re.sub(r"^[–\s]+|\s+–$", "", b)
 
 
 def _replace(text, vals):
@@ -260,7 +271,7 @@ def mail_texts(db, d, reminder=False):
     text = db.setting(f"mail_text_{kind}") or db.setting("mail_text")
     if not d["faellig"]:
         text = _ohne_datum(text)
-    return _replace(db.setting(f"mail_betreff_{kind}"), vals), _replace(text, vals)
+    return betreff_text(db.setting(f"mail_betreff_{kind}"), vals), _replace(text, vals)
 
 
 def mail_edit_first(db, d, reminder=False):

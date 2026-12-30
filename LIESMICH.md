@@ -22,6 +22,19 @@ Mahnungen, Equipment (AfA), Fahrtenbuch, Jahresabschluss.
 Gleicher Programmcode. Auf einem Mac Python 3.13 (python.org) installieren und im Terminal `bash build_mac.sh`
 ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffnen“ (nicht signiert).
 
+## Neu in Version 1.0.8
+
+### E-Mails
+- Rechtschreibprüfung im E-Mail-Fenster: Unbekannte Wörter sind rot unterringelt, Rechtsklick zeigt Vorschläge. Eigene Wörter lassen sich aufnehmen, Namen von Kunden kennt Quittly schon
+- Auch im Browser rechts wird beim Schreiben geprüft
+- „Mit KI korrekturlesen“ prüft Rechtschreibung, Grammatik und Beistriche und zeigt die Änderungen gelb. Dein Text ändert sich erst mit „Übernehmen“
+- Ist ein Auftrag verknüpft, steht sein Name im Betreff. Ändern: Einstellungen → Mail, Platzhalter {auftrag}
+
+### Rechnungen
+- Beim Korrigieren einer Rechnung bleibt der Auftrag verknüpft. Im Auftrag stehen dann die stornierte und die neue Rechnung. Schon korrigierte Rechnungen werden beim ersten Start nachträglich verknüpft
+- Weicht ein Entwurf von den Kundendaten ab, weil du den Kunden inzwischen geändert hast, steht das unter dem Empfänger. „Übernehmen“ holt die aktuelle Adresse und Kundennummer
+- Beim Duplizieren, bei wiederkehrenden Rechnungen und wenn aus einem Angebot eine Rechnung wird, nimmt Quittly gleich die aktuellen Kundendaten
+
 ## Neu in Version 1.0.7
 
 ### Listen
@@ -591,3 +604,4 @@ Die Kennzahlen (E1a) bei den Kategorien sind vorausgefüllt – bitte vor der St
 aktuellen Ausfüllhilfe des BMF abgleichen. Sie lassen sich in den Einstellungen ändern.
 
 Schrift „Jost“: SIL Open Font License (siehe `app\assets\fonts\OFL-Jost.txt`).
+Wörterbuch: igerman98 von Björn Jacke, GPL 2 oder 3 (siehe `app\assets\woerterbuch\LIZENZ.txt`).

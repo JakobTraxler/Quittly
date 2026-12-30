@@ -2,6 +2,8 @@
 import sys
 
 if __name__ == "__main__":
+    from app.rechtschreibung import browser_vorbereiten
+    browser_vorbereiten()
     if len(sys.argv) == 3 and sys.argv[1] == "--selbsttest":      # nur für den automatischen Bau
         from app.handybelege import selbsttest
         selbsttest(sys.argv[2])

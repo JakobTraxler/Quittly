@@ -46,6 +46,7 @@ pyinstaller --noconfirm --windowed --name Quittly --collect-data pdfminer \
   --add-data "app/assets/fonts:app/assets/fonts" \
   --add-data "app/assets/leaflet:app/assets/leaflet" \
   --add-data "app/assets/anleitung:app/assets/anleitung" \
+  --add-data "app/assets/woerterbuch:app/assets/woerterbuch" \
   --add-data "app/assets/qtbase_de.qm:app/assets" \
   --add-data "app/assets/icon.png:app/assets" \
   --add-data "app/assets/adler.png:app/assets" \
@@ -73,7 +74,11 @@ fi
 rm -rf build/dmg && mkdir -p build/dmg
 cp -R dist/Quittly.app build/dmg/
 ln -s /Applications build/dmg/Programme
-hdiutil create -volname "Quittly $VERSION" -srcfolder build/dmg -ov -format UDZO dist/Quittly-Mac.dmg >/dev/null
+for versuch in 1 2 3 4 5; do      # „Resource busy“ kommt manchmal vor und ist kurz danach vorbei
+  hdiutil create -volname "Quittly $VERSION" -srcfolder build/dmg -ov -format UDZO dist/Quittly-Mac.dmg >/dev/null && break
+  [ "$versuch" = 5 ] && exit 1
+  sleep 10
+done
 
 echo
 echo "FERTIG!"

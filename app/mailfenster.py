@@ -1,22 +1,25 @@
 """Das eine E-Mail-Fenster für alles, was Quittly verschickt. Oben An und Kopie, dann Anlass, Betreff und Text.
 Ist die KI eingerichtet, schreibt sie auf Knopfdruck einen Vorschlag, den man übernimmt oder nicht. Gesendet wird nie von selbst:
 Quittly öffnet einen Entwurf im Mailprogramm oder im Browser."""
+import html
 import re
 import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QTextCursor
+from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
+                               QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QSplitter, QTextEdit, QVBoxLayout,
+                               QWidget)
 
-from . import docops
+from . import docops, rechtschreibung
 from .docops import ANLAESSE
 from .icons import icon, rich
 
 
 class _Sig(QObject):
     fertig = Signal(int, object)
+    gelesen = Signal(int, object)
 
 
 class MailFenster(QDialog):
@@ -29,6 +32,8 @@ class MailFenster(QDialog):
         self.fest = (titel or "Vorbereitete Mail", betreff or "", text) if text is not None else None
         self.nr, self.faden, self.sig = 0, None, _Sig(self)
         self.sig.fertig.connect(self._vorschlag_da)
+        self.sig.gelesen.connect(self._korrektur_da)
+        self.kor = None                              # gerade gezeigte Korrektur: (Betreff, Text) vorher und neuer Betreff
         self.kind = docops.mail_kind(doc, reminder) if doc else "eigen" if self.fest else art
         self.gesendet = False
         name = {"rechnung": "Rechnung", "angebot": "Angebot", "mahnung": "Zahlungserinnerung"}.get(self.kind)
@@ -70,17 +75,26 @@ class MailFenster(QDialog):
         f.addRow("Worum geht es?", self.anlass)
         self.betreff = QLineEdit()
         f.addRow("Betreff", self.betreff)
+        self.b_hint = QLabel()                       # einzeilige Felder können nichts unterringeln, daher als Hinweis darunter
+        self.b_hint.setObjectName("hint")
+        self.b_hint.hide()
+        f.addRow("", self.b_hint)
         lay.addLayout(f)
         # Text, rechts daneben (nur wenn gewünscht) der Vorschlag der KI
         self.teiler = QSplitter(Qt.Horizontal)
         self.text = QPlainTextEdit()
         self.text.setTabChangesFocus(True)
+        self.pruefer = rechtschreibung.Pruefer(self.text, db)
+        self.pruefer.neu.connect(self._betreff_pruefen)
+        self.betreff.textChanged.connect(self._betreff_pruefen)
         self.teiler.addWidget(self.text)
         self.rechts = QFrame()
         self.rechts.setObjectName("infoCard")
         rl = QVBoxLayout(self.rechts)
         rl.setContentsMargins(12, 10, 12, 10)
-        rl.addWidget(QLabel("<b>Vorschlag der KI</b>"))
+        self.r_titel = QLabel()
+        self.r_titel.setWordWrap(True)
+        rl.addWidget(self.r_titel)
         self.vor = QPlainTextEdit()
         self.vor.setReadOnly(True)
         rl.addWidget(self.vor, 1)
@@ -100,6 +114,7 @@ class MailFenster(QDialog):
         self.teiler.setChildrenCollapsible(False)
         lay.addWidget(self.teiler, 1)
         lay.addWidget(self._ki_zeile())
+        lay.addWidget(self.ki_status)
         if doc:
             att = Path(attachment) if attachment else docops.pdf_target(db, doc)
             lay.addWidget(QLabel(rich("clip", "Anhang: " + att.name)))
@@ -107,7 +122,16 @@ class MailFenster(QDialog):
             lay.addWidget(QLabel(rich("clip", "Anhang: " + Path(attachment).name)))
         self.save_c = QCheckBox("Diesen Text als neue Vorlage speichern")
         self.save_c.setToolTip("Namen, Nummer, Betrag und Datum werden dabei wieder zu Platzhaltern.")
-        lay.addWidget(self.save_c)
+        zeile = QHBoxLayout()
+        zeile.addWidget(self.save_c)
+        zeile.addStretch()
+        self.b_kor = QPushButton("Mit KI korrekturlesen")
+        self.b_kor.setIcon(icon("idee", "#7c3aed", 16))
+        self.b_kor.setAutoDefault(False)
+        self.b_kor.setToolTip("Prüft Rechtschreibung, Grammatik und Beistriche in Betreff und Text. Dein Text ändert sich erst mit „Übernehmen“.")
+        self.b_kor.clicked.connect(lambda: self.korrekturlesen())
+        zeile.addWidget(self.b_kor)
+        lay.addLayout(zeile)
         bb = QDialogButtonBox(QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
         # zwei Wege – der zuletzt benutzte ist hervorgehoben
@@ -207,12 +231,12 @@ class MailFenster(QDialog):
         s.setContentsMargins(0, 0, 0, 0)
         self.ki_status.setLayout(s)
         self.ki_status.hide()
-        v.addWidget(self.ki_status)
         return self.ki_box
 
     def _ki_zeigen(self):
         from . import ki as KI
         self.ki_box.setVisible(KI.aktiv() and self.kind not in ("mahnung", "eigen"))        # Mahnungen: nur der feste Text
+        self.b_kor.setVisible(KI.aktiv())
         self.ki_status.hide()
 
     def _sage(self, t, laeuft=False):
@@ -220,7 +244,7 @@ class MailFenster(QDialog):
         self.ki_bar.setVisible(laeuft)
         self.b_stop.setVisible(laeuft)
         self.ki_status.setVisible(bool(t))
-        for b in (self.b_ki, self.b_neu):
+        for b in (self.b_ki, self.b_neu, self.b_kor):
             b.setEnabled(not laeuft)
 
     def vorschlagen(self, anders=False):
@@ -257,11 +281,79 @@ class MailFenster(QDialog):
             return
         self._sage("")
         w = self._werte()
-        self.vor.setPlainText(docops.mail_rahmen(self.db, self.c, w, docops._replace(e, w), self.du.currentData(), self.art.currentData()))
+        self.kor = None
+        self._rechts(docops.mail_rahmen(self.db, self.c, w, docops._replace(e, w), self.du.currentData(), self.art.currentData()),
+                     "<b>Vorschlag der KI</b>")
+
+    def _rechts(self, text, titel, stellen=()):
+        self.vor.setPlainText(text)
+        self.r_titel.setText(titel)
+        self.b_neu.setVisible(self.kor is None)
+        gelb, sel = QTextCharFormat(), []
+        gelb.setBackground(QColor(253, 224, 71, 130))
+        for a, e in stellen:
+            s = QTextEdit.ExtraSelection()
+            s.cursor = QTextCursor(self.vor.document())
+            s.cursor.setPosition(min(a, len(text)))
+            s.cursor.setPosition(min(e, len(text)), QTextCursor.KeepAnchor)
+            s.format = gelb
+            sel.append(s)
+        self.vor.setExtraSelections(sel)
         neu = not self.rechts.isVisible()
         self.rechts.show()
         if neu:
             self.teiler.setSizes([500, 500])
+
+    # ------------------------------------------------------------ Rechtschreibung
+    def _betreff_pruefen(self, *_):
+        w = list(dict.fromkeys(x[2] for x in self.pruefer.falsche(self.betreff.text())))
+        self.b_hint.setText("Bitte prüfen: " + ", ".join(f"„{x}“" for x in w[:5]))
+        self.b_hint.setVisible(bool(w))
+
+    def korrekturlesen(self):
+        from . import ki as KI
+        if self.faden is not None or not self.text.toPlainText().strip():
+            return
+        self.nr += 1
+        nr, b, t = self.nr, self.betreff.text(), self.text.toPlainText()
+        namen = rechtschreibung.namen(self.db) | rechtschreibung.eigene(self.db)
+
+        def lauf():
+            try:
+                # Betreff und Text in einem Zug: die erste Zeile ist der Betreff
+                neu, stellen = KI.korrekturlesen((b.strip() or "–") + "\n\n" + t, namen, lambda: nr == self.nr)
+                e = (b, t, neu, stellen)
+            except Exception as x:  # noqa: BLE001
+                e = x
+            try:
+                self.sig.gelesen.emit(nr, e)
+            except RuntimeError:
+                pass
+        self.faden = threading.Thread(target=lauf, daemon=True)
+        self._sage("Die KI liest Korrektur … Dein Text bleibt, wie er ist.", True)
+        self.faden.start()
+
+    def _korrektur_da(self, nr, e):
+        if nr != self.nr:
+            return
+        self.faden = None
+        if isinstance(e, Exception):
+            self._sage(f"{e} Dein Text ist unverändert.")
+            return
+        b, t, neu, stellen = e
+        kopf, _, text = neu.partition("\n\n")
+        kopf = b.strip() if not b.strip() else kopf.strip()
+        if text == t and kopf == b.strip():
+            self.rechts.hide()
+            self._sage("Die KI hat keine Fehler gefunden.")
+            return
+        self._sage("")
+        ab = len(neu) - len(text)
+        self.kor = (b, t, kopf)
+        n = len(stellen)
+        self._rechts(text, f"<b>Korrigiert von der KI</b> · {n} {'Stelle' if n == 1 else 'Stellen'}, gelb markiert"
+                     + (f"<br>Betreff: <b>{html.escape(kopf)}</b>" if kopf != b.strip() else ""),
+                     [(max(x - ab, 0), y - ab) for x, y in stellen if y > ab])
 
     def _abbrechen(self):
         if self.faden is None:
@@ -273,6 +365,15 @@ class MailFenster(QDialog):
         self._sage("")
 
     def uebernehmen(self):
+        if self.kor:
+            b, t, kopf = self.kor
+            self.kor = None
+            if (self.betreff.text(), self.text.toPlainText()) != (b, t):
+                self.rechts.hide()
+                self._sage("Du hast den Text inzwischen geändert. Lass ihn bitte noch einmal korrekturlesen.")
+                return
+            if kopf != b.strip():
+                self.betreff.setText(kopf)
         c = self.text.textCursor()                   # so bleibt Strg+Z möglich
         c.select(QTextCursor.Document)
         c.insertText(self.vor.toPlainText())

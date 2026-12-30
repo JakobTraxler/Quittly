@@ -992,7 +992,24 @@ class DocumentDialog(QDialog):
         kr.addWidget(btn_new)
         top.addLayout(kr, 0, 1)
         top.addWidget(QLabel("Empfänger"), 1, 0, Qt.AlignTop)
-        top.addWidget(self.empf, 1, 1, 3, 1, Qt.AlignTop)
+        ev = QVBoxLayout()
+        ev.setSpacing(4)
+        ev.addWidget(self.empf)
+        self.kd_box = QWidget()                      # Kunde inzwischen geändert? Dann mit einem Klick übernehmen
+        kh = QHBoxLayout(self.kd_box)
+        kh.setContentsMargins(0, 0, 0, 0)
+        self.kd_lbl = QLabel()
+        self.kd_lbl.setObjectName("hint")
+        self.kd_btn = QPushButton("Übernehmen")
+        self.kd_btn.setAutoDefault(False)
+        self.kd_btn.clicked.connect(lambda *_: self.kundendaten_nehmen())
+        kh.addWidget(self.kd_lbl)
+        kh.addWidget(self.kd_btn)
+        kh.addStretch()
+        self.kd_box.hide()
+        ev.addWidget(self.kd_box)
+        ev.addStretch()
+        top.addLayout(ev, 1, 1, 3, 1)
         g2 = QFormLayout()
         name_nr = "Rechnungsnummer" if re_ else "Angebotsnummer"
         if self.draft:
@@ -1289,6 +1306,10 @@ class DocumentDialog(QDialog):
                 w.textChanged.connect(self.timer.start)
             for w in (self.datum, self.liefer, self.faellig):
                 w.dateChanged.connect(self.timer.start)
+        if not self.readonly:
+            self.empf.textChanged.connect(self.kundendaten_pruefen)
+            self.kdnr.textChanged.connect(self.kundendaten_pruefen)
+            self.kundendaten_pruefen()
         self.head_title = title
         self.faellig_on.toggled.connect(self.due_changed)
         for w in (self.datum, self.faellig):
@@ -1366,12 +1387,10 @@ class DocumentDialog(QDialog):
     def on_customer(self):
         cid = self.kunde.currentData()
         if not cid:
+            self.kundendaten_pruefen()
             return
         c = self.db.one("SELECT * FROM contacts WHERE id=?", (cid,))
-        block = self.db.address_block(c)
-        if c["land"] == "Österreich":
-            block += "\nÖsterreich"
-        self.empf.setPlainText(block)
+        self.empf.setPlainText(self.db.rechnungsadresse(c))
         self.kdnr.setText(c["kundennummer"] or "")
         days = self.db.payment_days(cid)
         if days and not self.readonly:
@@ -1379,6 +1398,37 @@ class DocumentDialog(QDialog):
             self.faellig_on.setChecked(True)
             self.faellig.setDate(self.datum.date().addDays(self.tage))
         self.doc_suggestions()
+
+    def _kundendaten(self):
+        """(Adresse, Kundennummer) laut Kontakt oder None, wenn dort keine Adresse steht."""
+        cid = self.kunde.currentData()
+        c = self.db.one("SELECT * FROM contacts WHERE id=?", (cid,)) if cid else None
+        if c is None or not ((c["strasse"] or "").strip() or (c["ort"] or "").strip()):
+            return None
+        return self.db.rechnungsadresse(c), (c["kundennummer"] or "").strip()
+
+    def kundendaten_pruefen(self, *_):
+        """Weicht der Entwurf von den Kundendaten ab? Nur ein Hinweis, vielleicht ist es Absicht."""
+        k = None if self.readonly else self._kundendaten()
+
+        def glatt(t):
+            return [" ".join(z.split()) for z in t.split("\n") if z.strip() and z.strip() != "Österreich"]
+        was = []
+        if k and glatt(self.empf.toPlainText()) != glatt(k[0]):
+            was.append("Adresse")
+        if k and k[1] and self.kdnr.text().strip() != k[1]:
+            was.append("Kundennummer")
+        self.kd_box.setVisible(bool(was))
+        if was:
+            self.kd_lbl.setText(" und ".join(was) + (" stimmt" if len(was) == 1 else " stimmen") + " nicht mit den Kundendaten überein.")
+            self.kd_btn.setToolTip("Laut Kunde:\n" + k[0] + (f"\nKundennummer {k[1]}" if k[1] else ""))
+
+    def kundendaten_nehmen(self):
+        k = self._kundendaten()
+        if k:
+            self.empf.setPlainText(k[0])
+            if k[1]:
+                self.kdnr.setText(k[1])
 
     def doc_suggestions(self, *_):
         """Vorschläge: passenden Auftrag wählen, Positionen aus dem Auftrag übernehmen."""
