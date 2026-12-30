@@ -84,6 +84,8 @@ class JobsTab(QWidget):
         self.lf.changed.connect(self.refresh)
         lay.addWidget(self.lf)
         self.table = make_table(self.COLS)
+        from . import spalten
+        spalten.einrichten(self.table, "auftraege", main, self.refresh, bar, self.search, ende=[7])
         self.table._defaults.update({0: 92, 1: 180, 2: 150, 3: 120, 4: 168, 5: 96, 6: 245})
         self.table.doubleClicked.connect(self.double)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)

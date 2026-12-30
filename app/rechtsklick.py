@@ -36,7 +36,10 @@ def zeilentext(view, idx):
     if isinstance(view, QListView):
         return idx.data(Qt.DisplayRole) or ""
     m, out = view.model(), []
-    for c in range(m.columnCount(idx.parent())):
+    spalten = list(range(m.columnCount(idx.parent())))
+    if isinstance(view, QTableView):                 # so, wie man sie sieht (Spalten lassen sich verschieben)
+        spalten.sort(key=view.horizontalHeader().visualIndex)
+    for c in spalten:
         if isinstance(view, QTableView) and view.isColumnHidden(c):
             continue
         t = m.index(idx.row(), c, idx.parent()).data(Qt.DisplayRole)

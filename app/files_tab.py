@@ -85,6 +85,8 @@ class FilesTab(QWidget):
         self.table = self.files.table
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table._defaults[0] = 320
+        from . import spalten
+        spalten.einrichten(self.table, "dateien", main, self.fill_files, bar, self.search)
         self.table.doubleClicked.connect(self.open_selected)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._file_menu)

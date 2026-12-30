@@ -25,6 +25,7 @@ ACCENT = "#E74011"
 GREEN = "#16a34a"
 RED = "#dc2626"
 MUTED = "#6b7280"
+from . import spalten  # noqa: E402
 from .tablekit import SORT, SortItem  # noqa: E402,F401
 
 
@@ -130,10 +131,10 @@ def _fest(t, c):
 def _auto_widths(t):
     """Spalten so breit wie nötig. Wird es eng, geben nur Textspalten nach; ist Platz übrig, bekommen sie ihn."""
     n = t.columnCount()
-    sicht = [c for c in range(n) if not t.isColumnHidden(c)]
+    h = t.horizontalHeader()
+    sicht = sorted((c for c in range(n) if not t.isColumnHidden(c)), key=h.visualIndex)
     if not sicht:
         return
-    h = t.horizontalHeader()
     t.setProperty("restoring", True)
     breit, fest = {}, set()
     pfeil = h.sortIndicatorSection()
@@ -183,10 +184,15 @@ def _auto_widths(t):
 
 def _apply_widths(t):
     saved = _settings().value(f"breite/{t.objectName()}")
-    if saved and len(saved) == t.columnCount():
+    if saved and len(saved) <= t.columnCount():
         t.setProperty("restoring", True)
-        for c, w in enumerate(saved[:-1]):          # letzte Spalte füllt immer den Rest aus
-            t.setColumnWidth(c, max(int(w), t.sizeHintForColumn(c) + 8 if _fest(t, c)[0] else 0))
+        for c in range(t.columnCount()):            # die ganz rechte Spalte füllt danach den Rest aus
+            if t.isColumnHidden(c):
+                continue
+            w = int(saved[c]) if c < len(saved) else 0
+            if w < 20:                              # war beim Merken ausgeblendet
+                w = min(max(t.sizeHintForColumn(c) + 8, t.horizontalHeader().sectionSizeHint(c)), 320)
+            t.setColumnWidth(c, max(w, t.sizeHintForColumn(c) + 8 if _fest(t, c)[0] else 0))
         t.setProperty("restoring", False)
         _refit_last(t)
     else:
@@ -199,7 +205,7 @@ def _refit_last(t, mindestens=60):
     h = t.horizontalHeader()
     t.setProperty("restoring", True)
     h.setStretchLastSection(False)
-    c = max([c for c in range(t.columnCount()) if not t.isColumnHidden(c)] or [0])
+    c = max([c for c in range(t.columnCount()) if not t.isColumnHidden(c)] or [0], key=h.visualIndex)
     if sum(t.columnWidth(k) for k in range(t.columnCount()) if k != c and not t.isColumnHidden(k)) + mindestens <= t.viewport().width():
         t.setColumnWidth(c, mindestens)
         h.setStretchLastSection(True)
@@ -258,6 +264,8 @@ class Filling:
         if n is not None:
             self.t.setRowCount(n)
             self.t._fill_n = None
+        if hasattr(self.t, "_sp"):
+            self.t._sp.fuellen()
         self.t.setUpdatesEnabled(True)
         self.t.blockSignals(False)
         grouped = bool(getattr(self.t, "_grouped", False))
@@ -1198,6 +1206,7 @@ class BuchungenTab(QWidget):
         self.table.doubleClicked.connect(self.double)
         # Kategorie: Text in der Zelle, Dropdown erst beim Anklicken (viel schneller als ein Dropdown pro Zeile)
         self.table.setItemDelegateForColumn(4, CategoryDelegate(self))
+        spalten.einrichten(self.table, "buchungen", main, self.refresh, bar, self.search, ende=[9])
         # Beleg (PDF/Foto) direkt auf eine Buchungszeile ziehen
         self.table.setAcceptDrops(True)
         self.table.viewport().setAcceptDrops(True)
@@ -1730,6 +1739,7 @@ class EquipmentTab(QWidget):
         t.itemExpanded.connect(lambda it: self.remember(it, True))
         t.itemCollapsed.connect(lambda it: self.remember(it, False))
         self.tree = t
+        spalten.einrichten(t, "equipment", main, self.refresh, bar, self.search, ende=[9])
         lay.addWidget(t)
         self.sum = QLabel()
         self.sum.setAlignment(Qt.AlignRight)
@@ -1874,6 +1884,7 @@ class EquipmentTab(QWidget):
                 it.setTextAlignment(c, Qt.AlignRight | Qt.AlignVCenter)
                 it.setForeground(c, purple)
             it.setExpanded((path or "_ohne") not in collapsed)
+        t._sp.fuellen_baum(self.EID, T.d("#9ca3af"))
         self._filling = False
         self._breiten()
         self.sum.setText(f"{int(n)} {'Teil' if n == 1 else 'Teile'}  ·  Anschaffungswert {eur(wert)}  ·  steuerlicher Restwert Ende {y}: {eur(rest)}")
@@ -1892,11 +1903,10 @@ class EquipmentTab(QWidget):
                 lauf(it.child(i))
         for i in range(t.topLevelItemCount()):
             lauf(t.topLevelItem(i))
-        for c in range(1, len(self.COLS) - 1):
-            if t.isColumnHidden(c):
-                continue
+        sicht = sorted((c for c in range(1, t.columnCount()) if not t.isColumnHidden(c)), key=h.visualIndex)
+        for c in sicht[:-1]:
             w = max([h.sectionSizeHint(c)] + [fm.horizontalAdvance(it.text(c)) * 11 // 10 + (24 if c != 7 else 44) for it in alle if it.text(c)])
-            t.setColumnWidth(c, min(w, 200) if c == 6 else w)
+            t.setColumnWidth(c, min(w, 200) if c == 6 or c >= len(self.COLS) else w)
             rest -= t.columnWidth(c)
         t.setColumnWidth(0, max(200, min(rest - 90, 460)))
 
@@ -2179,6 +2189,7 @@ class DocumentsTab(QWidget):
         self.table = make_table(self.COLS)
         self.table.horizontalHeaderItem(3).setText("Datum")
         self.table.horizontalHeaderItem(4).setText("Fällig / gültig")
+        spalten.einrichten(self.table, "rechnungen", main, self.refresh, bar, self.search, ende=[9], namen={9: "Knöpfe (PDF, Mail, Ordner)"})
         self.table._defaults[1] = 250
         self.table._defaults[6] = 158
         self.table._defaults[8] = 170
@@ -2782,6 +2793,7 @@ class ProductsTab(QWidget):
         bar.addWidget(self.search)
         lay.addLayout(bar)
         self.table = make_table(["Name", "Details (2. Zeile)", "Preisart", "Preis"])
+        spalten.einrichten(self.table, "produkte", main, self.refresh, bar, self.search, ende=[3])
         self.table.doubleClicked.connect(self.edit)
         row_menu(self.table, lambda m, ids: (m.addAction("Bearbeiten", self.edit), m.addSeparator(),
                                              m.addAction(f"Löschen ({len(ids)})" if len(ids) > 1 else "Löschen",
@@ -2873,6 +2885,7 @@ class ContactsTab(QWidget):
         self.dup.setVisible(False)
         lay.addWidget(self.dup)
         self.table = make_table(["Typ", "Firma / Name", "Kd.-Nr.", "Adresse", "E-Mail", "Telefon", "Notiz"])
+        spalten.einrichten(self.table, "kontakte", main, self.refresh, bar, self.search, ende=[6])
         self.table.doubleClicked.connect(self.edit)
         row_menu(self.table, self.context, [("+ Kunde", lambda: self.new("Kunde")), ("+ Lieferant", lambda: self.new("Lieferant"))])
         lay.addWidget(self.table)
@@ -2993,6 +3006,7 @@ class TripsTab(QWidget):
         self.table.doubleClicked.connect(self.double)
         from .dnd import enable_row_drag
         enable_row_drag(self.table, "trip")
+        spalten.einrichten(self.table, "fahrten", main, self.refresh, bar, self.search, ende=[8])
         row_menu(self.table, self.context, [("+ Fahrt", self.new)])
         self.table.sortItems(0, Qt.DescendingOrder)
         lay.addWidget(self.table)

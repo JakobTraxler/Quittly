@@ -70,6 +70,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Kilometergeld, Fahrten als Rechnungsposition übernehmen
 
 **Komfort**
+- Listen selbst zusammenstellen: Spalten anhaken und in die gewünschte Reihenfolge ziehen
 - Eingebaute Anleitungen mit Bildern und Suche: jede Funktion Schritt für Schritt, mit eigenem Bereich im Menü
 - Überall suchen (Strg+K), frei belegbare Tastenkürzel, helles & dunkles Design, eigene Farben und Symbole
 - Filter nach Monat, Quartal, Kunde, Status und Kategorie – mit Summen und Gruppierung nach Monaten

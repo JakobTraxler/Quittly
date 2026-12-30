@@ -3,6 +3,17 @@ Neue Version: oben einen Eintrag ergänzen und core.VERSION anpassen."""
 import html
 
 VERSIONEN = [
+    ("1.0.7", "Dezember 2026", "Listen selbst zusammenstellen", {
+        "Listen": [
+            'Jede Liste lässt sich selbst zusammenstellen: Klick neben dem Suchfeld auf „Spalten“ und hak an, was du sehen willst. Bei Rechnungen zum Beispiel Lieferdatum, Betreff, Noch offen oder Positionen',
+            'Reihenfolge durch Ziehen ändern, im Fenster oder direkt an der Überschrift. Quittly merkt sich alles pro Liste',
+            'Gilt für Aufträge, Rechnungen, Kontakte, Buchungen, Fahrten, Equipment, Produkte und Dokumente. Ohne Auswahl bleibt alles wie bisher',
+        ],
+        "Fahrten": [
+            'In der Rechnung lässt sich mit „+ Fahrt“ direkt eine neue Fahrt anlegen. Sie steht gleich als Position in der Rechnung und auch im Fahrtenbuch',
+            'Entfernst du eine Fahrt wieder aus der Rechnung, gilt sie im Fahrtenbuch wieder als offen',
+        ],
+    }),
     ("1.0.6", "Dezember 2026", "Anleitungen im Menü", {
         "Anleitungen": [
             'Die Anleitungen haben jetzt einen eigenen Punkt im Menü, direkt unter dem Steuer-Wiki. In den Einstellungen sind sie dafür weg',

@@ -22,6 +22,17 @@ Mahnungen, Equipment (AfA), Fahrtenbuch, Jahresabschluss.
 Gleicher Programmcode. Auf einem Mac Python 3.13 (python.org) installieren und im Terminal `bash build_mac.sh`
 ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffnen“ (nicht signiert).
 
+## Neu in Version 1.0.7
+
+### Listen
+- Jede Liste lässt sich selbst zusammenstellen: Klick neben dem Suchfeld auf „Spalten“ und hak an, was du sehen willst. Bei Rechnungen zum Beispiel Lieferdatum, Betreff, Noch offen oder Positionen
+- Reihenfolge durch Ziehen ändern, im Fenster oder direkt an der Überschrift. Quittly merkt sich alles pro Liste
+- Gilt für Aufträge, Rechnungen, Kontakte, Buchungen, Fahrten, Equipment, Produkte und Dokumente. Ohne Auswahl bleibt alles wie bisher
+
+### Fahrten
+- In der Rechnung lässt sich mit „+ Fahrt“ direkt eine neue Fahrt anlegen. Sie steht gleich als Position in der Rechnung und auch im Fahrtenbuch
+- Entfernst du eine Fahrt wieder aus der Rechnung, gilt sie im Fahrtenbuch wieder als offen
+
 ## Neu in Version 1.0.6
 
 ### Anleitungen

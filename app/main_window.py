@@ -136,6 +136,8 @@ QPushButton#filterChip:checked { background: #2563eb; border-color: #2563eb; col
 QPushButton#filterChip[warn="true"] { border-color: #fcd34d; color: #b45309; font-weight: 600; }
 QPushButton#filterChip[warn="true"]:checked { background: #b45309; border-color: #b45309; color: white; }
 QToolButton#moreBtn { background: white; border: 1px solid #dfe2e7; border-radius: 8px; padding: 6px 12px; color: #374151; }
+QToolButton#spaltenKnopf { background: white; border: 1px solid #dfe2e7; border-radius: 8px; padding: 6px 10px; color: #374151; }
+QToolButton#spaltenKnopf:hover { border-color: #9ca3af; }
 QToolButton#moreBtn::menu-indicator { image: none; width: 0; }
 QToolButton#iconPick { background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 2px;
     min-width: 26px; min-height: 24px; }

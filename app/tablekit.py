@@ -89,7 +89,9 @@ def apply(t):
     hidden = s.value(f"tabelle/{key}/versteckt") or []
     if isinstance(hidden, str):
         hidden = [hidden]
-    for c in range(t.columnCount()):
+    if hasattr(t, "_sp"):
+        t._sp.anwenden()
+    for c in range(t.columnCount() if not hasattr(t, "_sp") else 0):
         want = str(c) in [str(x) for x in hidden]
         if isinstance(t, QTreeWidget):
             t.setColumnHidden(c, want)
@@ -127,8 +129,14 @@ def menu(t, pos):
         if s.value(f"tabelle/{key}/sortierung"):
             m.addAction("Standard-Sortierung entfernen", lambda: s.remove(f"tabelle/{key}/sortierung"))
         m.addSeparator()
-    sub = m.addMenu("Spalten ein-/ausblenden")
-    for c, name in enumerate(heads):
+    if hasattr(t, "_sp"):
+        m.addAction("Spalten auswählen …", t._sp.fenster)
+        sichtbar, folge = t._sp.stand()
+        if 0 <= col < len(heads) and len(sichtbar) > 1 and not (t._sp.baum and col == 0):
+            k = t._sp.ids()[col]
+            m.addAction(f"„{t._sp.titel(col).replace('&', '&&')}“ ausblenden", lambda: t._sp.setzen(sichtbar - {k}, folge))
+    sub = m.addMenu("Spalten ein-/ausblenden") if not hasattr(t, "_sp") else None
+    for c, name in enumerate(heads if sub else []):
         if not name.strip():
             continue
         a = sub.addAction(name.replace("&", "&&"))
@@ -183,7 +191,8 @@ def enhance(t):
     h.customContextMenuRequested.connect(lambda pos: menu(t, pos))
     tip = h.toolTip()
     if "Rechtsklick" not in tip:
-        h.setToolTip((tip + " · " if tip else "") + "Rechtsklick = Standard-Sortierung, Spalten ein-/ausblenden")
+        h.setToolTip((tip + " · " if tip else "") + ("Rechtsklick = Spalten auswählen, Standard-Sortierung" if hasattr(t, "_sp") else
+                                                      "Rechtsklick = Standard-Sortierung, Spalten ein-/ausblenden"))
 
 
 class _Filter(QObject):

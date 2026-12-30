@@ -1088,11 +1088,20 @@ class DocumentDialog(QDialog):
         self.prod_menu = QMenu(self)
         self.prod_menu.aboutToShow.connect(self.fill_products)
         self.btn_prod.setMenu(self.prod_menu)
-        self.btn_trip = QPushButton("+ Aus Fahrtenbuch")
+        if re_:                                     # im Angebot nicht: Die Fahrt gab es dann noch gar nicht
+            self.btn_trip = QToolButton()
+            self.btn_trip.setText("+ Fahrt ▾")
+            self.btn_trip.setPopupMode(QToolButton.InstantPopup)
+            tm = QMenu(self)
+            tm.addAction("Neue Fahrt anlegen …", self.new_trip)
+            tm.addAction("Aus Fahrtenbuch …", self.add_trips)
+            self.btn_trip.setMenu(tm)
+        else:
+            self.btn_trip = QPushButton("+ Aus Fahrtenbuch")
+            self.btn_trip.clicked.connect(lambda *_: self.add_trips())
         self.btn_trip.setToolTip("Fahrten als Position übernehmen (km × km-Satz für Kunden, Kalkulation & Produkte → "
                                  "Grunddaten)")
-        self.btn_trip.clicked.connect(self.add_trips)
-        self._pending_trips = []
+        self._pending_trips, self._free_trips = [], []
         self.btn_rab = QPushButton("Rabatt …")
         self.btn_rab.setToolTip("Rabatt in % oder € als eigene Zeile – der Kunde sieht ihn auf der Rechnung")
         self.btn_rab.clicked.connect(lambda *_: self.rabatt())
@@ -1267,7 +1276,7 @@ class DocumentDialog(QDialog):
         self.recalc()
         if self.readonly:
             for w in (self.kunde, self.empf, self.kdnr, self.datum, self.liefer, self.faellig, self.faellig_on, self.betreff,
-                      self.anrede, self.einl, self.schluss, self.btn_add, self.btn_prod, self.btn_rab, self.btn_del, self.btn_up,
+                      self.anrede, self.einl, self.schluss, self.btn_add, self.btn_prod, self.btn_trip, self.btn_rab, self.btn_del, self.btn_up,
                       self.btn_down, btn_new, self.vorlage):
                 w.setEnabled(False)
             self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -1493,8 +1502,22 @@ class DocumentDialog(QDialog):
     def del_row(self):
         r = self.table.currentRow()
         if r >= 0:
+            text = self.table.item(r, 0).text().strip() if self.table.item(r, 0) else ""
             self.table.removeRow(r)
+            self._fahrt_frei(text)
             self.recalc()
+
+    def _fahrt_frei(self, text):
+        """Fahrt-Position entfernt: Die Fahrt gilt wieder als offen und lässt sich später verrechnen."""
+        schon = [t["id"] for t in self.db.q("SELECT id FROM trips WHERE rechnung_id=?", (self.did,))] if self.did else []
+        for tid in self._pending_trips + [i for i in schon if i not in self._free_trips]:
+            t = self.db.one("SELECT * FROM trips WHERE id=?", (tid,))
+            if t and self.db.trip_item(t)["beschreibung"] == text:
+                if tid in self._pending_trips:
+                    self._pending_trips.remove(tid)
+                else:
+                    self._free_trips.append(tid)
+                return
 
     def eventFilter(self, obj, ev):
         from PySide6.QtCore import QEvent
@@ -1631,6 +1654,9 @@ class DocumentDialog(QDialog):
             docops.rerender_final(self.db, self.did)
             if self.typ == "Rechnung":
                 self.db.refresh_payment_status(self.did)
+        for tid in self._free_trips:
+            self.db.run("UPDATE trips SET rechnung_id=NULL WHERE id=? AND rechnung_id=?", (tid, self.did))
+        self._free_trips = []
         if self.typ == "Rechnung":                 # übernommene Fahrten als verrechnet markieren
             for tid in self._pending_trips:
                 self.db.run("UPDATE trips SET rechnung_id=? WHERE id=? AND rechnung_id IS NULL", (self.did, tid))
@@ -1712,7 +1738,8 @@ class DocumentDialog(QDialog):
         cid, jid = self.kunde.currentData(), self.job_cb.currentData()
         trips = [t for t in db.trips() if not t["rechnung_id"] and t["id"] not in self._pending_trips]
         if not trips:
-            QMessageBox.information(self, "Fahrtenbuch", "Keine offenen (noch nicht verrechneten) Fahrten vorhanden.")
+            QMessageBox.information(self, "Fahrtenbuch", "Keine offenen (noch nicht verrechneten) Fahrten vorhanden."
+                                    + (" Mit „Neue Fahrt anlegen …“ kannst du gleich eine erfassen." if self.typ == "Rechnung" else ""))
             return
         names = {c["id"]: db.contact_label(c) for c in db.contacts()}
         trips.sort(key=lambda t: (not ((jid and t["job_id"] == jid) or (cid and t["contact_id"] == cid)),
@@ -1732,14 +1759,34 @@ class DocumentDialog(QDialog):
                            ok_text="Übernehmen")
         if not dlg.exec():
             return
-        for r in dlg.result:
-            t = db.one("SELECT * FROM trips WHERE id=?", (r["_id"],))
-            it = db.trip_item(t)
+        self._fahrten_rein([r["_id"] for r in dlg.result])
+
+    def _fahrten_rein(self, tids):
+        """Fahrten als Positionen einfügen (km × km-Satz für Kunden)."""
+        for tid in tids:
+            it = self.db.trip_item(self.db.one("SELECT * FROM trips WHERE id=?", (tid,)))
             if self.table.rowCount() == 1 and not self.table.item(0, 0).text().strip():
                 self.table.setRowCount(0)
-            self.add_row(it["beschreibung"], it["details"], it["menge"], it["einheit"], it["preis"])
-            self._pending_trips.append(t["id"])
+            self.add_row(it["beschreibung"], it["details"], it["menge"], it["einheit"], it["preis"], at=self._vor_rabatt())
+            self._pending_trips.append(tid)
         self.recalc()
+
+    def new_trip(self):
+        """Neue Fahrt anlegen: Sie steht danach im Fahrtenbuch und gleich als Position in dieser Rechnung."""
+        db, jid, cid = self.db, self.job_cb.currentData(), self.kunde.currentData()
+        j = db.job(jid) if jid else None
+        cid = cid or (j["contact_id"] if j else None)
+        ziel = ((j["ort"] if j else "") or "").strip()
+        c = db.one("SELECT * FROM contacts WHERE id=?", (cid,)) if cid and not ziel else None
+        if c:
+            ziel = ", ".join(x for x in ((c["strasse"] or "").strip(), f"{c['plz'] or ''} {c['ort'] or ''}".strip()) if x)
+        dlg = TripDialog(db, None, self, job_id=jid, ziel=ziel, contact_id=cid)
+        dlg.zweck.setText(((j["titel"] if j else "") or self.betreff.text()).strip())
+        dlg.datum.setDate(self.liefer.date())
+        dlg.priv.setChecked(False)                  # wird verrechnet, ist also betrieblich
+        dlg.priv.setVisible(False)
+        if dlg.exec():
+            self._fahrten_rein(dlg.tids)
 
     # -- Vorschau
     def update_preview(self):

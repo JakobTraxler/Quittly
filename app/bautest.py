@@ -11,7 +11,7 @@ from pathlib import Path
 MODULE = ("abgleich auswahllisten backup bildlesen bildvorlage changelog core datefield dialogs dnd docops erkennung export files_tab "
           "folder_browser freilayout handybelege hilfe hotkeys icons imaging importer importfenster jobcal jobs kalkulation ki kiarbeit "
           "kontostand kundenakte listfilter mailfenster mailpanel main_window menueband nummern nummernformat pdf_rechnung preview "
-          "rechtsklick routemap sevdesk tablekit tabs testkopie theme timer tutorial tutorial_daten updater vault vorlagen vorlageneditor vorlagenimport "
+          "rechtsklick routemap sevdesk spalten tablekit tabs testkopie theme timer tutorial tutorial_daten updater vault vorlagen vorlageneditor vorlagenimport "
           "wiki wiki_daten").split()
 
 
