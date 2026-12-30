@@ -103,7 +103,8 @@ jobs:
 
   release:
     needs: [version, windows, mac]
-    if: always() && needs.version.outputs.neu == 'true' && needs.windows.result == 'success'
+    # von Hand gestartet: Dateien zur schon vorhandenen Version nachreichen
+    if: always() && (needs.version.outputs.neu == 'true' || github.event_name == 'workflow_dispatch') && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
