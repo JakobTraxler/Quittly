@@ -499,7 +499,7 @@ class MainWindow(QMainWindow):
         self.brand.setText(T.wordmark() if name == "Quittly" else name)
         self.brand_sub.setText(firma or "Einnahmen · Ausgaben · Rechnungen")
         ic = self.db.resolve(self.db.setting("app_icon"))
-        pm = QPixmap(str(ic)) if ic else T.app_pixmap(512)        # Adler in der Farbe des Farbschemas
+        pm = QPixmap(str(ic)) if ic else T.app_pixmap(512)        # Icon in der Farbe des Farbschemas
         qicon = QIcon(pm) if ic else T.app_icon()
         self.setWindowIcon(qicon)
         if sys.platform == "darwin":            # Dock: Apple-Icon-Raster, sonst wirkt das Icon zu groß
@@ -1048,8 +1048,7 @@ class _ComboPolish(QObject):
 
 
 def run():
-    # Karte (Qt WebEngine) wird erst beim ersten Kartenklick geladen – spart 1–2 s beim Start.
-    # Dafür muss diese Einstellung vor QApplication gesetzt sein.
+    # Karte und Webmail laden erst beim ersten Öffnen. Die Einstellung braucht nur die Linux-Ansicht (web_qt).
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setApplicationName("Quittly")

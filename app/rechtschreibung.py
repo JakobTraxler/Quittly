@@ -1,7 +1,6 @@
 """Rechtschreibprüfung ohne Internet und ohne KI, mit dem österreichischen Wörterbuch igerman98 (GPL, siehe assets/woerterbuch).
 
 Unbekannte Wörter werden rot unterringelt, Rechtsklick zeigt Vorschläge. Das Wörterbuch wird erst geladen, wenn ein Textfeld es braucht."""
-import os
 import re
 import threading
 from pathlib import Path
@@ -17,11 +16,6 @@ EXTRA = set("""quittly fotoshooting fotoshootings shooting shootings portrait po
 link links instagram facebook whatsapp wetransfer dropbox onedrive google paypal iban bic uid bilddateien fotobox fotobuch fotobücher making of
 getting ready save the date afterwedding aftershow dj event events catering lg mfg bzgl inkl exkl zzgl usw bzw ca nr tel ok okay
 servus baba pfiat griaß eur ust kleinunternehmer kleinunternehmerregelung""".split())
-
-
-def browser_vorbereiten():
-    """Vor dem ersten Browserfenster aufrufen: sagt dem Browser, wo sein Wörterbuch liegt."""
-    os.environ.setdefault("QTWEBENGINE_DICTIONARIES_PATH", str(ORDNER))
 
 
 class _Woerterbuch:

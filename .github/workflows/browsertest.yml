@@ -1,0 +1,48 @@
+name: Browsertest
+on:
+  push:
+    branches: [browser-test]
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Test
+        continue-on-error: true
+        env: {PYTHONIOENCODING: utf-8, PYTHONUTF8: "1"}
+        run: python -u tests/browsertest.py
+      - name: Bau
+        run: >
+          pyinstaller --noconfirm --windowed --name Quittly --icon app\assets\icon.ico
+          --add-data "app\assets\fonts;app\assets\fonts" --add-data "app\assets\icon.png;app\assets" --add-data "app\assets\zeichen.png;app\assets"
+          --add-data "app\assets\icon.ico;app\assets" --add-data "app\assets\qtbase_de.qm;app\assets" --add-data "app\assets\leaflet;app\assets\leaflet" --add-data "app\assets\anleitung;app\assets\anleitung" --add-data "app\assets\woerterbuch;app\assets\woerterbuch" --add-data "LICENSE;."
+          --collect-data pdfminer --collect-all pi_heif --hidden-import _pi_heif
+          --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets --collect-all webview2 --collect-submodules winrt main.py
+      - shell: pwsh
+        run: |
+          python verschlanken.py dist\Quittly
+          $p = Start-Process -FilePath dist\Quittly\Quittly.exe -ArgumentList '--bautest','bautest.txt' -Wait -PassThru
+          Get-Content bautest.txt -Encoding UTF8
+          Get-ChildItem dist\Quittly -Recurse -File | Sort-Object Length -Descending | Select-Object -First 40 | ForEach-Object { "{0,8:N1} MB {1}" -f ($_.Length/1MB), $_.FullName }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: win, path: bt_out}
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -r requirements.txt
+      - name: Test
+        continue-on-error: true
+        run: python -u tests/browsertest.py
+      - run: bash build_mac.sh && du -sh dist/Quittly.app dist/*.dmg
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: mac, path: bt_out}
