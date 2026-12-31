@@ -15,6 +15,26 @@ ERLAUBEN, LADEN = 1, 2                          # WKNavigation…Policy: Allow, 
 _RAHMEN_JS = "window.webkit.messageHandlers.quittly.postMessage('da')"
 
 
+def _rueckruf(selektor, *typen):
+    """PyObjC sagen, womit der Rückruf (letztes Argument) aufgerufen wird; ohne das bricht der Mac ab."""
+    arg = {0: {"type": b"^v"}, **{i + 1: {"type": t} for i, t in enumerate(typen)}}
+    objc.registerMetaDataForSelector(b"NSObject", selektor, {"arguments": {selektor.count(b":") + 1: {
+        "type": b"@?", "callable": {"retval": {"type": b"v"}, "arguments": arg}}}})
+
+
+_rueckruf(b"webView:decidePolicyForNavigationAction:decisionHandler:", b"q")
+_rueckruf(b"webView:decidePolicyForNavigationResponse:decisionHandler:", b"q")
+_rueckruf(b"download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", b"@")
+_rueckruf(b"webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:")
+_rueckruf(b"webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:", b"Z")
+_rueckruf(b"webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:", b"@")
+_rueckruf(b"webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:", b"@")
+objc.registerMetaDataForSelector(b"WKWebView", b"evaluateJavaScript:inFrame:inContentWorld:completionHandler:", {"arguments": {5: {
+    "type": b"@?", "callable": {"retval": {"type": b"v"}, "arguments": {0: {"type": b"^v"}, 1: {"type": b"@"}, 2: {"type": b"@"}}}}}})
+objc.registerMetaDataForSelector(b"WKWebsiteDataStore", b"removeDataOfTypes:modifiedSince:completionHandler:", {"arguments": {4: {
+    "type": b"@?", "callable": {"retval": {"type": b"v"}, "arguments": {0: {"type": b"^v"}}}}}})
+
+
 class QuittlyWebView(WKWebView):
     """Cmd+C/V/X/A/Z gehen sonst nur über ein Bearbeiten-Menü, das Quittly nicht hat."""
 
