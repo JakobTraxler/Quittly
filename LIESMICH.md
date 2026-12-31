@@ -22,6 +22,13 @@ Mahnungen, Equipment (AfA), Fahrtenbuch, Jahresabschluss.
 Gleicher Programmcode. Auf einem Mac Python 3.13 (python.org) installieren und im Terminal `bash build_mac.sh`
 ausführen → `dist/Quittly.app`. Beim ersten Öffnen: Rechtsklick → „Öffnen“ (nicht signiert).
 
+## Neu in Version 1.0.9
+
+- Rund 180 statt 430 MB unter Windows: Karte und Webmail benutzen den Browser des Systems (Edge WebView2 unter Windows, WebKit/Safari am Mac)
+- Im Webmail einmal neu anmelden, danach bleibst du wie bisher angemeldet
+- Fehlt auf einem älteren Windows-PC die Browser-Komponente, zeigt Quittly statt der Karte einen Knopf zum Laden bei Microsoft. Alles andere läuft auch ohne
+- Neues Programm-Icon
+
 ## Neu in Version 1.0.8
 
 ### E-Mails

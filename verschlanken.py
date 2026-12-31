@@ -1,18 +1,18 @@
 """Nach dem Bauen: Teile entfernen, die Quittly nicht braucht (Entwicklerdateien, fremde Sprachen, 3D- und QML-Bausteine).
 Aufruf: python verschlanken.py dist/Quittly  (Windows)  oder  python verschlanken.py dist/Quittly.app  (Mac)
 
-Für die Karte und das Webmail braucht Qt weiterhin: Qt6WebEngineCore, Qt6WebChannel, Qt6Qml*, Qt6Quick, Qt6QuickWidgets,
-Qt6OpenGL, Qt6Positioning, Qt6Network, Qt6PrintSupport. Die stehen in BLEIBT und werden nie angefasst."""
+Karte und Webmail benutzen seit 1.0.9 den Browser des Systems. Der mitgelieferte (Qt6WebEngine) und alles, was nur er
+brauchte (Qml, Quick, Positioning), kommt deshalb weg. BLEIBT wird nie angefasst."""
 import re
 import shutil
 import sys
 from pathlib import Path
 
-BLEIBT = re.compile(r"(Qt6?|^)(WebEngine\w*|WebChannel\w*|Qml|QmlModels|QmlMeta|QmlWorkerScript|Quick|QuickWidgets|OpenGL\w*|Positioning|"
+BLEIBT = re.compile(r"(Qt6?|^)(OpenGL\w*|"
                     r"Network|PrintSupport|Core|Gui|Widgets|Svg|SvgWidgets|Pdf|PdfWidgets|Multimedia|MultimediaWidgets|DBus)(\.|$)")
-WEG = re.compile(r"^(lib)?Qt6?(Quick(3D|Controls|Dialogs|Templates|Timeline|Shapes|Particles|Effects|Layouts|VectorImage|Test|Studio|Designer|NativeStyle)|"
+WEG = re.compile(r"^(lib)?Qt6?(WebEngine|WebChannel|WebView|WebSockets|Qml|Quick|Positioning|MultimediaQuick|"
                  r"3D|Labs|Graphs|Charts|DataVisualization|Designer|VirtualKeyboard|Sensors|Scxml|StateMachine|RemoteObjects|TextToSpeech|"
-                 r"Location|ShaderTools|Test|QmlCompiler|QmlLocalStorage|QmlXmlListModel|QmlNetwork)")
+                 r"Location|ShaderTools|Test)")
 SPRACHEN = ("de", "en")
 
 
@@ -29,7 +29,7 @@ def ballast(wurzel):
         n, teile = p.name, p.parts
         if p.is_symlink() and not p.exists():
             out.append(p)
-        elif re.search(r"\.debug\.(pak|bin)$", n) or n == "qtwebengine_devtools_resources.pak":
+        elif re.search(r"\.debug\.(pak|bin)$", n) or n.lower().startswith(("qtwebengine", "libqtwebengine")) or (n.startswith("webview2") and p.suffix == ".h") or (p.is_dir() and n == "cppwinrt"):
             out.append(p)
         elif p.is_dir() and n == "qmltooling" or n.startswith(("qtvirtualkeyboardplugin", "libqtvirtualkeyboardplugin")):
             out.append(p)

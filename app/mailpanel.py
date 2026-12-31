@@ -9,10 +9,12 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDockWid
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget, QComboBox, QSizePolicy)
 from PySide6.QtGui import QKeySequence, QShortcut
+from shiboken6 import isValid
 
 from . import theme as T
 from .core import amp
 from .icons import icon
+from .webansicht import Helfer, altes_profil_entfernen, anmeldungen_loeschen, ansicht, klasse
 
 HANDLE = 16                      # Breite des Streifens zum Auf-/Zuklappen
 
@@ -118,15 +120,6 @@ def to_url(text):
     return QUrl("https://www.google.com/search?q=" + quote_plus(t))
 
 
-_MENU = {"Back": "Zurück", "Forward": "Vor", "Reload": "Neu laden", "Stop": "Stopp", "Cut": "Ausschneiden", "Copy": "Kopieren",
-         "Paste": "Einfügen", "Undo": "Rückgängig", "Redo": "Wiederholen", "Select all": "Alles markieren",
-         "Paste and match style": "Ohne Formatierung einfügen", "Open link in new tab": "Link in neuem Tab öffnen",
-         "Open link in new window": "Link in neuem Fenster öffnen", "Open link in this window": "Link hier öffnen",
-         "Copy link address": "Link-Adresse kopieren", "Save link": "Link speichern", "Save image": "Bild speichern",
-         "Copy image": "Bild kopieren", "Copy image address": "Bild-Adresse kopieren", "Save page": "Seite speichern",
-         "View page source": "Seitenquelltext anzeigen"}
-
-
 def compose_url(konto, to, betreff, text, bcc=""):
     """Adresse, mit der das Webmail eine fertig ausgefüllte neue Mail öffnet (None = Anbieter kann das nicht)."""
     from urllib.parse import quote, urlsplit
@@ -220,18 +213,6 @@ _JS_ANHAENGEN = r"""
 """
 
 
-def _rahmen(page):
-    """Hauptseite und alle Unterrahmen (manche Webmails zeigen die neue Mail in einem Rahmen)."""
-    try:
-        out, i = [page.mainFrame()], 0
-        while i < len(out) and len(out) < 40:
-            out += list(out[i].children())
-            i += 1
-        return out
-    except AttributeError:                  # älteres Qt: nur die Hauptseite
-        return [page]
-
-
 class _ComposeBar(QFrame):
     """Streifen über der Seite, solange eine Mail aus Quittly vorbereitet ist: PDF zum Ziehen, Texte zum Kopieren."""
 
@@ -294,18 +275,14 @@ class _ComposeBar(QFrame):
     # ------------------------------------------------------------ Ist das PDF in der Mail?
     def _seite(self):
         v = self.panel.compose_view
-        try:
-            return v.page() if v is not None else None
-        except RuntimeError:
-            return None
+        return v if v is not None and isValid(v) else None
 
     def _js(self, js, fertig=None):
         """In allen Rahmen der Seite ausführen; fertig(Liste der Ergebnisse) kommt einmal zurück."""
-        from PySide6.QtWebEngineCore import QWebEngineScript
-        page = self._seite()
-        if page is None:
+        v = self._seite()
+        if v is None:
             return
-        fr = _rahmen(page)
+        fr = v.rahmen()
         erg, rest = [], [len(fr)]
 
         def einer(x):
@@ -314,7 +291,7 @@ class _ComposeBar(QFrame):
             if rest[0] == 0 and fertig:
                 fertig(erg)
         for f in fr:
-            f.runJavaScript(js, QWebEngineScript.ScriptWorldId.ApplicationWorld, einer)
+            v.js_in(f, js, einer)
 
     def pruefen(self):
         import json
@@ -345,8 +322,9 @@ class _ComposeBar(QFrame):
         col, text = (("#16a34a", "PDF ist angehängt") if da else ("#6b7280", "PDF wird angehängt …") if laeuft else
                      ("#dc2626", "PDF ist noch nicht angehängt"))
         self.st.setText(f"<b style='color:{T.c(col)}'>{text}</b>" + (
-            " – das hat nicht automatisch geklappt. Bitte in der Mail auf „Anfügen“ klicken (Quittly nimmt gleich das "
-            "richtige PDF) oder das PDF von hier in die Mail ziehen." if not da and self.mail.get("fehlgeschlagen") else ""))
+            " – das hat nicht automatisch geklappt. " + (
+                "Bitte in der Mail auf „Anfügen“ klicken (Quittly nimmt gleich das richtige PDF) oder das PDF von hier in die Mail ziehen."
+                if klasse().DATEIWAHL else "Bitte das PDF von hier in die Mail ziehen.") if not da and self.mail.get("fehlgeschlagen") else ""))
 
     def anhaengen(self):
         """PDF in die offene Mail legen: erst Datei-Feld, nach ein paar Sekunden ohne Erfolg „hineinziehen“."""
@@ -377,16 +355,14 @@ class _ComposeBar(QFrame):
 
     def _einmal(self, js, fertig):
         """Nur im ersten Rahmen ausführen, in dem es klappt – sonst hinge das PDF doppelt an der Mail."""
-        from PySide6.QtWebEngineCore import QWebEngineScript
-        page = self._seite()
-        fr = _rahmen(page) if page is not None else []
+        v = self._seite()
+        fr = v.rahmen() if v is not None else []
 
         def weiter(i):
-            if i >= len(fr):
+            if i >= len(fr) or not isValid(v):
                 fertig(False)
                 return
-            fr[i].runJavaScript(js, QWebEngineScript.ScriptWorldId.ApplicationWorld,
-                                lambda ok: fertig(True) if ok else weiter(i + 1))
+            v.js_in(fr[i], js, lambda ok: fertig(True) if ok else weiter(i + 1))
         weiter(0)
 
     def copy(self, key, name):
@@ -437,75 +413,54 @@ class _ComposeBar(QFrame):
         return str(self.mail["pdf"])
 
 
-def _web_classes():
-    """Seite + Ansicht. Alles läuft im selben Profil – sonst gehen die Anmelde-Cookies verloren
-    („contextID … did not have a matching cookie“)."""
-    from PySide6.QtWebEngineCore import QWebEnginePage
-    from PySide6.QtWebEngineWidgets import QWebEngineView
+class _MailHelfer(Helfer):
+    """Antworten auf Rückfragen der Mailseite."""
 
-    class MailPage(QWebEnginePage):
-        popups = []
-        panel = None
+    def __init__(self, panel):
+        self.panel = panel
+        self.popups = []
 
-        def chooseFiles(self, mode, alt, typen):
-            """„Anfügen“ in der vorbereiteten Mail: gleich das PDF nehmen, statt es suchen zu lassen."""
-            p = self.panel
-            nur_bild = bool(typen) and all(t.startswith("image/") for t in typen)
-            if p is not None and not nur_bild and p.compose_view is not None and p.compose_view.page() is self:
-                pdf = p.cbar.take_pdf()
-                if pdf:
-                    return [pdf]
-            return super().chooseFiles(mode, alt, typen)
+    def datei_wahl(self, ansicht, nur_bild):
+        """„Anfügen“ in der vorbereiteten Mail: gleich das PDF nehmen, statt es suchen zu lassen."""
+        return self.panel.cbar.take_pdf() if not nur_bild and ansicht is self.panel.compose_view else None
 
-        def javaScriptConfirm(self, origin, text):
-            if self.panel is None or not text.startswith("Das PDF „"):
-                return super().javaScriptConfirm(origin, text)
-            box = QMessageBox(QMessageBox.Warning, "PDF fehlt", text.replace("\n\nTrotzdem senden?", ""), parent=self.panel.main)
-            weiter = box.addButton("Trotzdem senden", QMessageBox.AcceptRole)
-            box.setDefaultButton(box.addButton("Zurück zur Mail", QMessageBox.RejectRole))
-            box.exec()
-            return box.clickedButton() is weiter
+    def frage(self, ansicht, text):
+        if not text.startswith("Das PDF „"):
+            return super().frage(ansicht, text)
+        box = QMessageBox(QMessageBox.Warning, "PDF fehlt", text.replace("\n\nTrotzdem senden?", ""), parent=self.panel.main)
+        weiter = box.addButton("Trotzdem senden", QMessageBox.AcceptRole)
+        box.setDefaultButton(box.addButton("Zurück zur Mail", QMessageBox.RejectRole))
+        box.exec()
+        return box.clickedButton() is weiter
 
-        def createWindow(self, typ):
-            T_ = QWebEnginePage.WebWindowType
-            if self.panel is not None and typ in (T_.WebBrowserTab, T_.WebBrowserBackgroundTab):
-                return self.panel.new_tab(vorne=typ == T_.WebBrowserTab).page()
-            # kleine Fenster (z. B. Microsoft-Anmeldung) bleiben eigene Fenster
-            view = WebView()
-            page = MailPage(self.profile(), view)
-            page.panel = self.panel
-            view.setPage(page)
-            opener = QWebEngineView.forPage(self)          # Page.view() gibt es in Qt 6 nicht
-            dlg = QDialog(opener.window() if opener else None)
-            dlg.setAttribute(Qt.WA_DeleteOnClose)
-            dlg.setWindowTitle("Anmeldung")
-            page.titleChanged.connect(lambda t: dlg.setWindowTitle(t or "Anmeldung"))
-            dlg.resize(560, 720)
-            lay = QVBoxLayout(dlg)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.addWidget(view)
-            page.windowCloseRequested.connect(dlg.close)
-            dlg.finished.connect(lambda *_: MailPage.popups.remove(dlg) if dlg in MailPage.popups else None)
-            MailPage.popups.append(dlg)
-            dlg.show()
-            return page
+    def neues_fenster(self, klein, vorne=True):
+        if not klein:
+            return self.panel.new_tab(vorne=vorne)
+        # kleine Fenster (z. B. Microsoft-Anmeldung) bleiben eigene Fenster
+        dlg = QDialog(self.panel.window())
+        dlg.setAttribute(Qt.WA_DeleteOnClose)
+        dlg.setWindowTitle("Anmeldung")
+        dlg.resize(560, 720)
+        view = ansicht(dlg, helfer=self, rechtschreibung=False)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(view)
+        view.titleChanged.connect(lambda t: dlg.setWindowTitle(t or "Anmeldung"))
+        view.windowCloseRequested.connect(dlg.close)
+        dlg.finished.connect(lambda *_: self.popups.remove(dlg) if dlg in self.popups else None)
+        self.popups.append(dlg)
+        dlg.show()
+        return view
 
-    class WebView(QWebEngineView):
-        def contextMenuEvent(self, e):
-            m = self.createStandardContextMenu()
-            for a in m.actions():
-                a.setText(_MENU.get(a.text().replace("&", ""), a.text()))
-            r = self.lastContextMenuRequest()
-            if r is not None and r.misspelledWord():             # Rechtschreibung: Vorschläge ganz oben
-                erste = m.actions()[0] if m.actions() else None
-                for s in list(r.spellCheckerSuggestions())[:5] or [""]:
-                    a = m.addAction(s or "Kein Vorschlag", lambda s=s: self.page().replaceMisspelledWord(s))
-                    a.setEnabled(bool(s))
-                    m.insertAction(erste, a)
-                m.insertSeparator(erste)
-            m.setAttribute(Qt.WA_DeleteOnClose)
-            m.popup(e.globalPos())
-    return MailPage, WebView
+    def download_ziel(self, name):
+        target, n = download_dir() / (name or "Anhang"), 2
+        while target.exists():
+            target = download_dir() / f"{Path(name).stem} ({n}){Path(name).suffix}"
+            n += 1
+        return target
+
+    def download_fertig(self, pfad):
+        self.panel._add_file(pfad)
 
 
 class _Handle(QToolButton):
@@ -532,24 +487,8 @@ class MailPanel(QWidget):
         super().__init__()
         self.main = main
         self.dock, self.zu = None, False
-        from PySide6.QtWebEngineCore import QWebEngineProfile
-        base = Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation) or Path.home()) / "mailprofil"
-        base.mkdir(parents=True, exist_ok=True)
-        self.profile = QWebEngineProfile("QuittlyMail", self)
-        self.profile.setPersistentStoragePath(str(base))
-        self.profile.setCachePath(str(base / "cache"))
-        self.profile.setPersistentCookiesPolicy(QWebEngineProfile.ForcePersistentCookies)
-        # wie ein normaler Chrome auftreten (manche Anmeldeseiten misstrauen „QtWebEngine“)
-        import re as _re
-        self.profile.setHttpUserAgent(_re.sub(r"\s*QtWebEngine/\S+", "", self.profile.httpUserAgent()))
-        from PySide6.QtWebEngineCore import QWebEngineSettings
-        st = self.profile.settings()
-        st.setAttribute(QWebEngineSettings.JavascriptCanOpenWindows, True)
-        st.setAttribute(QWebEngineSettings.LocalStorageEnabled, True)
-        self.profile.setSpellCheckLanguages(["de-AT"])
-        self.profile.setSpellCheckEnabled(self.main.db.setting("rechtschreibung", "1") == "1")
-        self.profile.downloadRequested.connect(self.on_download)
-        self.Page, self.View = _web_classes()
+        altes_profil_entfernen()
+        self.helfer = _MailHelfer(self)
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(4)
@@ -680,12 +619,15 @@ class MailPanel(QWidget):
         return w if w is not None and hasattr(w, "reload") else None
 
     def _make_view(self):
-        v = self.View()
-        p = self.Page(self.profile, v)
-        p.panel = self
-        v.setPage(p)
+        v = ansicht(self.tabs, helfer=self.helfer, rechtschreibung=self.main.db.setting("rechtschreibung", "1") == "1")
         v.urlChanged.connect(lambda *_: v is self.view() and self._sync())
+        v.taste.connect(self._taste)
         return v
+
+    def _taste(self, t):
+        """Tastenkürzel, die in der Webseite gedrückt wurden."""
+        {"T": lambda: self.new_tab(leer=True), "W": lambda: self.close_tab(self.tabs.currentIndex()), "L": self._focus_addr,
+         "M": lambda: toggle(self.main)}[t]()
 
     def new_tab(self, url=None, vorne=True, leer=False):
         v = self._make_view()
@@ -698,7 +640,7 @@ class MailPanel(QWidget):
                 self.tabs.setTabToolTip(k, t)
         v.titleChanged.connect(title)
         v.iconChanged.connect(lambda ic: self.tabs.indexOf(v) >= 0 and self.tabs.setTabIcon(self.tabs.indexOf(v), ic))
-        v.page().windowCloseRequested.connect(lambda: self.close_tab(self.tabs.indexOf(v)))
+        v.windowCloseRequested.connect(lambda: self.close_tab(self.tabs.indexOf(v)))
         if url:
             v.setUrl(QUrl(url))
         if vorne:
@@ -758,8 +700,8 @@ class MailPanel(QWidget):
         u = v.url().toString() if v else ""
         self.addr.setText("" if u == "about:blank" else u)
         self.addr.setCursorPosition(0)
-        self.b_back.setEnabled(bool(v and v.history().canGoBack()))
-        self.b_fwd.setEnabled(bool(v and v.history().canGoForward()))
+        self.b_back.setEnabled(bool(v and v.kann_zurueck()))
+        self.b_fwd.setEnabled(bool(v and v.kann_vor()))
 
     # ------------------------------------------------------------ Postfächer (feste Tabs links)
     def load_accounts(self):
@@ -807,9 +749,7 @@ class MailPanel(QWidget):
         if QMessageBox.question(self, "Anmeldung zurücksetzen", "Alle gespeicherten Anmeldungen der Mail-Leiste "
                                 "löschen? Danach musst du dich neu anmelden – hilft bei Anmeldefehlern.") != QMessageBox.Yes:
             return
-        self.profile.cookieStore().deleteAllCookies()
-        self.profile.clearHttpCache()
-        self.load_accounts()
+        anmeldungen_loeschen(self.load_accounts)
 
     def open_external(self):
         from PySide6.QtGui import QDesktopServices
@@ -818,17 +758,6 @@ class MailPanel(QWidget):
             QDesktopServices.openUrl(v.url())
 
     # ------------------------------------------------------------ Anhänge
-    def on_download(self, req):
-        target = download_dir() / req.suggestedFileName()
-        n = 2
-        while target.exists():
-            target = target.with_name(f"{Path(req.suggestedFileName()).stem} ({n}){target.suffix}")
-            n += 1
-        req.setDownloadDirectory(str(target.parent))
-        req.setDownloadFileName(target.name)
-        req.isFinishedChanged.connect(lambda r=req, t=target: r.isFinished() and self._add_file(t))
-        req.accept()
-
     def _add_file(self, path, top=True):
         it = QListWidgetItem(icon("clip", "#6b7280", 16), Path(path).name)
         it.setData(Qt.UserRole, str(path))

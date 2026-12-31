@@ -78,7 +78,7 @@ Quittly sucht beim Start selbst nach Updates und installiert sie auf Wunsch mit 
 - Drag & Drop: Belege auf Buchungen, Rechnungen auf Zahlungen, Buchungen/Fahrten auf Aufträge, Kontoauszug ins Fenster
 - Vorschau für PDF, Bilder, RAW-Dateien, Excel, Word, Videos – mit Zoom
 - Privatmodus (Klick aufs Logo): private Einnahmen/Ausgaben mitsehen – nie in der Steuer
-- Mail-Seitenleiste mit deinem Webmail und verschlüsselter Passwort-Tresor
+- Mail-Seitenleiste mit deinem Webmail und verschlüsselter Passwort-Tresor. Beides läuft über den Browser, der schon auf dem Rechner ist (Edge bzw. Safari), deshalb ist Quittly klein
 - Branchen-Theme für Fotograf:innen, Videograf:innen, DJs, Musiker:innen, Handwerk und Grafik
 - Automatische Sicherungen, alles in einem Ordner (z. B. OneDrive)
 

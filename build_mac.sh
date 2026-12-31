@@ -22,7 +22,7 @@ python3 -m venv .venv-mac
 source .venv-mac/bin/activate
 pip install -q --upgrade pip
 # cryptography nur als fertiges Paket: Für Intel-Macs gibt es die neueste Version nicht fertig, selbst übersetzen dauert ewig
-pip install -q --only-binary=cryptography,cffi "PySide6>=6.6" "openpyxl>=3.1" "pypdf>=4.0" "segno>=1.5" "spylls>=0.1.7" "cryptography>=42" "pdfminer.six>=20240706" pyinstaller
+pip install -q --only-binary=cryptography,cffi "PySide6-Essentials>=6.12" "PySide6-Addons>=6.12" "PySide6-Pdf>=6.12" "pyobjc-framework-WebKit>=11" "openpyxl>=3.1" "pypdf>=4.0" "segno>=1.5" "spylls>=0.1.7" "cryptography>=42" "pdfminer.six>=20240706" pyinstaller
 
 # App-Icon (.icns) aus icon.png erzeugen – nach Apple-Vorgabe (Rand + runde Ecken), sonst wirkt es im Dock zu groß
 rm -rf build/icon.iconset && mkdir -p build/icon.iconset
@@ -49,14 +49,19 @@ pyinstaller --noconfirm --windowed --name Quittly --collect-data pdfminer \
   --add-data "app/assets/woerterbuch:app/assets/woerterbuch" \
   --add-data "app/assets/qtbase_de.qm:app/assets" \
   --add-data "app/assets/icon.png:app/assets" \
-  --add-data "app/assets/adler.png:app/assets" \
+  --add-data "app/assets/zeichen.png:app/assets" \
   --add-data "LICENSE:." \
+  --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets \
   main.py
 
 # Version + deutsche Sprache in die App eintragen
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" dist/Quittly.app/Contents/Info.plist 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :CFBundleDevelopmentRegion string de" dist/Quittly.app/Contents/Info.plist 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" dist/Quittly.app/Contents/Info.plist 2>/dev/null || true
+
+# Karte: Kartenbilder kommen vom eigenen kleinen Webserver (127.0.0.1, ohne https), das Webmail darf jede Adresse öffnen
+/usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" \
+  -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoadsInWebContent bool true" dist/Quittly.app/Contents/Info.plist
 
 # Teile entfernen, die Quittly nicht braucht (vor dem Signieren!)
 python3 verschlanken.py dist/Quittly.app

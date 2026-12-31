@@ -11,7 +11,7 @@ from pathlib import Path
 MODULE = ("abgleich auswahllisten backup bildlesen bildvorlage changelog core datefield dialogs dnd docops erkennung export files_tab "
           "folder_browser freilayout handybelege hilfe hotkeys icons imaging importer importfenster jobcal jobs kalkulation ki kiarbeit "
           "kontostand kundenakte listfilter mailfenster mailpanel main_window menueband nummern nummernformat pdf_rechnung preview "
-          "rechtsklick routemap sevdesk rechtschreibung spalten tablekit tabs testkopie theme timer tutorial tutorial_daten updater vault vorlagen vorlageneditor vorlagenimport "
+          "rechtsklick routemap sevdesk rechtschreibung webansicht spalten tablekit tabs testkopie theme timer tutorial tutorial_daten updater vault vorlagen vorlageneditor vorlagenimport "
           "wiki wiki_daten").split()
 
 
@@ -52,7 +52,6 @@ def lauf(ausgabe):
             importlib.import_module(m)
         from . import rechtschreibung as R
         assert R.buch.laden() and R.buch.kennt("Hochzeitsreportage") and not R.buch.kennt("Rechnugn"), "Wörterbuch"
-        assert (R.ORDNER / "de-AT.bdic").is_file()
         return "openpyxl, pypdf, pdfminer, segno, cryptography, Wörterbuch"
 
     def rechnung():
@@ -76,25 +75,27 @@ def lauf(ausgabe):
         return f"{f.stat().st_size} Byte"
 
     def browser():
-        """Karte und Webmail: Seite laden, JavaScript ausführen, Leaflet da?"""
-        from PySide6.QtWebEngineWidgets import QWebEngineView
-
-        from .routemap import ASSETS
-        js = ASSETS / "leaflet.js"
-        (tmp / "karte.html").write_text(f"<html><body><div id=k style='height:200px'></div><script src='{js.as_uri()}'></script>"
-                                        "<script>var karte=L.map('k').setView([48.3,14.3],9);</script></body></html>", encoding="utf-8")
-        v, erg = QWebEngineView(), []
-        geladen = []
-        v.loadFinished.connect(geladen.append)
-        v.resize(400, 300)
-        v.show()
-        v.load(QUrl.fromLocalFile(str(tmp / "karte.html")))
-        warte(lambda: geladen)
-        v.page().runJavaScript("L.version + ' ' + karte.getZoom()", erg.append)
-        warte(lambda: erg)
-        assert erg[0] and erg[0].endswith(" 9"), erg
-        v.close()
-        return "Leaflet " + erg[0]
+        """Karte im Browser des Systems: Seite laden, JavaScript ausführen, Kartenbilder da?"""
+        from . import routemap, webansicht
+        assert webansicht.vorhanden(), "kein Browser im System"
+        bild = (routemap.ASSETS.parent / "icon.png").read_bytes()
+        routemap.fetch_tile = lambda *a: bild                    # ohne Internet
+        m, erg = routemap.RouteMap(), []
+        m.resize(500, 400)
+        m.show()
+        m.show_pin(48.3, 14.3, "Linz")
+        warte(lambda: m.ready)
+        t = time.time()
+        while not (erg and erg[-1] and not erg[-1].endswith(" 0")) and time.time() - t < 60:
+            m.view.js("L.version + ' Zoom ' + map.getZoom() + ' Bilder ' + document.querySelectorAll('.leaflet-tile-loaded').length", erg.append)
+            n = len(erg)
+            warte(lambda: len(erg) > n - 1 and erg)
+            for _ in range(15):
+                app.processEvents()
+                time.sleep(0.02)
+        assert erg and erg[-1] and " Zoom 14 " in erg[-1] and not erg[-1].endswith(" 0"), erg[-1:]
+        m.close()
+        return f"{type(m.view).__module__}, Leaflet {erg[-1]}"
 
     def medien():
         from PySide6.QtMultimedia import QMediaPlayer

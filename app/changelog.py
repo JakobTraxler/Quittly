@@ -3,6 +3,17 @@ Neue Version: oben einen Eintrag ergänzen und core.VERSION anpassen."""
 import html
 
 VERSIONEN = [
+    ("1.0.9", "Dezember 2026", "Weniger als halb so groß, neues Icon", {
+        "Programm": [
+            'Quittly braucht unter Windows nur noch rund 180 statt 430 MB. Karte und Webmail benutzen jetzt den Browser, der auf dem Rechner schon da ist: Edge unter Windows, Safari am Mac',
+            'Neues Programm-Icon: ein Q mit den zwei Strichen vom €. Im Programm nimmt es weiter die Farbe deines Farbschemas an',
+        ],
+        "Webmail": [
+            'Bedienung wie bisher. Du musst dich im Webmail einmal neu anmelden, weil die alte Anmeldung zum früheren Browser gehört',
+            'Sicherheitsupdates für den Browser kommen jetzt automatisch von Microsoft bzw. Apple',
+            'Hängt sich das PDF unter Windows einmal nicht von selbst an, zieh es aus dem Streifen über der Mail hinein',
+        ],
+    }),
     ("1.0.8", "Dezember 2026", "Rechtschreibprüfung für E-Mails", {
         "E-Mails": [
             'Rechtschreibprüfung im E-Mail-Fenster: Unbekannte Wörter sind rot unterringelt, Rechtsklick zeigt Vorschläge. Eigene Wörter lassen sich aufnehmen, Namen von Kunden kennt Quittly schon',

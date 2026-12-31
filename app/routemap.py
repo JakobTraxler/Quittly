@@ -1,7 +1,7 @@
 """Karte + automatische Kilometer für das Fahrtenbuch.
 
 Adresssuche: OpenStreetMap Nominatim · Route: OSRM · Karte: Leaflet mit OpenStreetMap-Kacheln.
-Alles kostenlos, kein Account. Ohne Internet (oder ohne Qt WebEngine) bleibt die km-Eingabe von Hand möglich.
+Alles kostenlos, kein Account. Ohne Internet (oder ohne Browser im System) bleibt die km-Eingabe von Hand möglich.
 """
 import json
 import re
@@ -13,18 +13,10 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, QUrl, Signal
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from . import theme as T
+from . import webansicht
 
 UA = "Quittly/0.14 (Desktop-Buchhaltung, Fahrtenbuch)"
 ASSETS = Path(__file__).parent / "assets" / "leaflet"
-
-try:
-    from PySide6.QtWebEngineCore import QWebEngineSettings
-    from PySide6.QtWebEngineWidgets import QWebEngineView
-    import PySide6.QtQml, PySide6.QtQuick, PySide6.QtQuickWidgets  # noqa: F401,E401  (siehe main_window.run)
-    HAVE_WEB = True
-except Exception:  # noqa: BLE001
-    HAVE_WEB = False
-
 
 def _get(url, timeout=12):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "de"})
@@ -270,6 +262,18 @@ def fetch_tile(style, z, x, y):
 
 
 _server = None
+_seiten = {}
+
+
+def seite(html):
+    """HTML der Karte beim lokalen Webserver hinterlegen → Name der Seite. Die letzten Karten bleiben abrufbar."""
+    import secrets
+    name = secrets.token_hex(8)
+    _seiten[name] = html
+    while len(_seiten) > 12:
+        _seiten.pop(next(iter(_seiten)))
+    return name
+
 
 
 def tile_server_port():
@@ -284,6 +288,15 @@ def tile_server_port():
     class H(BaseHTTPRequestHandler):
         def do_GET(self):
             parts = self.path.split("?")[0].strip("/").split("/")
+            if parts[0] == "karte":
+                h = _seiten.get(parts[-1], "").encode("utf-8")
+                self.send_response(200 if h else 404)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(h)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(h)
+                return
             try:
                 style, z, x, y = parts[-4], int(parts[-3]), int(parts[-2]), int(parts[-1].split(".")[0])
                 data = fetch_tile(style, z, x, y)
@@ -316,7 +329,7 @@ def _dauer(minutes):
 
 
 class RouteMap(QWidget):
-    """Kartenansicht. Fällt ohne Qt WebEngine auf einen Hinweis zurück."""
+    """Kartenansicht. Ohne Browser im System steht hier nur ein Hinweis, die km werden trotzdem berechnet."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -324,16 +337,15 @@ class RouteMap(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         self.ready = False
         self._pending = None
-        if not HAVE_WEB:
+        if not webansicht.vorhanden():
             self.view = None
             lab = QLabel("Kartenansicht nicht verfügbar – die km werden trotzdem berechnet.")
             lab.setObjectName("hint")
             lab.setWordWrap(True)
             lay.addWidget(lab)
             return
-        self.view = QWebEngineView(self)
-        s = self.view.settings()
-        s.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, True)
+        flaeche = T.c("#f6f7f9")              # Fensterfarbe hinter den runden Ecken der Karte
+        self.view = webansicht.ansicht(self, hintergrund=flaeche)
         port = tile_server_port()
         try:
             _purge_old_cache()
@@ -354,10 +366,9 @@ class RouteMap(QWidget):
                          else "saturate(.55) brightness(1.04) contrast(.96)").replace("%PORT%", str(port)))
         html = (html.replace("%LEAFLETCSS%", (ASSETS / "leaflet.css").read_text(encoding="utf-8"))
                 .replace("%LEAFLETJS%", (ASSETS / "leaflet.js").read_text(encoding="utf-8")))
-        from PySide6.QtCore import Qt
-        self.view.page().setBackgroundColor(Qt.transparent)     # runde Ecken der Karte sichtbar
+        html = html.replace("background:transparent;font-family", f"background:{flaeche};font-family")
         self.view.loadFinished.connect(self._loaded)
-        self.view.setHtml(html, QUrl(f"http://127.0.0.1:{port}/"))
+        self.view.setUrl(QUrl(f"http://127.0.0.1:{port}/karte/{seite(html)}"))
         lay.addWidget(self.view)
 
     def _loaded(self, ok):
@@ -365,14 +376,14 @@ class RouteMap(QWidget):
         if self._pending:
             self.show_route(self._pending)
         for js in getattr(self, "_queued", []):
-            self.view.page().runJavaScript(js)
+            self.view.js(js)
         self._queued = []
 
     def _js(self, code):
         if not self.view:
             return
         if self.ready:
-            self.view.page().runJavaScript(code)
+            self.view.js(code)
         else:
             self._queued = getattr(self, "_queued", []) + [code]
 
@@ -390,8 +401,8 @@ class RouteMap(QWidget):
             return
         d = dict(km=res["km"], dauer=_dauer(res["minutes"]), line=res["line"],
                  points=[[p[0], p[1], p[2]] for p in res["points"]])
-        self.view.page().runJavaScript(f"showRoute({json.dumps(d)})")
+        self.view.js(f"showRoute({json.dumps(d)})")
 
     def clear(self):
         if self.view and self.ready:
-            self.view.page().runJavaScript("clearRoute()")
+            self.view.js("clearRoute()")

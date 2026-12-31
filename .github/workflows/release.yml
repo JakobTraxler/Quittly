@@ -43,9 +43,10 @@ jobs:
       - name: Programm bauen
         run: >
           pyinstaller --noconfirm --windowed --name Quittly --icon app\assets\icon.ico
-          --add-data "app\assets\fonts;app\assets\fonts" --add-data "app\assets\icon.png;app\assets" --add-data "app\assets\adler.png;app\assets"
+          --add-data "app\assets\fonts;app\assets\fonts" --add-data "app\assets\icon.png;app\assets" --add-data "app\assets\zeichen.png;app\assets"
           --add-data "app\assets\icon.ico;app\assets" --add-data "app\assets\qtbase_de.qm;app\assets" --add-data "app\assets\leaflet;app\assets\leaflet" --add-data "app\assets\anleitung;app\assets\anleitung" --add-data "app\assets\woerterbuch;app\assets\woerterbuch" --add-data "LICENSE;."
-          --collect-data pdfminer --collect-all pi_heif --hidden-import _pi_heif main.py
+          --collect-data pdfminer --collect-all pi_heif --hidden-import _pi_heif
+          --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets --collect-all webview2 --collect-submodules winrt main.py
       - name: Verschlanken und prüfen, ob noch alles läuft
         shell: pwsh
         run: |

@@ -147,23 +147,30 @@ def c(color):
 
 
 def app_pixmap(size=256):
-    """Programm-Icon (Adler) in der Farbe des Farbschemas – in jeder Größe dieselbe Zeichnung."""
+    """Programm-Icon (Q mit €-Strichen) in der Farbe des Farbschemas – in jeder Größe dieselbe Zeichnung."""
     from pathlib import Path
     from PySide6.QtCore import QRectF, Qt
-    from PySide6.QtGui import QPainter, QPixmap
+    from PySide6.QtGui import QLinearGradient, QPainter, QPixmap
     assets = Path(__file__).parent / "assets"
-    eagle = QPixmap(str(assets / "adler.png"))
-    if eagle.isNull():
+    zeichen = QPixmap(str(assets / "zeichen.png"))
+    if zeichen.isNull():
         return QPixmap(str(assets / "icon.png"))
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
     p.setPen(Qt.NoPen)
-    p.setBrush(QColor(accent()))
-    r = size * 0.232
+    a = QColor(accent())
+    h, s_, v, _ = a.getHsv()
+    # derselbe Verlauf wie beim Original: oben links heller und etwas wärmer, unten rechts die satte Farbe
+    hell = QColor.fromHsv((h + 14) % 360 if h >= 0 else 0, int(s_ * 0.88), min(255, int(v * 1.1) + 10))
+    g = QLinearGradient(0, 0, size, size)
+    g.setColorAt(0, hell)
+    g.setColorAt(1, a)
+    p.setBrush(g)
+    r = size * 0.2266
     p.drawRoundedRect(QRectF(0, 0, size, size), r, r)
-    p.drawPixmap(0, 0, eagle.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+    p.drawPixmap(0, 0, zeichen.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
     p.end()
     return pm
 
