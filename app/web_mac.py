@@ -54,8 +54,7 @@ class QuittlyWebView(WKWebView):
         return objc.super(QuittlyWebView, self).performKeyEquivalent_(ev)
 
 
-class QuittlyWebDelegate(NSObject, protocols=[objc.protocolNamed(n) for n in ("WKNavigationDelegate", "WKUIDelegate", "WKDownloadDelegate",
-                                                                             "WKScriptMessageHandler")]):
+class QuittlyWebDelegate(NSObject):          # ohne „protocols“: sonst kennt PyObjC die Rückrufe (Blöcke) nicht
     @objc.python_method
     def ich(self):
         q = self.q()
@@ -297,7 +296,7 @@ class Ansicht(Basis):
         s.removeDataOfTypes_modifiedSince_completionHandler_(WKWebsiteDataStore.allWebsiteDataTypes(), NSDate.distantPast(), lambda: fertig())
 
 
-class _Schwach(NSObject, protocols=[objc.protocolNamed("WKScriptMessageHandler")]):
+class _Schwach(NSObject):
     """WebKit hält seinen Empfänger fest; über diesen Umweg bleibt die Ansicht trotzdem löschbar."""
 
     @classmethod
